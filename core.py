@@ -1960,6 +1960,22 @@ def client_invite_code(new: bool = False) -> str:
     return code
 
 
+def in_billz(phone: str) -> bool:
+    """Есть ли номер в базе клиентов BILLZ: сначала копия базы (быстро), затем запрос в BILLZ."""
+    import re
+    tail = re.sub(r"\D", "", str(phone or ""))[-9:]
+    if len(tail) < 9:
+        return False
+    with db() as c:
+        if c.execute("SELECT 1 FROM billz_clients WHERE phone_tail=? LIMIT 1", (tail,)).fetchone():
+            return True
+    import erp
+    try:
+        return bool(erp.find_client(phone)) if erp.enabled() else False
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def client_allowed(uid: int) -> bool:
     """Можно ли этому человеку пользоваться клиентским ботом (закрытый вход)."""
     if not getattr(config, "CLIENT_INVITE_ONLY", False):
