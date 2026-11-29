@@ -683,6 +683,7 @@ async def got_video_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     note = f"📹 {core.name(uid)}: приход отмечен в {cin}\n🔢 Код: {code} — проверьте, что назвал(а) его"
     if late:
         note += f"\n⚠️ Опоздание: {core.fmt_min(late)}"
+    note += core.geo_line(uid, "in")
     targets = [(PROOF_CHAT_ID, PROOF_THREAD_ID)] if PROOF_CHAT_ID else [(a, None) for a in config.ADMINS]
     for chat_id, thread in targets:
         try:

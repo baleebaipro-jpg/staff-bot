@@ -512,7 +512,7 @@ def save_geo(uid: int, kind: str, geo: dict) -> None:
                       (uid, kind, now().strftime(FMT), str(geo.get("err") or "нет данных")[:80]))
 
 
-def geo_line(uid: int, kind: str, minutes: int = 20) -> str:
+def geo_line(uid: int, kind: str, minutes: int = 30) -> str:
     """Строка для руководителя: 📍 ссылка на карту · точность · расстояние до магазина (если задан SHOP_GEO)."""
     since = (now() - timedelta(minutes=minutes)).strftime(FMT)
     with db() as c:
@@ -520,7 +520,7 @@ def geo_line(uid: int, kind: str, minutes: int = 20) -> str:
         r = c.execute("SELECT * FROM mark_geo WHERE user_id=? AND kind=? AND at>=? ORDER BY id DESC LIMIT 1",
                       (uid, kind, since)).fetchone()
     if not r:
-        return ""
+        return "\n📍 Локация не получена (отметка не через кнопку в кабинете)"
     if r["lat"] is None:
         return f"\n📍 Локация не получена ({r['err']})"
     line = f"\n📍 https://maps.google.com/?q={r['lat']:.6f},{r['lon']:.6f}" + (f" · ±{int(r['acc'])} м" if r["acc"] else "")
