@@ -141,6 +141,7 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
     m = update.effective_message
     text = (m.text or "") if m else ""
     if text.startswith("/start") and len(text.split()) > 1 and text.split()[1] == core.client_invite_code():
+        core.mark_invited(u.id)
         return  # верная ссылка — пускаем (remember_client запишет)
     lc = (u.language_code or "")[:2]
     lang = lc if lc in ("ru", "en") else "uz"
@@ -152,8 +153,9 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 pass
         if m and m.contact and m.contact.user_id == u.id:
             if await asyncio.to_thread(core.in_billz, m.contact.phone_number):
+                old = core.get_client(u.id) or {}
                 core.save_client(u.id, phone=m.contact.phone_number, first_name=u.first_name or "", username=u.username or "")
-                core.update_client(u.id, lang=lang)
+                core.update_client(u.id, lang=old.get("lang") or lang, step=None)
                 await after_phone(update)  # найдёт в BILLZ, заполнит имя и статус, покажет меню
             else:
                 await m.reply_text(i18n.t(lang, "access_denied"), reply_markup=ReplyKeyboardRemove())
@@ -187,7 +189,9 @@ async def invite_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     code = core.client_invite_code(new=new)
     bot_name = CLIENT_BOT.get("username") or (core.flag_json("client_bot") or {}).get("username") or "<бот_клиентов>"
     link = f"https://t.me/{bot_name}?start={code}"
+    blocked = await asyncio.to_thread(core.blocked_clients_count)
     await m.reply_text(("🔄 Новая ссылка — старая больше не работает.\n\n" if new else "")
+                       + f"👥 Клиентов в боте без доступа (номера нет в BILLZ): {blocked}\n\n"
                        + f"🔒 Вход в клиентский бот — только по этой ссылке:\n{link}\n\n"
                        "Давайте её клиентам (QR в магазине, сообщение менеджера). Кто уже есть в базе клиентов — "
                        "входит как обычно. Если ссылка попала не туда — /invite new.",

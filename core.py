@@ -1969,7 +1969,7 @@ def in_billz(phone: str) -> bool:
     with db() as c:
         if c.execute("SELECT 1 FROM billz_clients WHERE phone_tail=? LIMIT 1", (tail,)).fetchone():
             return True
-    import erp
+    import erp  # noqa: E402
     try:
         return bool(erp.find_client(phone)) if erp.enabled() else False
     except Exception:  # noqa: BLE001
@@ -1980,7 +1980,37 @@ def client_allowed(uid: int) -> bool:
     """Можно ли этому человеку пользоваться клиентским ботом (закрытый вход)."""
     if not getattr(config, "CLIENT_INVITE_ONLY", False):
         return True
-    return bool(get_client(uid)) or bool(employee(uid)) or is_admin(uid)
+    if employee(uid) or is_admin(uid):
+        return True
+    cl = get_client(uid)
+    if not cl:
+        return False
+    if getattr(config, "CLIENT_ACCESS", "invite") != "billz":
+        return True
+    if cl.get("billz_id") or uid in (flag_json("client_invited") or []):
+        return True  # клиент BILLZ или пущен по секретной ссылке /invite
+    import re
+    tail = re.sub(r"\D", "", str(cl.get("phone") or ""))[-9:]
+    if len(tail) == 9:
+        with db() as c:
+            r = c.execute("SELECT id FROM billz_clients WHERE phone_tail=? LIMIT 1", (tail,)).fetchone()
+        if r:
+            update_client(uid, billz_id=r["id"])  # запомнить связь — дальше проверка мгновенная
+            return True
+    return False
+
+
+def mark_invited(uid: int) -> None:
+    lst = flag_json("client_invited") or []
+    if uid not in lst:
+        flag_json("client_invited", lst + [uid])
+
+
+def blocked_clients_count() -> int:
+    """Сколько клиентов в боте сейчас без доступа (номера нет в BILLZ и не по ссылке)."""
+    with db() as c:
+        ids = [r[0] for r in c.execute("SELECT user_id FROM clients")]
+    return sum(1 for u in ids if not client_allowed(u))
 
 
 def reset_client(uid: int):
