@@ -16,6 +16,16 @@ DIGEST_TIME = getattr(config, "PROJECTS_DIGEST_TIME", "08:30")  # None — не 
 UPCOMING_DAYS = 7
 
 
+def init() -> None:
+    """🔁 Повторяющиеся задачи: daily — каждый день в «Мой день»; day_done — дата, когда сегодняшняя часть сделана."""
+    with core.db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(ptasks)")}
+        if "daily" not in cols:
+            c.execute("ALTER TABLE ptasks ADD COLUMN daily INTEGER DEFAULT 0")
+        if "day_done" not in cols:
+            c.execute("ALTER TABLE ptasks ADD COLUMN day_done TEXT")
+
+
 def _today():
     return core.now().date()
 
@@ -140,6 +150,28 @@ def set_done(owner: int, tid: int, done: bool):
     return True, ("✅ Выполнено: " if done else "↩️ Снова в работе: ") + t["title"]
 
 
+def set_daily(owner: int, tid: int, on: bool):
+    """🔁 Каждый день: задача каждый день в «Мой день» и остаётся в проекте, пока не выполнена полностью."""
+    with core.db() as c:
+        t = _own_task(c, owner, tid)
+        if not t:
+            return False, "Задача не найдена."
+        c.execute("UPDATE ptasks SET daily=?, day_done=NULL, done_at=NULL WHERE id=?", (1 if on else 0, tid))
+    return True, (f"🔁 «{t['title']}» — каждый день в «Мой день». В проекте остаётся, пока не выполните полностью."
+                  if on else f"«{t['title']}» — больше не повторяется")
+
+
+def set_day_done(owner: int, tid: int, done: bool):
+    """Отметить сегодняшнюю часть повторяющейся задачи (сама задача в проекте остаётся открытой)."""
+    with core.db() as c:
+        t = _own_task(c, owner, tid)
+        if not t:
+            return False, "Задача не найдена."
+        c.execute("UPDATE ptasks SET day_done=? WHERE id=?", (_today().strftime(DAY) if done else None, tid))
+    return True, (f"✅ На сегодня сделано: {t['title']} · завтра снова в «Мой день»" if done
+                  else f"↩️ Сегодня снова в работе: {t['title']}")
+
+
 def delete_task(owner: int, tid: int):
     with core.db() as c:
         if not _own_task(c, owner, tid):
@@ -165,7 +197,9 @@ def overview(owner: int) -> dict:
         x["project"] = names.get(x["project_id"], "")
         x["done"] = bool(x["done_at"])
         x["due_label"] = _label(x["due_date"]) if x["due_date"] else None
-        x["overdue"] = bool(x["due_date"] and not x["done"] and x["due_date"] < t)
+        x["overdue"] = bool(x["due_date"] and not x["done"] and x["due_date"] < t and not x.get("daily"))
+        x["daily"] = bool(x.get("daily"))
+        x["today_done"] = bool(x["daily"] and x.get("day_done") == t)
     for p in projects:
         mine = [x for x in tasks if x["project_id"] == p["id"]]
         p["open"] = sum(1 for x in mine if not x["done"])
@@ -173,7 +207,8 @@ def overview(owner: int) -> dict:
         p["done"] = sum(1 for x in mine if x["done"])
         p["overdue"] = sum(1 for x in mine if x["overdue"])
     by_due = lambda x: (x["due_date"], x["id"])
-    open_dated = [x for x in tasks if not x["done"] and x["due_date"]]
+    open_dated = [x for x in tasks if not x["done"] and x["due_date"] and not x["daily"]]
+    daily = [x for x in tasks if not x["done"] and x["daily"]]
     return {
         "projects": projects,
         "tasks": tasks,
@@ -181,8 +216,8 @@ def overview(owner: int) -> dict:
         "today_iso": t, "tomorrow_iso": (today + timedelta(days=1)).strftime(DAY),
         "day": {
             "overdue": sorted([x for x in open_dated if x["due_date"] < t], key=by_due),
-            "today": [x for x in open_dated if x["due_date"] == t],
-            "done_today": [x for x in tasks if x["done"] and x["due_date"] == t],
+            "today": [x for x in daily if not x["today_done"]] + [x for x in open_dated if x["due_date"] == t],
+            "done_today": [x for x in daily if x["today_done"]] + [x for x in tasks if x["done"] and x["due_date"] == t],
             "upcoming": sorted([x for x in open_dated if t < x["due_date"] <= soon], key=by_due),
         },
     }

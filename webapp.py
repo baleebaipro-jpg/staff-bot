@@ -1298,6 +1298,10 @@ def api_proj(uid, data):
         ok, msg = projects.plan(uid, i, str(data.get("when") or ""))
     elif act == "done":
         ok, msg = projects.set_done(uid, i, bool(data.get("done")))
+    elif act == "daily":  # 🔁 каждый день в «Мой день», в проекте — до полного выполнения
+        ok, msg = projects.set_daily(uid, i, bool(data.get("on")))
+    elif act == "day_done":  # сегодняшняя часть повторяющейся задачи
+        ok, msg = projects.set_day_done(uid, i, bool(data.get("done")))
     elif act == "delete_task":
         ok, msg = projects.delete_task(uid, i)
     else:
@@ -1660,6 +1664,7 @@ PAGE = r"""<!doctype html>
             padding: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; margin-top: 1px; }
   .ptask.done .pcheck { background: var(--green); border-color: var(--green); color: #06281c; }
   .ptask .pbody { flex: 1; min-width: 0; cursor: pointer; }
+  .pt-acts { display: flex; flex-direction: column; gap: 6px; flex: none; align-self: center; }
   .take-today { flex: none; align-self: center; border-color: rgba(167,139,250,.45) !important; color: #e9e3ff; }
   .ptask .pt { word-break: break-word; }
   .ptask.done .pt { color: var(--hint); text-decoration: line-through; }
@@ -3679,19 +3684,30 @@ const projAct = body => action("/api/proj", body);
 function ptaskRow(x, withProject) {
   const meta = [];
   if (withProject) meta.push(`📁 ${esc(x.project)}`);
-  if (x.due_label) meta.push(`<span class="${x.overdue ? "late" : "dl"}">${x.overdue ? "⏰ просрочено · " : "📅 "}${esc(x.due_label)}</span>`);
+  // 🔁 повторяющаяся: в «Мой день» галочка — только за сегодня; в проекте — выполнить полностью
+  const dayMode = x.daily && withProject && !x.done;
+  if (x.daily && !x.done) meta.push(`<span class="dl">🔁 каждый день${x.today_done ? " · сегодня ✅" : ""}</span>`);
+  if (x.daily && !x.done) {}
+  else if (x.due_label) meta.push(`<span class="${x.overdue ? "late" : "dl"}">${x.overdue ? "⏰ просрочено · " : "📅 "}${esc(x.due_label)}</span>`);
   else if (!x.done) meta.push("без даты");
   if (x.note) meta.push("📝 заметка");
+  if (dayMode) return `<div class="ptask ${x.today_done ? "done" : ""}">
+    <button class="pcheck" data-pday="${x.id}" data-v="${x.today_done ? 0 : 1}">${x.today_done ? "✓" : ""}</button>
+    <div class="pbody" data-pedit="${x.id}"><div class="pt">${esc(x.title)}</div>
+      <div class="pmeta">${meta.map(m => `<span>${m}</span>`).join("")}</div></div></div>`;
   return `<div class="ptask ${x.done ? "done" : ""}">
     <button class="pcheck" data-pdone="${x.id}" data-v="${x.done ? 0 : 1}">${x.done ? "✓" : ""}</button>
     <div class="pbody" data-pedit="${x.id}"><div class="pt">${esc(x.title)}</div>
       ${meta.length ? `<div class="pmeta">${meta.map(m => `<span>${m}</span>`).join("")}</div>` : ""}</div>
-    ${!x.done && x.due_date !== P().today_iso ? `<button class="btn btn-soft btn-sm take-today" data-ptoday="${x.id}">☀️ На сегодня</button>` : ""}</div>`;
+    ${!x.done && !x.daily ? `<div class="pt-acts">${x.due_date !== P().today_iso ? `<button class="btn btn-soft btn-sm take-today" data-ptoday="${x.id}">☀️ На сегодня</button>` : ""}
+      <button class="btn btn-soft btn-sm take-today" data-pdaily="${x.id}">🔁 Каждый день</button></div>` : ""}</div>`;
 }
 function bindPtasks() {
   document.querySelectorAll("[data-pdone]").forEach(b => b.onclick = () => projAct({action: "done", id: +b.dataset.pdone, done: b.dataset.v === "1"}));
   document.querySelectorAll("[data-pedit]").forEach(b => b.onclick = () => editPtask(+b.dataset.pedit));
   document.querySelectorAll("[data-ptoday]").forEach(b => b.onclick = () => projAct({action: "plan", id: +b.dataset.ptoday, when: "today"}));
+  document.querySelectorAll("[data-pdaily]").forEach(b => b.onclick = () => projAct({action: "daily", id: +b.dataset.pdaily, on: true}));
+  document.querySelectorAll("[data-pday]").forEach(b => b.onclick = () => projAct({action: "day_done", id: +b.dataset.pday, done: b.dataset.v === "1"}));
 }
 function renderProjects() {
   const o = P(), d = o.day;
@@ -3724,11 +3740,15 @@ function renderProject() {
   const p = P().projects.find(x => x.id === curProject);
   if (!p) return;
   const all = P().tasks.filter(x => x.project_id === p.id);
-  const dated = all.filter(x => !x.done && x.due_date).sort((a, b) => a.due_date < b.due_date ? -1 : 1);
-  const undated = all.filter(x => !x.done && !x.due_date), done = all.filter(x => x.done);
+  const daily = all.filter(x => !x.done && x.daily);
+  const dated = all.filter(x => !x.done && !x.daily && x.due_date).sort((a, b) => a.due_date < b.due_date ? -1 : 1);
+  const undated = all.filter(x => !x.done && !x.daily && !x.due_date), done = all.filter(x => x.done);
   $("pj-title").textContent = "📁 " + p.title;
   $("pj-sub").textContent = `Задач: ${p.open} · с датой: ${dated.length} · без даты: ${undated.length}`;
-  $("pj-tasks").innerHTML = (dated.length ? `<div class="day-h">📅 С датой (${dated.length})</div>` + dated.map(x => ptaskRow(x)).join("") : "")
+  $("pj-tasks").innerHTML = (daily.length ? `<div class="day-h">🔁 Каждый день (${daily.length})</div>`
+      + `<div class="hint" style="font-size:12px;margin:-4px 0 6px">Галочка здесь — задача выполнена полностью. Отметка «на сегодня» — в «☀️ Мой день».</div>`
+      + daily.map(x => ptaskRow(x)).join("") : "")
+    + (dated.length ? `<div class="day-h">📅 С датой (${dated.length})</div>` + dated.map(x => ptaskRow(x)).join("") : "")
     + (undated.length ? `<div class="day-h">📝 Без даты — в работе (${undated.length})</div>` + undated.map(x => ptaskRow(x)).join("") : "")
     + (done.length ? `<details class="inv-months"><summary>✅ Выполнено (${done.length})</summary>${done.map(x => ptaskRow(x)).join("")}</details>` : "")
     + (all.length ? "" : `<div class="empty">Задач пока нет</div>`);
@@ -3775,6 +3795,7 @@ function editPtask(id) {
       <button data-d="${P().today_iso}">☀️ Сегодня</button><button data-d="${P().tomorrow_iso}">Завтра</button>
       <button data-d="">📝 Без даты</button></div>
     <input type="date" id="et-due" value="${x.due_date || ""}">
+    ${x.done ? "" : `<button class="btn btn-soft" style="width:100%;margin:0 0 10px" id="et-daily">${x.daily ? "✖️ Больше не повторять каждый день" : "🔁 Повторять каждый день"}</button>`}
     ${sheetBtns("Сохранить")}
     <button class="link" id="et-del" style="color:var(--red);display:block;margin:14px auto 0">Удалить задачу</button>`);
   const qd = () => document.querySelectorAll("#et-quick [data-d]").forEach(b => b.classList.toggle("on", b.dataset.d === $("et-due").value));
@@ -3784,6 +3805,7 @@ function editPtask(id) {
   $("is-ok").onclick = () => { const title = $("et-title").value.trim(); if (!title) return toast("Введите задачу");
     const body = {action: "update_task", id, title, note: $("et-note").value, due: $("et-due").value};
     invSheetClose(); projAct(body); };
+  if ($("et-daily")) $("et-daily").onclick = () => { invSheetClose(); projAct({action: "daily", id, on: !x.daily}); };
   $("et-del").onclick = () => tg.showConfirm("Удалить задачу?", ok => { if (ok) { invSheetClose(); projAct({action: "delete_task", id}); } });
 }
 

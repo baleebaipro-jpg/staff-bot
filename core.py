@@ -430,6 +430,8 @@ def init_db():
     followup.init()
     import managers
     managers.init()
+    import projects as _projects  # 🔁 повторяющиеся задачи в проектах
+    _projects.init()
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     with db() as c:  # темы групп (штрафы сотрудника — в тему «Штраф» его группы)
