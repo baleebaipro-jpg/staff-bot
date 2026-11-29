@@ -142,13 +142,35 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text = (m.text or "") if m else ""
     if text.startswith("/start") and len(text.split()) > 1 and text.split()[1] == core.client_invite_code():
         return  # верная ссылка — пускаем (remember_client запишет)
+    lc = (u.language_code or "")[:2]
+    lang = lc if lc in ("ru", "en") else "uz"
+    if getattr(config, "CLIENT_ACCESS", "invite") == "billz":  # вход — только если номер есть в базе BILLZ
+        if update.callback_query:
+            try:
+                await update.callback_query.answer()
+            except TelegramError:
+                pass
+        if m and m.contact and m.contact.user_id == u.id:
+            if await asyncio.to_thread(core.in_billz, m.contact.phone_number):
+                core.save_client(u.id, phone=m.contact.phone_number, first_name=u.first_name or "", username=u.username or "")
+                core.update_client(u.id, lang=lang)
+                await after_phone(update)  # найдёт в BILLZ, заполнит имя и статус, покажет меню
+            else:
+                await m.reply_text(i18n.t(lang, "access_denied"), reply_markup=ReplyKeyboardRemove())
+            raise ApplicationHandlerStop
+        if m:
+            try:
+                await m.reply_text(i18n.t(lang, "access_phone"), reply_markup=ReplyKeyboardMarkup(
+                    [[KeyboardButton(i18n.t(lang, "btn_phone"), request_contact=True)]], resize_keyboard=True, one_time_keyboard=True))
+            except TelegramError:
+                pass
+        raise ApplicationHandlerStop
     if update.callback_query:
         try:
             await update.callback_query.answer()
         except TelegramError:
             pass
     if m:
-        lang = i18n.lang_of(u.language_code if (u.language_code or "")[:2] in ("uz", "ru", "en") else "uz")
         try:
             await m.reply_text(i18n.t(lang, "invite_only"), reply_markup=ReplyKeyboardRemove())
         except TelegramError:

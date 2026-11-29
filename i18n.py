@@ -136,6 +136,16 @@ T = {
                     "ru": "По оплате — обращайтесь в наш магазин 🙏", "en": "For payment questions, please contact our store 🙏"},
     "debt_none": {"uz": "✅ Sizda qarz yo'q", "ru": "✅ Долгов нет", "en": "✅ You have no debt"},
     "btn_channel": {"uz": "📢 Kanal", "ru": "📢 Канал", "en": "📢 Channel"},
+    "access_phone": {
+        "uz": "👋 Assalomu alaykum! Bu bot — XUPING mijozlari uchun.\nKirish uchun telefon raqamingizni yuboring — mijozlar bazasidan tekshiramiz 👇",
+        "ru": "👋 Здравствуйте! Этот бот — для клиентов XUPING.\nЧтобы войти, отправьте номер телефона — проверим его в базе клиентов 👇",
+        "en": "👋 Hello! This bot is for XUPING clients.\nTo sign in, share your phone number — we'll check it in our client base 👇",
+    },
+    "access_denied": {
+        "uz": "🔒 Bu raqam mijozlar bazamizda topilmadi.\nBot faqat XUPING xaridorlari uchun. Do'konimizda xarid qilganingizdan so'ng qayta urinib ko'ring 💜",
+        "ru": "🔒 Этот номер не найден в базе наших клиентов.\nБот — только для покупателей XUPING. Попробуйте снова после покупки в нашем магазине 💜",
+        "en": "🔒 This number isn't in our client base.\nThe bot is for XUPING customers only. Please try again after a purchase in our store 💜",
+    },
     "invite_only": {
         "uz": "🔒 Bu bot faqat XUPING mijozlari uchun.\nKirish — do'konimiz bergan shaxsiy havola orqali. Havolani menejerimizdan so'rang 💜",
         "ru": "🔒 Этот бот — только для клиентов XUPING.\nВход — по личной ссылке от нашего магазина. Попросите ссылку у нашего менеджера 💜",
