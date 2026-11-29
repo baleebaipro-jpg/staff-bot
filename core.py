@@ -492,6 +492,51 @@ def _close_stale(c, uid):
     )
 
 
+def _geo_init(c) -> None:
+    c.execute("CREATE TABLE IF NOT EXISTS mark_geo(id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT, at TEXT, "
+              "lat REAL, lon REAL, acc REAL, err TEXT)")
+
+
+def save_geo(uid: int, kind: str, geo: dict) -> None:
+    """Геолокация при нажатии «Пришёл» / «Ушёл» (кабинет получает её сам, сотрудник ничего не отправляет)."""
+    geo = geo or {}
+    with db() as c:
+        _geo_init(c)
+        try:
+            lat, lon = float(geo.get("lat")), float(geo.get("lon"))
+            acc = float(geo.get("acc") or 0)
+            c.execute("INSERT INTO mark_geo(user_id, kind, at, lat, lon, acc) VALUES(?, ?, ?, ?, ?, ?)",
+                      (uid, kind, now().strftime(FMT), lat, lon, acc))
+        except (TypeError, ValueError):
+            c.execute("INSERT INTO mark_geo(user_id, kind, at, err) VALUES(?, ?, ?, ?)",
+                      (uid, kind, now().strftime(FMT), str(geo.get("err") or "нет данных")[:80]))
+
+
+def geo_line(uid: int, kind: str, minutes: int = 20) -> str:
+    """Строка для руководителя: 📍 ссылка на карту · точность · расстояние до магазина (если задан SHOP_GEO)."""
+    since = (now() - timedelta(minutes=minutes)).strftime(FMT)
+    with db() as c:
+        _geo_init(c)
+        r = c.execute("SELECT * FROM mark_geo WHERE user_id=? AND kind=? AND at>=? ORDER BY id DESC LIMIT 1",
+                      (uid, kind, since)).fetchone()
+    if not r:
+        return ""
+    if r["lat"] is None:
+        return f"\n📍 Локация не получена ({r['err']})"
+    line = f"\n📍 https://maps.google.com/?q={r['lat']:.6f},{r['lon']:.6f}" + (f" · ±{int(r['acc'])} м" if r["acc"] else "")
+    shop = getattr(config, "SHOP_GEO", None)  # [(lat, lon, «название»), …]
+    if shop:
+        import math
+        def dist(a, b):
+            rad = math.radians
+            dlat, dlon = rad(b[0] - a[0]), rad(b[1] - a[1])
+            h = math.sin(dlat / 2) ** 2 + math.cos(rad(a[0])) * math.cos(rad(b[0])) * math.sin(dlon / 2) ** 2
+            return 6371000 * 2 * math.asin(math.sqrt(h))
+        d, name = min((dist((r["lat"], r["lon"]), (s[0], s[1])), s[2] if len(s) > 2 else "магазин") for s in shop)
+        line += f" · {'✅ в магазине' if d <= getattr(config, 'SHOP_GEO_RADIUS', 150) else f'⚠️ {int(d)} м от магазина'} ({name})"
+    return line
+
+
 def check_in(uid: int, t: datetime = None, dry_run: bool = False, notify_boss: bool = True):
     """Отметить приход. dry_run — только проверить, можно ли.
     t — время прихода (например, время нажатия кнопки, если ждали кружок)."""
@@ -526,9 +571,10 @@ def check_in(uid: int, t: datetime = None, dry_run: bool = False, notify_boss: b
         if not notify_boss or emp.get("boss"):
             pass
         elif late:
-            notify_admins(c, f"⚠️ {emp['name']} пришёл(ла) в {t:%H:%M} — опоздание {fmt_min(late)} (по графику {shift_start(emp, t)})")
+            notify_admins(c, f"⚠️ {emp['name']} пришёл(ла) в {t:%H:%M} — опоздание {fmt_min(late)} (по графику {shift_start(emp, t)})"
+                          + geo_line(uid, "in"))
         else:
-            notify_admins(c, f"✅ {emp['name']} пришёл(ла) в {t:%H:%M}")
+            notify_admins(c, f"✅ {emp['name']} пришёл(ла) в {t:%H:%M}" + geo_line(uid, "in"))
     msg = st.s(L, "in_ok", t=f"{t:%H:%M}")
     with db() as c:
         today_tasks = _unfinished(c, uid)
@@ -602,6 +648,7 @@ def check_out(uid: int):
         text = f"🚪 {emp['name']} ушёл(ла) в {t:%H:%M}, отработал(а) {fmt_min(worked)}"
         if early:
             text += f"\n⚠️ Ранний уход: на {fmt_min(early)} раньше графика ({shift_end(emp, t)})"
+        text += geo_line(uid, "out")
         if not emp.get("boss"):
             notify_admins(c, text)
     msg = st.s(L, "out_ok", t=f"{t:%H:%M}", w=fmt_min(worked, L))

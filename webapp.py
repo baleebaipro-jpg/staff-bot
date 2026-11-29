@@ -527,6 +527,8 @@ def api_me(uid, data):
 @app.post("/api/checkin")
 @need_user(staff=True)
 def api_checkin(uid, data):
+    if "geo" in data:  # геолокация — кабинет берёт сам при нажатии «Пришёл»
+        core.save_geo(uid, "in", data.get("geo"))
     if core.PROOF_REQUIRED:
         ok, msg = core.start_proof(uid)
         if not ok:
@@ -727,6 +729,8 @@ def api_admin_checkout(uid, data):
 @app.post("/api/checkout")
 @need_user(staff=True)
 def api_checkout(uid, data):
+    if "geo" in data:
+        core.save_geo(uid, "out", data.get("geo"))
     ok, msg = core.check_out(uid)
     if ok:
         with core.db() as c:
@@ -2872,6 +2876,31 @@ async function api(path, body = {}) {
   if (!r.ok) throw new Error(j.error || "Ошибка");
   return j;
 }
+/* Геолокация при «Пришёл / Ушёл»: Telegram (LocationManager) или браузер. Не дольше 7 с; нет доступа — отмечаем без неё */
+function getGeo() {
+  return new Promise(resolve => {
+    let done = false;
+    const fin = g => { if (!done) { done = true; resolve(g); } };
+    setTimeout(() => fin({err: "нет ответа"}), 7000);
+    const browser = () => {
+      if (!navigator.geolocation) return fin({err: "не поддерживается"});
+      navigator.geolocation.getCurrentPosition(
+        p => fin({lat: p.coords.latitude, lon: p.coords.longitude, acc: Math.round(p.coords.accuracy || 0)}),
+        e => fin({err: e.code === 1 ? "доступ запрещён" : "не определилась"}),
+        {enableHighAccuracy: true, timeout: 6500, maximumAge: 60000});
+    };
+    const lm = tg && tg.LocationManager;
+    if (lm && lm.init && !window.RadiApp) {
+      try {
+        lm.init(() => {
+          if (!lm.isLocationAvailable) return browser();
+          lm.getLocation(loc => loc ? fin({lat: loc.latitude, lon: loc.longitude, acc: Math.round(loc.horizontal_accuracy || 0)})
+                                    : fin({err: lm.isAccessGranted === false ? "доступ запрещён" : "не определилась"}));
+        });
+      } catch (e) { browser(); }
+    } else browser();
+  });
+}
 async function action(path, body) {
   try { const r = await api(path, body);
     if (r.video) return openRecorder(r);
@@ -4854,7 +4883,7 @@ function renderBossDay() {
     <span style="color:var(--muted)">${r.in} – ${r.out || "сейчас"}${r.auto ? " (авто)" : ""}</span><b>${hm(r.h)}</b></div>`).join("")
     : `<div class="empty">Смен пока нет</div>`;
 }
-$("bd-btn").onclick = () => action(data.boss_day.on_site ? "/api/checkout" : "/api/checkin");
+$("bd-btn").onclick = async () => action(data.boss_day.on_site ? "/api/checkout" : "/api/checkin", {geo: await getGeo()});
 /* Микрофон «как есть»: без шумо- и эхоподавления и автоусиления браузера — они глушат начало и рвут голос */
 const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1};
 /* Видео-подтверждение прихода прямо в кабинете: камера на экране, человек говорит вслух число */
@@ -5673,7 +5702,11 @@ $("cl-file").onchange = async (ev) => {
     await action("/api/avatar", {image: await squareJpeg(file)});
   } catch (e) { toast(e.message); }
 };
-$("btn-mark").onclick = () => action(data.profile.on_site ? "/api/checkout" : "/api/checkin", {video: 1});  // кружок — прямо в кабинете
+$("btn-mark").onclick = async () => {  // кружок — прямо в кабинете; геолокация — сама, сотрудник ничего не отправляет
+  const b = $("btn-mark"); if (b.disabled) return; b.disabled = true;
+  try { await action(data.profile.on_site ? "/api/checkout" : "/api/checkin", {video: 1, geo: await getGeo()}); }
+  finally { b.disabled = false; }
+};
 let tRepeat = "once";
 const tUsers = new Set();  // кому ставим задачу (выбор сохраняется при автообновлении)
 function renderTaskUsers() {
