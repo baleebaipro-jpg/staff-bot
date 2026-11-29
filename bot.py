@@ -529,8 +529,17 @@ async def channel_join_request(update: Update, context: ContextTypes.DEFAULT_TYP
     except TelegramError:
         pass
     lang = (core.get_client(req.from_user.id) or {}).get("lang")
+    # «Открыть канал»: ссылка t.me/c/… открывается только участникам канала (посторонним — не работает)
+    open_url = None
     try:
-        await context.bot.send_message(req.from_user.id, i18n.t(lang, "channel_welcome"))
+        ch = await context.bot.get_chat(req.chat.id)
+        open_url = f"https://t.me/{ch.username}" if ch.username else None
+    except TelegramError:
+        pass
+    open_url = open_url or f"https://t.me/c/{str(req.chat.id).removeprefix('-100')}/999999999"
+    try:
+        await context.bot.send_message(req.from_user.id, i18n.t(lang, "channel_welcome"), reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton(i18n.t(lang, "channel_open_btn"), url=open_url)]]))
     except TelegramError:
         pass
 

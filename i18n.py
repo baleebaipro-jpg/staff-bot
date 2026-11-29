@@ -189,6 +189,7 @@ T = {
         "en": "📢 The channel is for our customers. After your first purchase you'll get a personal link here 🛍",
     },
     "channel_already": {"uz": "✅ Siz allaqachon kanaldasiz", "ru": "✅ Вы уже в канале", "en": "✅ You're already in the channel"},
+    "channel_open_btn": {"uz": "📢 Kanalni ochish", "ru": "📢 Открыть канал", "en": "📢 Open the channel"},
     "channel_welcome": {"uz": "🎉 Kanalga xush kelibsiz!", "ru": "🎉 Добро пожаловать в канал!", "en": "🎉 Welcome to the channel!"},
     "channel_error": {
         "uz": "Hozircha havola yaratib bo'lmadi, birozdan keyin urinib ko'ring 🙏",
