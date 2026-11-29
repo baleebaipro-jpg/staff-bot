@@ -1372,6 +1372,27 @@ async def savdo_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             pass
 
 
+async def shop_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Руководитель прислал боту геолокацию → точка магазина (для «✅ в магазине / ⚠️ N м» при приходе и уходе)."""
+    m = update.effective_message
+    if not m or not m.location or not core.is_admin(update.effective_user.id):
+        return
+    pts = core.flag_json("shop_geo") or []
+    name = f"Магазин {len(pts) + 1}"
+    pts.append([round(m.location.latitude, 6), round(m.location.longitude, 6), name])
+    core.flag_json("shop_geo", pts)
+    await m.reply_text(f"📍 Сохранено: {name} ({m.location.latitude:.5f}, {m.location.longitude:.5f}).\n"
+                       f"Теперь при приходе и уходе будет видно «✅ в магазине» или «⚠️ N м от магазина» "
+                       f"(в магазине — до {getattr(config, 'SHOP_GEO_RADIUS', 150)} м).\n"
+                       "Ещё магазин — пришлите ещё локацию. Удалить все точки — /shop_geo_clear")
+
+
+async def shop_geo_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user and core.is_admin(update.effective_user.id):
+        core.flag_json("shop_geo", [])
+        await update.effective_message.reply_text("🗑 Точки магазинов удалены. Пришлите локацию заново.")
+
+
 async def backup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/backup — руководителю в личку: резервная копия базы (zip). Только в личном чате с ботом."""
     m = update.effective_message
@@ -1572,6 +1593,8 @@ def main() -> None:
     app.add_handler(CommandHandler(["savdo", "savdo_tovar"], savdo_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("invite", invite_cmd))
+    app.add_handler(CommandHandler("shop_geo_clear", shop_geo_clear))
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.LOCATION, shop_location))
     app.add_handler(CallbackQueryHandler(savdo_button, pattern=r"^sv:(ok|no|re):\d+$"))
     app.add_handler(CommandHandler("billz", billz_cmd))
     app.add_handler(CommandHandler("investchat", invest_chat_cmd))

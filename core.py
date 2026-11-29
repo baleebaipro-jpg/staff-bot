@@ -524,7 +524,7 @@ def geo_line(uid: int, kind: str, minutes: int = 20) -> str:
     if r["lat"] is None:
         return f"\n📍 Локация не получена ({r['err']})"
     line = f"\n📍 https://maps.google.com/?q={r['lat']:.6f},{r['lon']:.6f}" + (f" · ±{int(r['acc'])} м" if r["acc"] else "")
-    shop = getattr(config, "SHOP_GEO", None)  # [(lat, lon, «название»), …]
+    shop = getattr(config, "SHOP_GEO", None) or [tuple(x) for x in (flag_json("shop_geo") or [])]  # [(lat, lon, «название»)]
     if shop:
         import math
         def dist(a, b):
