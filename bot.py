@@ -474,13 +474,27 @@ async def debt_info(update: Update, lang: str) -> None:
 
 # ---------- закрытый канал для покупателей ----------
 
+async def _channel_url(bot, chat_id) -> str:
+    """«Открыть канал»: ссылка открывается только участникам канала (посторонним — не работает)."""
+    try:
+        ch = await bot.get_chat(chat_id)
+        names = core.flag_json("channel_username") or {}
+        if names.get(str(chat_id)) != (ch.username or None):
+            names[str(chat_id)] = ch.username or None
+            core.flag_json("channel_username", names)
+    except TelegramError:
+        pass
+    return core.channel_open_url(chat_id)
+
+
 async def channel_link(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str) -> None:
     """Кнопка «📢 Канал»: покупателю — личная ссылка-заявка (одна на человека, 24 часа)."""
     uid, chat = update.effective_user.id, config.CLIENT_CHANNEL_ID
     try:
         member = await context.bot.get_chat_member(chat, uid)
         if member.status in ("member", "administrator", "creator"):
-            return await reply(update, i18n.t(lang, "channel_already"), reply_markup=client_keyboard(uid))
+            return await reply(update, i18n.t(lang, "channel_already"), reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton(i18n.t(lang, "channel_open_btn"), url=await _channel_url(context.bot, chat))]]))
     except TelegramError:
         pass  # не смогли проверить — просто продолжаем
     stats = await asyncio.to_thread(erp.sync_client, uid, True) if erp.enabled() else {}
@@ -529,14 +543,7 @@ async def channel_join_request(update: Update, context: ContextTypes.DEFAULT_TYP
     except TelegramError:
         pass
     lang = (core.get_client(req.from_user.id) or {}).get("lang")
-    # «Открыть канал»: ссылка t.me/c/… открывается только участникам канала (посторонним — не работает)
-    open_url = None
-    try:
-        ch = await context.bot.get_chat(req.chat.id)
-        open_url = f"https://t.me/{ch.username}" if ch.username else None
-    except TelegramError:
-        pass
-    open_url = open_url or f"https://t.me/c/{str(req.chat.id).removeprefix('-100')}/999999999"
+    open_url = await _channel_url(context.bot, req.chat.id)
     try:
         await context.bot.send_message(req.from_user.id, i18n.t(lang, "channel_welcome"), reply_markup=InlineKeyboardMarkup(
             [[InlineKeyboardButton(i18n.t(lang, "channel_open_btn"), url=open_url)]]))

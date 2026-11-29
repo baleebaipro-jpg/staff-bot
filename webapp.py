@@ -629,7 +629,7 @@ def api_client_channel(uid, data):
     try:
         m = _tg("getChatMember", chat_id=chat, user_id=uid)
         if m.get("status") in ("member", "administrator", "creator"):
-            return jsonify(ok=True, status="already", msg=i18n.t(lang, "channel_already"))
+            return jsonify(ok=True, status="already", msg=i18n.t(lang, "channel_already"), link=core.channel_open_url(chat))
     except Exception:  # noqa: BLE001 — не смогли проверить, продолжаем
         pass
     stats = erp.sync_client(uid, True) if erp.enabled() else {}
@@ -4226,7 +4226,10 @@ $("cl-channel").onclick = async () => {
   try {
     const r = await api("/api/client_channel");
     if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(r.ok ? "success" : "warning");
-    if (r.status === "link" && r.link) {
+    if (r.status === "already" && r.link) {  // уже в канале — просто открыть его
+      toast(r.msg);
+      setTimeout(() => { if (tg.openTelegramLink) tg.openTelegramLink(r.link); else location.href = r.link; }, 400);
+    } else if (r.status === "link" && r.link) {
       toast(ct("channel_open"));
       setTimeout(() => { if (tg.openTelegramLink) tg.openTelegramLink(r.link); else location.href = r.link; }, 600);
     } else toast(r.msg);

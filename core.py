@@ -1942,6 +1942,13 @@ def auto_tier(uid: int, purchases: float):
         set_client_tier(uid, best)
 
 
+def channel_open_url(chat_id=None) -> str:
+    """Ссылка «Открыть канал» для участников: t.me/<имя>, если у канала есть публичное имя, иначе t.me/c/… (только участникам)."""
+    chat_id = chat_id or getattr(config, "CLIENT_CHANNEL_ID", None)
+    name_ = (flag_json("channel_username") or {}).get(str(chat_id))
+    return f"https://t.me/{name_}" if name_ else f"https://t.me/c/{str(chat_id).removeprefix('-100')}/999999999"
+
+
 def client_invite_code(new: bool = False) -> str:
     """Секретный код входа в клиентский бот (ссылка t.me/<бот>?start=<код>). new=True — выдать новый (старый перестанет работать)."""
     import secrets
