@@ -590,6 +590,7 @@ def api_proof_video(uid, data):
         note = f"📹 {core.name(uid)}: приход отмечен в {cin} (видео из приложения)\n🔢 Код: {code} — проверьте, что назвал(а) его"
         if late:
             note += f"\n⚠️ Опоздание: {core.fmt_min(late)}"
+        note += core.geo_line(uid, "in")
         chat = getattr(config, "PROOF_CHAT_ID", None)
         targets = [(chat, getattr(config, "PROOF_THREAD_ID", None))] if chat else [(a, None) for a in config.ADMINS]
         with core.db() as c:
