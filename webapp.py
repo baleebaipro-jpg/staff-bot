@@ -1055,19 +1055,24 @@ def api_kpi(uid, data):
 @app.post("/api/pack")
 @need_user(staff=True)
 def api_pack(uid, data):
-    """Упаковка: give / check / delete — руководитель; report — сотрудник сдаёт, сколько упаковал."""
+    """Упаковка: сотрудник — receive (получил) / finish (упаковал, брак с фото, отдал доставщику);
+    руководитель — give / check / delete / photos."""
     import packing
-    a = data.get("action")
-    if a == "report":
-        ok, msg = packing.report(uid, int(data.get("id") or 0), data.get("done"))
+    a, i = data.get("action"), int(data.get("id") or 0)
+    if a == "receive":
+        ok, msg = packing.receive(uid, i, data.get("hi"), data.get("lo"))
+    elif a == "finish":
+        ok, msg = packing.finish(uid, i, data.get("hi"), data.get("lo"), data.get("defects"), data.get("photos") or [])
     elif not core.is_admin(uid):
         return jsonify(error="Только для руководителя."), 403
     elif a == "give":
-        ok, msg = packing.give(uid, int(data.get("user_id") or 0), data.get("qty"), data.get("rate"), data.get("note") or "")
+        ok, msg = packing.give(uid, int(data.get("user_id") or 0), data.get("hi"), data.get("lo"), data.get("note") or "")
     elif a == "check":
-        ok, msg = packing.check(uid, int(data.get("id") or 0), data.get("counted"))
+        ok, msg = packing.check(uid, i, data.get("counted"))
     elif a == "delete":
-        ok, msg = packing.delete(int(data.get("id") or 0))
+        ok, msg = packing.delete(i)
+    elif a == "photos":
+        return jsonify(ok=True, photos=packing.photos(i))
     else:
         ok, msg = False, "Неизвестное действие."
     return jsonify(ok=ok, msg=msg)
@@ -3280,61 +3285,107 @@ function roleSheet(e) {
   $("is-ok").onclick = () => { const role = $("role-in").value.trim(); if (!role) return toast("Введите должность");
     invSheetClose(); action("/api/emp_role", {user_id: e.id, role}); };
 }
-/* Упаковка: выдал → сдала → проверка; разница 0 — оплата за штуку в «Ожидаемый доход» */
-const PACK_ST = {given: "📦 выдано, ждём сдачу", reported: "⏳ сдано — проверьте", diff: "⚠️ есть разница", ok: "✅ проверено, начислено"};
+/* Упаковка (ТЗ): выдал (по 150 / по 75) → доставлено → упаковал + брак с фото → отдал доставщику → проверка → оплата */
+const PACK_ST = {given: "🚚 в пути к сотруднику", delivered: "⏳ упаковывает", reported: "📥 сдано — проверьте", diff: "⚠️ есть разница", ok: "✅ проверено, начислено"};
+const pkPair = (hi, lo, r) => [hi ? `${num(hi)} × ${r[0]}` : "", lo ? `${num(lo)} × ${r[1]}` : ""].filter(Boolean).join(" + ") || "0";
+function pkShrink(file) {  // фото брака: до 1280 px, JPEG
+  return new Promise((ok, fail) => { const img = new Image();
+    img.onload = () => { const k = Math.min(1, 1280 / Math.max(img.width, img.height)); const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src); ok(c.toDataURL("image/jpeg", 0.8)); };
+    img.onerror = () => fail(new Error("Фото не открылось")); img.src = URL.createObjectURL(file); });
+}
+function pkTimeline(b, r) {
+  return `<div class="hint" style="font-size:12.5px;line-height:1.5">
+    📦 выдано ${b.given_at}: <b>${pkPair(b.g_hi, b.g_lo, r)}</b>${b.note ? " · " + esc(b.note) : ""}<br>
+    ${b.delivered_at ? `🚚 доставлено ${b.delivered_at}: ${pkPair(b.r_hi, b.r_lo, r)}<br>` : ""}
+    ${b.done_at ? `✅ отдано доставщику ${b.done_at} · ⏱ <b>${b.dur}</b><br>упаковано: ${pkPair(b.p_hi, b.p_lo, r)}${b.defects ? ` · <span style="color:var(--red)">брак ${b.defects}</span>` : ""}<br>` : ""}
+    ${b.checked ? `🔎 пересчитано: ${num(b.checked)}<br>` : ""}${PACK_ST[b.status] || b.status}</div>`;
+}
 function packCardAdmin(e) {
   const P = data.packing; if (!P || !(P.packers || []).includes(e.id)) return "";
-  const rows = (P.by_emp || {})[e.id] || [];
+  const rows = (P.by_emp || {})[e.id] || [], r = P.rates;
   return `<div class="card" id="pack-admin"><div class="head"><h3>📦 Упаковка</h3></div>
-    <div class="kpi-form"><div class="f-lbl">Выдаю товар, шт</div>
-      <div class="kpi-sum"><input id="pk-qty" inputmode="numeric" placeholder="0"><span>шт</span></div>
-      <div class="f-lbl">Оплата за штуку</div>
-      <div class="kpi-seg" id="pk-rate">${P.rates.map((r, i) => `<button data-pr="${r}" class="${i ? "" : "on"}">${r}<b>сум</b></button>`).join("")}</div>
+    <div class="kpi-form"><div class="f-lbl">Выдаю товар</div>
+      <div style="display:flex;gap:8px"><div class="kpi-sum" style="flex:1"><input id="pk-hi" inputmode="numeric" placeholder="0"><span>× ${r[0]}</span></div>
+        <div class="kpi-sum" style="flex:1"><input id="pk-lo" inputmode="numeric" placeholder="0"><span>× ${r[1]}</span></div></div>
+      <input id="pk-note" maxlength="200" placeholder="Комментарий (необязательно)" style="margin-top:8px">
       <div class="kpi-res" id="pk-prev">К оплате при разнице 0: <b>0 сум</b></div>
       <button class="btn btn-main" style="width:100%" id="pk-give">📦 Выдать</button></div>
-    ${rows.map(b => `<div class="kpi-row ${b.status === "ok" ? "paid" : ""}">
-      <div class="tt">${b.day} · выдано <b>${num(b.given)}</b> × ${b.rate}
-        <div class="hint" style="font-size:12.5px">сдано: ${b.done ? num(b.done) : "—"}${b.checked ? ` · проверено: ${num(b.checked)}` : ""} · ${PACK_ST[b.status] || b.status}</div></div>
-      ${b.status === "ok" ? `<span class="k">+${money0(b.pay, "сум")}</span>` : `<span style="display:flex;gap:6px;width:100%">
-        <input data-pkcnt="${b.id}" inputmode="numeric" placeholder="Пересчитал, шт" style="flex:1;margin:0">
-        <button class="btn btn-main btn-sm" data-pkchk="${b.id}">✔️ Проверить</button>
-        <button class="btn btn-soft btn-sm" data-pkdel="${b.id}">✕</button></span>`}</div>`).join("")}</div>`;
+    ${rows.map(b => `<div class="kpi-row ${b.status === "ok" ? "paid" : ""}" style="display:block">
+      ${pkTimeline(b, r)}
+      ${b.photos ? `<button class="btn btn-soft btn-sm" style="margin-top:6px" data-pkph="${b.id}">📷 Фото брака (${b.photos})</button>` : ""}
+      ${b.status === "ok" ? `<div class="k" style="margin-top:4px">+${money0(b.pay, "сум")}</div>`
+        : b.status === "reported" || b.status === "diff" ? `<span style="display:flex;gap:6px;margin-top:8px">
+          <input data-pkcnt="${b.id}" inputmode="numeric" placeholder="Пересчитал упакованных, шт" style="flex:1;margin:0">
+          <button class="btn btn-main btn-sm" data-pkchk="${b.id}">✔️ Проверить</button>
+          <button class="btn btn-soft btn-sm" data-pkdel="${b.id}">✕</button></span>`
+        : `<button class="btn btn-soft btn-sm" style="margin-top:6px" data-pkdel="${b.id}">✕ Удалить выдачу</button>`}</div>`).join("")}</div>`;
 }
 function bindPackAdmin(e) {
   if (!$("pack-admin")) return;
-  let rate = data.packing.rates[0];
-  const prev = () => { const q = +$("pk-qty").value.replace(/\D/g, "");
-    $("pk-prev").innerHTML = `К оплате при разнице 0: <b>${money0(q * rate, "сум")}</b>` + (q ? `<span>${num(q)} × ${rate}</span>` : ""); };
-  document.querySelectorAll("#pk-rate [data-pr]").forEach(b => b.onclick = () => { rate = +b.dataset.pr;
-    document.querySelectorAll("#pk-rate [data-pr]").forEach(x => x.classList.toggle("on", x === b)); prev(); });
-  $("pk-qty").oninput = () => { const n = $("pk-qty").value.replace(/\D/g, "").slice(0, 7);
-    $("pk-qty").value = n ? (+n).toLocaleString("ru-RU") : ""; prev(); };
+  const r = data.packing.rates;
+  const val = id => +($(id).value || "").replace(/\D/g, "");
+  const prev = () => $("pk-prev").innerHTML = `К оплате при разнице 0: <b>${money0(val("pk-hi") * r[0] + val("pk-lo") * r[1], "сум")}</b>`;
+  ["pk-hi", "pk-lo"].forEach(id => $(id).oninput = () => { const n = $(id).value.replace(/\D/g, "").slice(0, 7);
+    $(id).value = n ? (+n).toLocaleString("ru-RU") : ""; prev(); });
   prev();
-  $("pk-give").onclick = () => { const qty = $("pk-qty").value.replace(/\D/g, ""); if (!+qty) return toast("Сколько штук выдаёте?");
-    action("/api/pack", {action: "give", user_id: e.id, qty, rate}); };
+  $("pk-give").onclick = () => { if (!val("pk-hi") && !val("pk-lo")) return toast(`Сколько штук по ${r[0]} и по ${r[1]}?`);
+    action("/api/pack", {action: "give", user_id: e.id, hi: val("pk-hi"), lo: val("pk-lo"), note: $("pk-note").value}); };
   document.querySelectorAll("[data-pkchk]").forEach(b => b.onclick = () => {
     const v = (document.querySelector(`[data-pkcnt="${b.dataset.pkchk}"]`).value || "").replace(/\D/g, "");
-    if (!+v) return toast("Сколько штук насчитали?");
+    if (!+v) return toast("Сколько упакованных штук насчитали?");
     action("/api/pack", {action: "check", id: +b.dataset.pkchk, counted: v}); });
   document.querySelectorAll("[data-pkdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить эту выдачу?",
     ok => ok && action("/api/pack", {action: "delete", id: +b.dataset.pkdel})));
+  document.querySelectorAll("[data-pkph]").forEach(b => b.onclick = async () => {
+    try { const res = await api("/api/pack", {action: "photos", id: +b.dataset.pkph});
+      invSheet(`<h3>📷 Фото брака</h3>${res.photos.map(u => `<img src="${u}" style="width:100%;border-radius:12px;margin-bottom:8px">`).join("") || '<div class="empty">Фото нет</div>'}
+        <button class="btn btn-soft" style="width:100%" id="pkph-close">Закрыть</button>`);
+      $("pkph-close").onclick = invSheetClose; } catch (er) { toast(er.message); } });
 }
+const pkPhotos = {}, pkDraft = {};  // фото брака и введённые числа — не теряются при автообновлении
 function renderPackMe() {
   const rows = data.pack_me || [], box = $("pack-card");
   box.classList.toggle("hidden", !rows.length); if (!rows.length) return;
-  const uz = meLang() === "uz";
-  const ST = uz ? {given: "📦 berildi — topshiring", reported: "⏳ topshirildi, tekshirilmoqda", diff: "⚠️ farq bor — rahbar bilan aniqlang", ok: "✅ tekshirildi"}
-               : {given: "📦 выдано — сдайте", reported: "⏳ сдано, на проверке", diff: "⚠️ есть разница — уточните с руководителем", ok: "✅ проверено"};
-  box.innerHTML = `<div class="head"><h3>📦 ${uz ? "Qadoqlash" : "Упаковка"}</h3></div>` + rows.map(b => `<div class="kpi-row ${b.status === "ok" ? "paid" : ""}">
-    <div class="tt">${b.day} · ${uz ? "berildi" : "выдано"} <b>${num(b.given)}</b> × ${b.rate} ${uz ? "so'm" : "сум"}
-      <div class="hint" style="font-size:12.5px">${b.done ? (uz ? "topshirildi: " : "сдано: ") + num(b.done) + " · " : ""}${ST[b.status] || ""}</div></div>
-    ${b.status === "ok" ? `<span class="k">+${money0(b.pay, uz ? "so'm" : "сум")}</span>` : b.status === "given" || b.status === "diff" ? `<span style="display:flex;gap:6px;width:100%">
-      <input data-pkdone="${b.id}" inputmode="numeric" placeholder="${uz ? "Qadoqlandi, dona" : "Упаковано, шт"}" style="flex:1;margin:0">
-      <button class="btn btn-main btn-sm" data-pksend="${b.id}">${uz ? "Topshirish" : "Сдать"}</button></span>` : ""}</div>`).join("");
-  document.querySelectorAll("[data-pksend]").forEach(b => b.onclick = () => {
-    const v = (document.querySelector(`[data-pkdone="${b.dataset.pksend}"]`).value || "").replace(/\D/g, "");
-    if (!+v) return toast(uz ? "Qancha qadoqladingiz?" : "Сколько упаковано?");
-    action("/api/pack", {action: "report", id: +b.dataset.pksend, done: v}); });
+  const uz = meLang() === "uz", R = [150, 75];
+  const T = uz ? {title: "Qadoqlash", got: "Qabul qildim", gotq: "Qancha keldi", pack: "Qadoqlandi", def: "Brak, dona", photo: "📷 Brak rasmi",
+                  send: "Kuryerga topshirdim", wait: "⏳ rahbar tekshiryapti", ok: "✅ tekshirildi", diff: "⚠️ farq bor — rahbar bilan aniqlang",
+                  way: "🚚 yo'lda — kelganda «Qabul qildim»", work: "⏱ vaqt ketyapti"}
+             : {title: "Упаковка", got: "Получил(а)", gotq: "Сколько пришло", pack: "Упаковано", def: "Брак, шт", photo: "📷 Фото брака",
+                  send: "Отдал(а) доставщику", wait: "⏳ руководитель проверяет", ok: "✅ проверено", diff: "⚠️ есть разница — уточните с руководителем",
+                  way: "🚚 в пути — когда привезут, «Получил(а)»", work: "⏱ время идёт"};
+  const inp = (attr, id, v, ph) => { const d = (pkDraft[id] || {})[attr]; v = d !== undefined ? d : v;
+    return `<div class="kpi-sum" style="flex:1"><input ${attr}="${id}" inputmode="numeric" value="${v || ""}" placeholder="0"><span>${ph}</span></div>`; };
+  box.innerHTML = `<div class="head"><h3>📦 ${T.title}</h3></div>` + rows.map(b => `<div class="kpi-row ${b.status === "ok" ? "paid" : ""}" style="display:block">
+    <div class="tt"><b>${pkPair(b.g_hi, b.g_lo, R)}</b> <span class="hint" style="font-size:12.5px">· ${b.given_at}</span>
+      <div class="hint" style="font-size:12.5px">${b.status === "given" ? T.way : b.status === "delivered" ? T.work + " · " + b.delivered_at
+        : b.status === "reported" ? T.wait + (b.dur ? " · ⏱ " + b.dur : "") : b.status === "diff" ? T.diff : T.ok + (b.dur ? " · ⏱ " + b.dur : "")}</div></div>
+    ${b.status === "ok" ? `<div class="k">+${money0(b.pay, uz ? "so'm" : "сум")}</div>` : ""}
+    ${b.status === "given" ? `<div class="f-lbl" style="margin-top:8px">${T.gotq}</div><div style="display:flex;gap:8px">
+        ${inp("data-rhi", b.id, b.g_hi, "× 150")}${inp("data-rlo", b.id, b.g_lo, "× 75")}</div>
+        <button class="btn btn-main" style="width:100%;margin-top:8px" data-pkgot="${b.id}">🚚 ${T.got}</button>` : ""}
+    ${b.status === "delivered" || b.status === "diff" ? `<div class="f-lbl" style="margin-top:8px">${T.pack}</div><div style="display:flex;gap:8px">
+        ${inp("data-phi", b.id, b.p_hi ?? (b.r_hi ?? b.g_hi), "× 150")}${inp("data-plo", b.id, b.p_lo ?? (b.r_lo ?? b.g_lo), "× 75")}</div>
+        <div style="display:flex;gap:8px;margin-top:8px">${inp("data-pdef", b.id, b.defects || "", T.def)}
+          <label class="btn btn-soft" style="flex:1;display:flex;align-items:center;justify-content:center">${T.photo}${(pkPhotos[b.id] || []).length ? " · " + pkPhotos[b.id].length : ""}
+          <input type="file" accept="image/*" multiple data-pphoto="${b.id}" style="display:none"></label></div>
+        <button class="btn btn-main" style="width:100%;margin-top:8px" data-pkfin="${b.id}">✅ ${T.send}</button>` : ""}</div>`).join("");
+  const v = sel => +((document.querySelector(sel) || {}).value || "").replace(/\D/g, "");
+  box.querySelectorAll("input[inputmode=numeric]").forEach(el => el.oninput = () => {
+    const attr = [...el.attributes].find(a => a.name.startsWith("data-")); if (!attr) return;
+    (pkDraft[attr.value] = pkDraft[attr.value] || {})[attr.name] = el.value; });
+  document.querySelectorAll("[data-pkgot]").forEach(b => b.onclick = () => { const i = b.dataset.pkgot;
+    action("/api/pack", {action: "receive", id: +i, hi: v(`[data-rhi="${i}"]`), lo: v(`[data-rlo="${i}"]`)}); });
+  document.querySelectorAll("[data-pphoto]").forEach(f => f.onchange = async () => { const i = f.dataset.pphoto;
+    try { for (const file of f.files) (pkPhotos[i] = pkPhotos[i] || []).push(await pkShrink(file)); } catch (er) { toast(er.message); }
+    renderPackMe(); });
+  document.querySelectorAll("[data-pkfin]").forEach(b => b.onclick = async () => { const i = b.dataset.pkfin;
+    const def = v(`[data-pdef="${i}"]`);
+    if (def && !(pkPhotos[i] || []).length) return toast(uz ? "Brak bo'lsa — rasmini yuklang 📷" : "Есть брак — приложите фото 📷");
+    b.disabled = true;
+    try { await action("/api/pack", {action: "finish", id: +i, hi: v(`[data-phi="${i}"]`), lo: v(`[data-plo="${i}"]`), defects: def, photos: pkPhotos[i] || []});
+    } finally { b.disabled = false; } });
 }
 function bindKpiAdmin(e) {
   const k = (data.kpi || {})[e.id]; if (!k || !$("kpi-admin")) return;
