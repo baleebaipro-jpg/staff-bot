@@ -99,6 +99,35 @@ def employee(uid: int):
 ROLE_CHOICES = ["Сотрудник", "Менеджер", "Продавец", "Кассир", "Упаковщик", "Фотограф", "Админ"]
 
 
+def role_choices() -> list:
+    """Список должностей: стандартные + добавленные руководителем + те, что уже у кого-то стоят."""
+    out = list(flag_json("role_choices") or ROLE_CHOICES)
+    for uid in config.EMPLOYEES:
+        r = (employee(uid) or {}).get("role")
+        if r and r not in out:
+            out.append(r)
+    return out
+
+
+def edit_roles(add: str = "", remove: str = ""):
+    """Добавить новую должность в список или убрать (у сотрудников она не меняется)."""
+    lst = list(flag_json("role_choices") or ROLE_CHOICES)
+    add = " ".join(str(add or "").split())[:40]
+    if add:
+        if add in lst:
+            return False, "Такая должность уже есть."
+        lst.append(add)
+        flag_json("role_choices", lst)
+        return True, f"➕ Должность добавлена: {add}"
+    if remove in lst:
+        if any((employee(u) or {}).get("role") == remove for u in config.EMPLOYEES):
+            return False, "Эта должность стоит у сотрудников — сначала смените им должность."
+        lst.remove(remove)
+        flag_json("role_choices", lst)
+        return True, f"Убрано: {remove}"
+    return False, "Нечего менять."
+
+
 def set_role(uid: int, role: str):
     """Должность сотрудника (руководитель меняет в карточке сотрудника)."""
     role = " ".join(str(role or "").split())[:40]
@@ -110,6 +139,9 @@ def set_role(uid: int, role: str):
         c.execute("CREATE TABLE IF NOT EXISTS emp_role(user_id INTEGER PRIMARY KEY, role TEXT)")
         c.execute("INSERT OR REPLACE INTO emp_role(user_id, role) VALUES(?, ?)", (uid, role))
     _cache["role"][uid] = role
+    lst = list(flag_json("role_choices") or ROLE_CHOICES)
+    if role not in lst:  # своя должность — сразу в список для других сотрудников
+        flag_json("role_choices", lst + [role])
     return True, f"💼 {name(uid)}: {role}"
 
 

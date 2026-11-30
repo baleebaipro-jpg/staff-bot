@@ -510,7 +510,7 @@ def api_me(uid, data):
         res["kpi"] = {str(k): v for k, v in kpi.team_summary().items()}
         import packing
         res["packing"] = packing.for_admin()
-        res["role_choices"] = core.ROLE_CHOICES
+        res["role_choices"] = core.role_choices()
         if invest.ENABLED:
             res["invest_admin"] = invest.overview()
         res["news"] = core.news_list(10)
@@ -1083,6 +1083,9 @@ def api_pack(uid, data):
 @app.post("/api/emp_role")
 @need_user(admin=True)
 def api_emp_role(uid, data):
+    if data.get("add") or data.get("remove"):  # список должностей
+        ok, msg = core.edit_roles(str(data.get("add") or ""), str(data.get("remove") or ""))
+        return jsonify(ok=ok, msg=msg)
     ok, msg = core.set_role(int(data.get("user_id") or 0), str(data.get("role") or ""))
     return jsonify(ok=ok, msg=msg)
 
@@ -3185,20 +3188,27 @@ function renderStaffFolder() {
   $("staff-page-sub").textContent = txt;
   $("staff-badge").innerHTML = review ? `<span class="f-badge">${review}</span>` : "";
 }
-let empId = null;
+let empId = null, teamRole = "";
 function renderTeam() {
   renderStaffFolder();
   $("f-user").innerHTML = data.team.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join("");
   renderTaskUsers();
+  // фильтр по должностям (продавцы, упаковщики…) — если должностей больше одной
+  const roles = [...new Set(data.team.map(e => e.role))];
+  if (teamRole && !roles.includes(teamRole)) teamRole = "";
+  const chips = roles.length > 1 ? `<div class="quick" style="margin:0 0 10px">${[["", "Все", data.team.length], ...roles.map(r => [r, r, data.team.filter(e => e.role === r).length])]
+    .map(([k, t, n]) => `<button data-trole="${esc(k)}" class="${k === teamRole ? "on" : ""}">${esc(t)} · ${n}</button>`).join("")}</div>` : "";
+  const list = data.team.filter(e => !teamRole || e.role === teamRole);
   // компактный список: нажатие — карточка сотрудника
-  $("team").innerHTML = `<div class="card" style="padding:4px 14px">${data.team.map(e => {
+  $("team").innerHTML = chips + `<div class="card" style="padding:4px 14px">${list.map(e => {
     const review = e.tasks.filter(t => t.status === "review" && !t.due).length, open = e.tasks.filter(t => !t.due).length;
     return `<button class="emp-row" data-emp="${e.id}"><div class="ava">${avatar(e.id, e.name, e.ava_v)}</div>
-      <div style="flex:1;min-width:0;text-align:left"><b>${esc(e.name)}</b>
+      <div style="flex:1;min-width:0;text-align:left"><b>${esc(e.name)}</b> <span class="hint" style="font-size:12px">· ${esc(e.role)}</span>
         <div class="hint" style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.status)}${e.late ? ` · <span style="color:var(--red)">опоздание ${e.late}</span>` : ""}</div>
         <div class="emp-badges">${review ? `<span class="badge" style="color:var(--orange)">⏳ ${review} на проверке</span>` : ""}${open ? `<span class="badge">📌 ${open}</span>` : ""}${e.penalties_active ? `<span class="badge" style="color:var(--red)">🔴 ${e.penalties_active}</span>` : ""}</div></div>
       <span style="font-size:18px">${e.icon}</span><span class="f-arrow" style="font-size:22px;color:#c4b5fd">›</span></button>`; }).join("")}</div>`;
   document.querySelectorAll("[data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; show("emp"); renderEmp(); });
+  document.querySelectorAll("[data-trole]").forEach(b => b.onclick = () => { teamRole = b.dataset.trole; renderTeam(); });
   if (view === "emp") renderEmp();
 }
 /* Карточка сотрудника: всё о нём и все действия */
@@ -3278,9 +3288,15 @@ function kpiSettings(e) {
 /* Должность сотрудника */
 function roleSheet(e) {
   const ch = data.role_choices || [];
+  const cnt = r => data.team.filter(x => x.role === r).length;
   invSheet(`<h3>💼 Должность — ${esc(e.name)}</h3>
-    <div class="quick" style="margin:0 0 10px">${ch.map(r => `<button data-role="${esc(r)}" class="${r === e.role ? "on" : ""}">${esc(r)}</button>`).join("")}</div>
-    <input id="role-in" maxlength="40" placeholder="Или своя должность" value="${esc(e.role)}">${sheetBtns("Сохранить")}`);
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Выберите из списка или впишите новую — она добавится в список для всех.</div>
+    <div class="quick" style="margin:0 0 10px">${ch.map(r => `<button data-role="${esc(r)}" class="${r === e.role ? "on" : ""}">${esc(r)}${cnt(r) ? ` · ${cnt(r)}` : ""}</button>`).join("")}</div>
+    <input id="role-in" maxlength="40" placeholder="Новая должность, например Курьер" value="${esc(e.role)}">${sheetBtns("Сохранить")}
+    <details style="margin-top:12px"><summary class="hint" style="font-size:13px;cursor:pointer">⚙️ Список должностей</summary>
+      ${ch.map(r => `<div class="kpi-row"><div class="tt">${esc(r)} <span class="hint" style="font-size:12px">${cnt(r) ? cnt(r) + " сотр." : ""}</span></div>
+        ${cnt(r) ? "" : `<button class="btn btn-soft btn-sm" data-rolerm="${esc(r)}">Убрать</button>`}</div>`).join("")}</details>`);
+  document.querySelectorAll("[data-rolerm]").forEach(b => b.onclick = () => { invSheetClose(); action("/api/emp_role", {remove: b.dataset.rolerm}); });
   document.querySelectorAll("[data-role]").forEach(b => b.onclick = () => { $("role-in").value = b.dataset.role;
     document.querySelectorAll("[data-role]").forEach(x => x.classList.toggle("on", x === b)); });
   $("is-cancel").onclick = invSheetClose;
@@ -3472,6 +3488,8 @@ function renderEmp() {
         <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">💼 ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
         <button class="link" id="ec-billz" style="font-size:12.5px;padding:2px 0">🔗 ${(e.billz || []).length ? "В BILLZ: " + e.billz.map(esc).join(", ") + " ✏️" : "Связать с продавцом BILLZ"}</button>
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
+      <button class="kpi-row" id="ec-role2" style="width:100%;background:none;border:0;border-top:1px solid var(--line);margin-top:10px;color:inherit;cursor:pointer">
+        <div class="tt" style="text-align:left">💼 Должность: <b>${esc(e.role)}</b></div><span class="link" style="font-size:13px">Изменить ›</span></button>
       ${e.on_site_since ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="ec-out">🚪 Закончить смену за сотрудника</button>` : ""}
       <div class="bar mini-bar" style="margin-top:12px"><div style="width:${pct}%"></div></div>
       <div class="hint" style="font-size:13px;margin-top:6px"><span class="rank-sm">${lvl.icon()}</span> ${esc(lvl.name)} · ${num(e.total_hours)} / ${num(data.goal)} ч</div></div>
@@ -3510,7 +3528,7 @@ function renderEmp() {
   $("ec-week").onclick = $("ec-week2").onclick = () => openWeek(e.id);
   bindKpiAdmin(e);
   bindPackAdmin(e);
-  $("ec-role").onclick = () => roleSheet(e);
+  $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
   bindDm("staff");
   if ($("ec-out")) $("ec-out").onclick = () => {
