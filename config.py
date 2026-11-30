@@ -251,20 +251,20 @@ SHIFTS = {
 #   "shift": "free" — свободный график (
 #   отметки в любое время, без опозданий и без автоштрафов)
 EMPLOYEES = {
-    9211646422: {"name": "Silver manager", "role": "Менеджер", "shift": "9-18", "days": [0, 1, 2, 3, 4], "hours_before": 0},
+    9211646422: {"name": "Silver manager", "role": "Менеджер по продажам", "shift": "9-18", "days": [0, 1, 2, 3, 4], "hours_before": 0},
     7711346965: {"name": "Admin Silver", "role": "Админ", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
-    6834141071: {"name": "Aziza Tursunbaeva", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
-    745848319: {"name": "Nilufar Tursunbaeva", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
-    6658459389: {"name": "Omina Sadikova", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 3500},
-    8742801401: {"name": "Diyora Sayitjanova", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 1700},
-    8566968710: {"name": "Moxinur Yoldasheva", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 750},
-    652665561: {"name": "Javohir Ilhomov", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 7000},
-    8808451748: {"name": "Komola RADI", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 1000},
-    8993708822: {"name": "Sitora RADI", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 700},
-    675957862: {"name": "Moxira Isxakova", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 4000},
-    730908311: {"name": "Moxinur Manager", "role": "Менеджер", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 200},
-    6335687339: {"name": "Dilrabo Freshman", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
-    8670903983: {"name": "Jumayeva Nargiza", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 180},
+    6834141071: {"name": "Aziza Tursunbaeva", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
+    745848319: {"name": "Nilufar Tursunbaeva", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
+    6658459389: {"name": "Omina Sadikova", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 3500},
+    8742801401: {"name": "Diyora Sayitjanova", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 1700},
+    8566968710: {"name": "Moxinur Yoldasheva", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 750},
+    652665561: {"name": "Javohir Ilhomov", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 7000},
+    8808451748: {"name": "Komola RADI", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 1000},
+    8993708822: {"name": "Sitora RADI", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 700},
+    675957862: {"name": "Moxira Isxakova", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 4000},
+    730908311: {"name": "Moxinur Manager", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 200},
+    6335687339: {"name": "Dilrabo Freshman", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
+    8670903983: {"name": "Jumayeva Nargiza", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 180},
     451181924: {"name": "Zaxro Upakovka", "role": "Упаковщик", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
 }
 

@@ -1707,6 +1707,16 @@ PAGE = r"""<!doctype html>
             padding: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; margin-top: 1px; }
   .ptask.done .pcheck { background: var(--green); border-color: var(--green); color: #06281c; }
   .ptask .pbody { flex: 1; min-width: 0; cursor: pointer; }
+  .role-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0 12px; }
+  .role-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 12px; border-radius: 16px; text-align: left;
+    background: rgba(255,255,255,.05); border: 1px solid var(--line); color: inherit; cursor: pointer; min-width: 0; }
+  .role-tile .ri { font-size: 24px; width: 40px; height: 40px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
+    background: rgba(167,139,250,.14); }
+  .role-tile .rn { font-weight: 700; font-size: 14.5px; line-height: 1.2; word-break: break-word; }
+  .role-tile .rc { font-size: 12px; color: var(--hint); }
+  .role-tile.on { background: linear-gradient(150deg, rgba(167,139,250,.35), rgba(124,58,237,.35)); border-color: #a78bfa; box-shadow: 0 0 18px rgba(167,139,250,.25); }
+  .role-tile.on .ri { background: rgba(255,255,255,.18); }
+  .role-new input { margin: 0 0 10px; }
   .pt-acts { display: flex; flex-direction: column; gap: 6px; flex: none; align-self: center; }
   .take-today { flex: none; align-self: center; border-color: rgba(167,139,250,.45) !important; color: #e9e3ff; }
   .ptask .pt { word-break: break-word; }
@@ -3197,7 +3207,7 @@ function renderTeam() {
   const roles = [...new Set(data.team.map(e => e.role))];
   if (teamRole && !roles.includes(teamRole)) teamRole = "";
   const chips = roles.length > 1 ? `<div class="quick" style="margin:0 0 10px">${[["", "Все", data.team.length], ...roles.map(r => [r, r, data.team.filter(e => e.role === r).length])]
-    .map(([k, t, n]) => `<button data-trole="${esc(k)}" class="${k === teamRole ? "on" : ""}">${esc(t)} · ${n}</button>`).join("")}</div>` : "";
+    .map(([k, t, n]) => `<button data-trole="${esc(k)}" class="${k === teamRole ? "on" : ""}">${k ? roleIc(k) + " " : ""}${esc(t)} · ${n}</button>`).join("")}</div>` : "";
   const list = data.team.filter(e => !teamRole || e.role === teamRole);
   // компактный список: нажатие — карточка сотрудника
   $("team").innerHTML = chips + `<div class="card" style="padding:4px 14px">${list.map(e => {
@@ -3286,21 +3296,27 @@ function kpiSettings(e) {
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
 }
 /* Должность сотрудника */
+const ROLE_IC = {"Менеджер по продажам": "💼", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
+const roleIc = r => ROLE_IC[r] || "👤";
 function roleSheet(e) {
-  const ch = data.role_choices || [];
-  const cnt = r => data.team.filter(x => x.role === r).length;
+  const ch = data.role_choices || [], cnt = r => data.team.filter(x => x.role === r).length;
+  let pick = e.role;
+  const tiles = () => ch.map(r => `<button class="role-tile ${r === pick ? "on" : ""}" data-role="${esc(r)}">
+      <span class="ri">${roleIc(r)}</span><span class="rn">${esc(r)}</span><span class="rc">${cnt(r) ? cnt(r) + " сотр." : "—"}</span></button>`).join("");
   invSheet(`<h3>💼 Должность — ${esc(e.name)}</h3>
-    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Выберите из списка или впишите новую — она добавится в список для всех.</div>
-    <div class="quick" style="margin:0 0 10px">${ch.map(r => `<button data-role="${esc(r)}" class="${r === e.role ? "on" : ""}">${esc(r)}${cnt(r) ? ` · ${cnt(r)}` : ""}</button>`).join("")}</div>
-    <input id="role-in" maxlength="40" placeholder="Новая должность, например Курьер" value="${esc(e.role)}">${sheetBtns("Сохранить")}
-    <details style="margin-top:12px"><summary class="hint" style="font-size:13px;cursor:pointer">⚙️ Список должностей</summary>
-      ${ch.map(r => `<div class="kpi-row"><div class="tt">${esc(r)} <span class="hint" style="font-size:12px">${cnt(r) ? cnt(r) + " сотр." : ""}</span></div>
-        ${cnt(r) ? "" : `<button class="btn btn-soft btn-sm" data-rolerm="${esc(r)}">Убрать</button>`}</div>`).join("")}</details>`);
+    <div class="role-grid" id="role-grid">${tiles()}</div>
+    <div class="role-new"><input id="role-in" maxlength="40" placeholder="＋ Новая должность, например Курьер"></div>
+    ${sheetBtns("Сохранить")}
+    <details style="margin-top:12px"><summary class="hint" style="font-size:13px;cursor:pointer">⚙️ Убрать лишнюю должность</summary>
+      ${ch.filter(r => !cnt(r)).map(r => `<div class="kpi-row"><div class="tt">${roleIc(r)} ${esc(r)}</div>
+        <button class="btn btn-soft btn-sm" data-rolerm="${esc(r)}">Убрать</button></div>`).join("") || '<div class="hint" style="font-size:12.5px;padding:8px 0">Все должности заняты сотрудниками</div>'}</details>`);
+  const bind = () => document.querySelectorAll("#role-grid [data-role]").forEach(b => b.onclick = () => {
+    pick = b.dataset.role; $("role-in").value = ""; $("role-grid").innerHTML = tiles(); bind(); });
+  bind();
+  $("role-in").oninput = () => { if ($("role-in").value.trim()) { pick = ""; $("role-grid").innerHTML = tiles(); bind(); } };
   document.querySelectorAll("[data-rolerm]").forEach(b => b.onclick = () => { invSheetClose(); action("/api/emp_role", {remove: b.dataset.rolerm}); });
-  document.querySelectorAll("[data-role]").forEach(b => b.onclick = () => { $("role-in").value = b.dataset.role;
-    document.querySelectorAll("[data-role]").forEach(x => x.classList.toggle("on", x === b)); });
   $("is-cancel").onclick = invSheetClose;
-  $("is-ok").onclick = () => { const role = $("role-in").value.trim(); if (!role) return toast("Введите должность");
+  $("is-ok").onclick = () => { const role = $("role-in").value.trim() || pick; if (!role) return toast("Выберите должность");
     invSheetClose(); action("/api/emp_role", {user_id: e.id, role}); };
 }
 /* Упаковка (ТЗ): выдал (по 150 / по 75) → доставлено → упаковал + брак с фото → отдал доставщику → проверка → оплата */
@@ -3485,11 +3501,11 @@ function renderEmp() {
   $("emp-body").innerHTML = `
     <div class="card"><div class="member"><div class="ava" style="width:72px;height:72px">${avatar(e.id, e.name, e.ava_v)}</div>
       <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="font-size:20px">${e.icon}</span></div>
-        <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">💼 ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
+        <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">${roleIc(e.role)} ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
         <button class="link" id="ec-billz" style="font-size:12.5px;padding:2px 0">🔗 ${(e.billz || []).length ? "В BILLZ: " + e.billz.map(esc).join(", ") + " ✏️" : "Связать с продавцом BILLZ"}</button>
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
       <button class="kpi-row" id="ec-role2" style="width:100%;background:none;border:0;border-top:1px solid var(--line);margin-top:10px;color:inherit;cursor:pointer">
-        <div class="tt" style="text-align:left">💼 Должность: <b>${esc(e.role)}</b></div><span class="link" style="font-size:13px">Изменить ›</span></button>
+        <div class="tt" style="text-align:left">${roleIc(e.role)} Должность: <b>${esc(e.role)}</b></div><span class="link" style="font-size:13px">Изменить ›</span></button>
       ${e.on_site_since ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="ec-out">🚪 Закончить смену за сотрудника</button>` : ""}
       <div class="bar mini-bar" style="margin-top:12px"><div style="width:${pct}%"></div></div>
       <div class="hint" style="font-size:13px;margin-top:6px"><span class="rank-sm">${lvl.icon()}</span> ${esc(lvl.name)} · ${num(e.total_hours)} / ${num(data.goal)} ч</div></div>
