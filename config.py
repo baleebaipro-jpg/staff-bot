@@ -18,6 +18,8 @@ BIZ_BOT_TOKEN = os.getenv("BIZ_BOT_TOKEN", "").strip()
 BIZ_NOTIFY_CHAT = -1005897595052  # группа «Bot control»
 BIZ_NOTIFY_THREAD = None
 # Отдельная группа/тема для конкретного рабочего аккаунта: {Telegram ID владельца аккаунта: (ID группы, ID темы)}
+# Упаковка: сколько платить за штуку (руководитель выбирает при выдаче товара)
+PACK_RATES = [150, 75]
 # Продажи из чата в BILLZ (savdo.py): тема, куда менеджеры пишут продажи; руководитель подтверждает «✅ Пробить»
 SALE_CHAT_ID = -1001867137670
 SALE_THREAD_ID = 727
@@ -263,7 +265,7 @@ EMPLOYEES = {
     730908311: {"name": "Moxinur Manager", "role": "Менеджер", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 200},
     6335687339: {"name": "Dilrabo Freshman", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
     8670903983: {"name": "Jumayeva Nargiza", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 180},
-    451181924: {"name": "Zaxro Upakovka", "role": "Сотрудник", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
+    451181924: {"name": "Zaxro Upakovka", "role": "Упаковщик", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
 }
 
 

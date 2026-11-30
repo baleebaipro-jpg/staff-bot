@@ -62,7 +62,7 @@ def set_staff_lang(uid: int, lang: str) -> str:
 
 SHIFTS = getattr(config, "SHIFTS", {})
 OFF = "off"  # выходной
-_cache = {"t": 0.0, "shift": {}, "week": {}}
+_cache = {"t": 0.0, "shift": {}, "week": {}, "role": {}}
 
 
 def _overrides() -> dict:
@@ -76,6 +76,8 @@ def _overrides() -> dict:
                 for uid, wd, key in c.execute("SELECT user_id, weekday, shift FROM emp_week"):
                     week.setdefault(uid, {})[wd] = key
                 _cache["week"] = week
+                c.execute("CREATE TABLE IF NOT EXISTS emp_role(user_id INTEGER PRIMARY KEY, role TEXT)")
+                _cache["role"] = {r[0]: r[1] for r in c.execute("SELECT user_id, role FROM emp_role")}
         except sqlite3.Error:
             pass
         _cache["t"] = time.time()
@@ -90,7 +92,25 @@ def employee(uid: int):
     e["id"] = uid
     shift = _overrides()["shift"].get(uid) or e.get("shift")
     e["shift"] = shift if shift in SHIFTS else None
+    e["role"] = _overrides()["role"].get(uid) or e.get("role") or "Сотрудник"  # должность из кабинета
     return e
+
+
+ROLE_CHOICES = ["Сотрудник", "Менеджер", "Продавец", "Кассир", "Упаковщик", "Фотограф", "Админ"]
+
+
+def set_role(uid: int, role: str):
+    """Должность сотрудника (руководитель меняет в карточке сотрудника)."""
+    role = " ".join(str(role or "").split())[:40]
+    if not employee(uid):
+        return False, "Сотрудник не найден."
+    if not role:
+        return False, "Введите должность."
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS emp_role(user_id INTEGER PRIMARY KEY, role TEXT)")
+        c.execute("INSERT OR REPLACE INTO emp_role(user_id, role) VALUES(?, ?)", (uid, role))
+    _cache["role"][uid] = role
+    return True, f"💼 {name(uid)}: {role}"
 
 
 def week_plan(emp) -> dict:
@@ -434,6 +454,8 @@ def init_db():
     _projects.init()
     import savdo  # продажи из чата в BILLZ
     savdo.init()
+    import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
+    packing.init()
     with db() as c:  # темы групп (штрафы сотрудника — в тему «Штраф» его группы)
         c.execute("CREATE TABLE IF NOT EXISTS forum_topics(chat_id INTEGER, thread_id INTEGER, name TEXT, at TEXT, "
                   "PRIMARY KEY(chat_id, thread_id))")

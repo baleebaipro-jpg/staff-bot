@@ -464,6 +464,8 @@ def api_me(uid, data):
         if can_assign(uid) and not core.is_admin(uid):  # может ставить задачи всем
             res["assign_team"] = [{"id": e, "name": core.name(e)} for e in config.EMPLOYEES if e != uid]
         res["kpi_me"] = kpi.summary_for_employee(uid)  # без выручки
+        import packing
+        res["pack_me"] = packing.for_employee(uid)  # упаковка: выдано / сдано / проверено
     res["invest_enabled"] = invest.ENABLED
     if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
@@ -506,6 +508,9 @@ def api_me(uid, data):
             res["boss_day"]["video"] = core.PROOF_REQUIRED
         res["earnings_team"] = core.earnings_team()
         res["kpi"] = {str(k): v for k, v in kpi.team_summary().items()}
+        import packing
+        res["packing"] = packing.for_admin()
+        res["role_choices"] = core.ROLE_CHOICES
         if invest.ENABLED:
             res["invest_admin"] = invest.overview()
         res["news"] = core.news_list(10)
@@ -1044,6 +1049,34 @@ def api_kpi(uid, data):
         ok, msg = kpi.pay(emp, int(data.get("id") or 0))
     else:
         ok, msg = False, "Неизвестное действие."
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/pack")
+@need_user(staff=True)
+def api_pack(uid, data):
+    """Упаковка: give / check / delete — руководитель; report — сотрудник сдаёт, сколько упаковал."""
+    import packing
+    a = data.get("action")
+    if a == "report":
+        ok, msg = packing.report(uid, int(data.get("id") or 0), data.get("done"))
+    elif not core.is_admin(uid):
+        return jsonify(error="Только для руководителя."), 403
+    elif a == "give":
+        ok, msg = packing.give(uid, int(data.get("user_id") or 0), data.get("qty"), data.get("rate"), data.get("note") or "")
+    elif a == "check":
+        ok, msg = packing.check(uid, int(data.get("id") or 0), data.get("counted"))
+    elif a == "delete":
+        ok, msg = packing.delete(int(data.get("id") or 0))
+    else:
+        ok, msg = False, "Неизвестное действие."
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/emp_role")
+@need_user(admin=True)
+def api_emp_role(uid, data):
+    ok, msg = core.set_role(int(data.get("user_id") or 0), str(data.get("role") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -2159,6 +2192,7 @@ PAGE = r"""<!doctype html>
       <div class="hint" style="font-size:13px" data-sx="my_week"></div>
       <div class="week" id="my-week"></div>
     </div>
+    <div class="card hidden" id="pack-card"></div>
     <div class="card hidden" id="kpi-card"></div>
     <div class="card" id="pen-card"></div>
 
@@ -3165,7 +3199,7 @@ function renderTeam() {
 const pctT = p => String(p).replace(".", ",");
 function kpiRowsHtml(k, admin, T) {
   return k.items.length ? k.items.map(x => `<div class="kpi-row ${x.paid ? "paid" : ""}">
-    <div class="tt">${x.day} · ${esc(x.type)}${admin ? `<div class="hint" style="font-size:12.5px">${money0(x.amount, T.cur)} × ${pctT(x.pct)}%</div>` : ""}</div>
+    <div class="tt">${x.day} · ${esc(x.type)}${admin && x.pct ? `<div class="hint" style="font-size:12.5px">${money0(x.amount, T.cur)} × ${pctT(x.pct)}%</div>` : ""}</div>
     <span class="k">+${money0(x.kpi, T.cur)}</span>
     ${x.paid ? `<span class="pen-tag">${T.paid} ${x.paid_at}</span>` : admin ? `<span style="display:flex;gap:6px;width:100%">
       <button class="btn btn-main btn-sm" style="flex:1" data-kpay="${x.id}">💸 Оплачено</button>
@@ -3233,6 +3267,74 @@ function kpiSettings(e) {
   $("kpi-close").onclick = invSheetClose;
   $("kpi-newtype").onclick = () => kpiTypeSheet(e, null);
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
+}
+/* Должность сотрудника */
+function roleSheet(e) {
+  const ch = data.role_choices || [];
+  invSheet(`<h3>💼 Должность — ${esc(e.name)}</h3>
+    <div class="quick" style="margin:0 0 10px">${ch.map(r => `<button data-role="${esc(r)}" class="${r === e.role ? "on" : ""}">${esc(r)}</button>`).join("")}</div>
+    <input id="role-in" maxlength="40" placeholder="Или своя должность" value="${esc(e.role)}">${sheetBtns("Сохранить")}`);
+  document.querySelectorAll("[data-role]").forEach(b => b.onclick = () => { $("role-in").value = b.dataset.role;
+    document.querySelectorAll("[data-role]").forEach(x => x.classList.toggle("on", x === b)); });
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const role = $("role-in").value.trim(); if (!role) return toast("Введите должность");
+    invSheetClose(); action("/api/emp_role", {user_id: e.id, role}); };
+}
+/* Упаковка: выдал → сдала → проверка; разница 0 — оплата за штуку в «Ожидаемый доход» */
+const PACK_ST = {given: "📦 выдано, ждём сдачу", reported: "⏳ сдано — проверьте", diff: "⚠️ есть разница", ok: "✅ проверено, начислено"};
+function packCardAdmin(e) {
+  const P = data.packing; if (!P || !(P.packers || []).includes(e.id)) return "";
+  const rows = (P.by_emp || {})[e.id] || [];
+  return `<div class="card" id="pack-admin"><div class="head"><h3>📦 Упаковка</h3></div>
+    <div class="kpi-form"><div class="f-lbl">Выдаю товар, шт</div>
+      <div class="kpi-sum"><input id="pk-qty" inputmode="numeric" placeholder="0"><span>шт</span></div>
+      <div class="f-lbl">Оплата за штуку</div>
+      <div class="kpi-seg" id="pk-rate">${P.rates.map((r, i) => `<button data-pr="${r}" class="${i ? "" : "on"}">${r}<b>сум</b></button>`).join("")}</div>
+      <div class="kpi-res" id="pk-prev">К оплате при разнице 0: <b>0 сум</b></div>
+      <button class="btn btn-main" style="width:100%" id="pk-give">📦 Выдать</button></div>
+    ${rows.map(b => `<div class="kpi-row ${b.status === "ok" ? "paid" : ""}">
+      <div class="tt">${b.day} · выдано <b>${num(b.given)}</b> × ${b.rate}
+        <div class="hint" style="font-size:12.5px">сдано: ${b.done ? num(b.done) : "—"}${b.checked ? ` · проверено: ${num(b.checked)}` : ""} · ${PACK_ST[b.status] || b.status}</div></div>
+      ${b.status === "ok" ? `<span class="k">+${money0(b.pay, "сум")}</span>` : `<span style="display:flex;gap:6px;width:100%">
+        <input data-pkcnt="${b.id}" inputmode="numeric" placeholder="Пересчитал, шт" style="flex:1;margin:0">
+        <button class="btn btn-main btn-sm" data-pkchk="${b.id}">✔️ Проверить</button>
+        <button class="btn btn-soft btn-sm" data-pkdel="${b.id}">✕</button></span>`}</div>`).join("")}</div>`;
+}
+function bindPackAdmin(e) {
+  if (!$("pack-admin")) return;
+  let rate = data.packing.rates[0];
+  const prev = () => { const q = +$("pk-qty").value.replace(/\D/g, "");
+    $("pk-prev").innerHTML = `К оплате при разнице 0: <b>${money0(q * rate, "сум")}</b>` + (q ? `<span>${num(q)} × ${rate}</span>` : ""); };
+  document.querySelectorAll("#pk-rate [data-pr]").forEach(b => b.onclick = () => { rate = +b.dataset.pr;
+    document.querySelectorAll("#pk-rate [data-pr]").forEach(x => x.classList.toggle("on", x === b)); prev(); });
+  $("pk-qty").oninput = () => { const n = $("pk-qty").value.replace(/\D/g, "").slice(0, 7);
+    $("pk-qty").value = n ? (+n).toLocaleString("ru-RU") : ""; prev(); };
+  prev();
+  $("pk-give").onclick = () => { const qty = $("pk-qty").value.replace(/\D/g, ""); if (!+qty) return toast("Сколько штук выдаёте?");
+    action("/api/pack", {action: "give", user_id: e.id, qty, rate}); };
+  document.querySelectorAll("[data-pkchk]").forEach(b => b.onclick = () => {
+    const v = (document.querySelector(`[data-pkcnt="${b.dataset.pkchk}"]`).value || "").replace(/\D/g, "");
+    if (!+v) return toast("Сколько штук насчитали?");
+    action("/api/pack", {action: "check", id: +b.dataset.pkchk, counted: v}); });
+  document.querySelectorAll("[data-pkdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить эту выдачу?",
+    ok => ok && action("/api/pack", {action: "delete", id: +b.dataset.pkdel})));
+}
+function renderPackMe() {
+  const rows = data.pack_me || [], box = $("pack-card");
+  box.classList.toggle("hidden", !rows.length); if (!rows.length) return;
+  const uz = meLang() === "uz";
+  const ST = uz ? {given: "📦 berildi — topshiring", reported: "⏳ topshirildi, tekshirilmoqda", diff: "⚠️ farq bor — rahbar bilan aniqlang", ok: "✅ tekshirildi"}
+               : {given: "📦 выдано — сдайте", reported: "⏳ сдано, на проверке", diff: "⚠️ есть разница — уточните с руководителем", ok: "✅ проверено"};
+  box.innerHTML = `<div class="head"><h3>📦 ${uz ? "Qadoqlash" : "Упаковка"}</h3></div>` + rows.map(b => `<div class="kpi-row ${b.status === "ok" ? "paid" : ""}">
+    <div class="tt">${b.day} · ${uz ? "berildi" : "выдано"} <b>${num(b.given)}</b> × ${b.rate} ${uz ? "so'm" : "сум"}
+      <div class="hint" style="font-size:12.5px">${b.done ? (uz ? "topshirildi: " : "сдано: ") + num(b.done) + " · " : ""}${ST[b.status] || ""}</div></div>
+    ${b.status === "ok" ? `<span class="k">+${money0(b.pay, uz ? "so'm" : "сум")}</span>` : b.status === "given" || b.status === "diff" ? `<span style="display:flex;gap:6px;width:100%">
+      <input data-pkdone="${b.id}" inputmode="numeric" placeholder="${uz ? "Qadoqlandi, dona" : "Упаковано, шт"}" style="flex:1;margin:0">
+      <button class="btn btn-main btn-sm" data-pksend="${b.id}">${uz ? "Topshirish" : "Сдать"}</button></span>` : ""}</div>`).join("");
+  document.querySelectorAll("[data-pksend]").forEach(b => b.onclick = () => {
+    const v = (document.querySelector(`[data-pkdone="${b.dataset.pksend}"]`).value || "").replace(/\D/g, "");
+    if (!+v) return toast(uz ? "Qancha qadoqladingiz?" : "Сколько упаковано?");
+    action("/api/pack", {action: "report", id: +b.dataset.pksend, done: v}); });
 }
 function bindKpiAdmin(e) {
   const k = (data.kpi || {})[e.id]; if (!k || !$("kpi-admin")) return;
@@ -3310,7 +3412,7 @@ function renderEmp() {
   $("emp-body").innerHTML = `
     <div class="card"><div class="member"><div class="ava" style="width:72px;height:72px">${avatar(e.id, e.name, e.ava_v)}</div>
       <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="font-size:20px">${e.icon}</span></div>
-        <div class="hint" style="font-size:13px">${esc(e.role)} · сегодня: ${esc(e.schedule)}</div>
+        <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">💼 ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
         <button class="link" id="ec-billz" style="font-size:12.5px;padding:2px 0">🔗 ${(e.billz || []).length ? "В BILLZ: " + e.billz.map(esc).join(", ") + " ✏️" : "Связать с продавцом BILLZ"}</button>
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
       ${e.on_site_since ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="ec-out">🚪 Закончить смену за сотрудника</button>` : ""}
@@ -3322,6 +3424,7 @@ function renderEmp() {
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button></div>
     <div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>
+    ${packCardAdmin(e)}
     ${kpiCardAdmin(e)}
     ${dmCard("staff", e.id, "")}
     <div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
@@ -3349,6 +3452,8 @@ function renderEmp() {
           ${x.paid ? `<span class="pen-tag">оплачен ${x.paid_at}</span>` : `<span class="pen-tag" style="color:var(--red)">не оплачен</span>`}</div>`).join("")}</details>` : ""}</div>`;
   $("ec-week").onclick = $("ec-week2").onclick = () => openWeek(e.id);
   bindKpiAdmin(e);
+  bindPackAdmin(e);
+  $("ec-role").onclick = () => roleSheet(e);
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
   bindDm("staff");
   if ($("ec-out")) $("ec-out").onclick = () => {
@@ -4074,7 +4179,7 @@ async function load(fresh = false) {
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); show("client"); hideSplash(true); return; }
     applyBranding(); hideSplash();
-    if (data.is_employee) { renderMe(); renderEarn(); renderKpiMe(); renderAssign(); }
+    if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); }
     $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
     $("go-shop").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.shop = data.is_admin && !data.is_employee ? "team" : (view === "shop" && SUBPAGES.shop) || (data.is_employee ? "me" : "team");
