@@ -96,17 +96,17 @@ def employee(uid: int):
     return e
 
 
-ROLE_CHOICES = ["Менеджер по продажам", "Упаковщик", "Блогер", "Фотограф", "Кассир", "Админ"]
-OLD_ROLES = {"Сотрудник", "Менеджер", "Продавец"}  # всё это — «Менеджер по продажам»
+ROLE_CHOICES = ["Менеджер по продажам", "Старший менеджер", "Упаковщик", "Блогер", "Фотограф"]
+OLD_ROLES = {"Сотрудник", "Менеджер", "Продавец", "Кассир", "Админ"}  # всё это — «Менеджер по продажам»
 
 
 def migrate_roles() -> None:
     """Один раз: «Сотрудник» / «Менеджер» → «Менеджер по продажам»; новый список должностей (с блогером)."""
-    if not flag_once("roles_v2"):
+    if not flag_once("roles_v3"):
         return
     with db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS emp_role(user_id INTEGER PRIMARY KEY, role TEXT)")
-        c.execute("UPDATE emp_role SET role='Менеджер по продажам' WHERE role IN ('Сотрудник', 'Менеджер', 'Продавец')")
+        c.execute("UPDATE emp_role SET role='Менеджер по продажам' WHERE role IN ('Сотрудник', 'Менеджер', 'Продавец', 'Кассир', 'Админ')")
     custom = [r for r in (flag_json("role_choices") or []) if r not in ROLE_CHOICES and r not in OLD_ROLES]
     flag_json("role_choices", ROLE_CHOICES + custom)
     _cache["t"] = 0

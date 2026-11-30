@@ -252,7 +252,7 @@ SHIFTS = {
 #   отметки в любое время, без опозданий и без автоштрафов)
 EMPLOYEES = {
     9211646422: {"name": "Silver manager", "role": "Менеджер по продажам", "shift": "9-18", "days": [0, 1, 2, 3, 4], "hours_before": 0},
-    7711346965: {"name": "Admin Silver", "role": "Админ", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
+    7711346965: {"name": "Admin Silver", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
     6834141071: {"name": "Aziza Tursunbaeva", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
     745848319: {"name": "Nilufar Tursunbaeva", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 0},
     6658459389: {"name": "Omina Sadikova", "role": "Менеджер по продажам", "shift": "free", "days": [0, 1, 2, 3, 4, 5], "hours_before": 3500},
