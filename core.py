@@ -92,11 +92,24 @@ def employee(uid: int):
     e["id"] = uid
     shift = _overrides()["shift"].get(uid) or e.get("shift")
     e["shift"] = shift if shift in SHIFTS else None
-    e["role"] = _overrides()["role"].get(uid) or e.get("role") or "Сотрудник"  # должность из кабинета
+    e["role"] = _overrides()["role"].get(uid) or e.get("role") or "Менеджер по продажам"  # должность из кабинета
     return e
 
 
-ROLE_CHOICES = ["Сотрудник", "Менеджер", "Продавец", "Кассир", "Упаковщик", "Фотограф", "Админ"]
+ROLE_CHOICES = ["Менеджер по продажам", "Упаковщик", "Блогер", "Фотограф", "Кассир", "Админ"]
+OLD_ROLES = {"Сотрудник", "Менеджер", "Продавец"}  # всё это — «Менеджер по продажам»
+
+
+def migrate_roles() -> None:
+    """Один раз: «Сотрудник» / «Менеджер» → «Менеджер по продажам»; новый список должностей (с блогером)."""
+    if not flag_once("roles_v2"):
+        return
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS emp_role(user_id INTEGER PRIMARY KEY, role TEXT)")
+        c.execute("UPDATE emp_role SET role='Менеджер по продажам' WHERE role IN ('Сотрудник', 'Менеджер', 'Продавец')")
+    custom = [r for r in (flag_json("role_choices") or []) if r not in ROLE_CHOICES and r not in OLD_ROLES]
+    flag_json("role_choices", ROLE_CHOICES + custom)
+    _cache["t"] = 0
 
 
 def role_choices() -> list:
@@ -484,6 +497,7 @@ def init_db():
     managers.init()
     import projects as _projects  # 🔁 повторяющиеся задачи в проектах
     _projects.init()
+    migrate_roles()  # должности v2
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку

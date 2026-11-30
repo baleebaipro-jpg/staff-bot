@@ -21,7 +21,7 @@ RANKS = {
 # Должности из config.py → по-узбекски (если должности нет в списке — показывается как есть)
 ROLES_UZ = {"Сотрудник": "Xodim", "Менеджер": "Menejer", "Админ": "Admin", "Продавец": "Sotuvchi",
             "Кассир": "Kassir", "Фотограф": "Fotograf", "Руководитель": "Rahbar",
-            "Упаковщик": "Qadoqlovchi"}
+            "Упаковщик": "Qadoqlovchi", "Менеджер по продажам": "Sotuv menejeri", "Блогер": "Bloger"}
 
 
 def role(title: str, lang=None) -> str:
