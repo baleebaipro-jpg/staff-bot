@@ -3296,7 +3296,7 @@ function kpiSettings(e) {
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
 }
 /* Должность сотрудника */
-const ROLE_IC = {"Менеджер по продажам": "💼", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
+const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
 const roleIc = r => ROLE_IC[r] || "👤";
 function roleSheet(e) {
   const ch = data.role_choices || [], cnt = r => data.team.filter(x => x.role === r).length;
