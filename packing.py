@@ -20,7 +20,8 @@ RATES = [int(x) for x in getattr(config, "PACK_RATES", [150, 75])]
 HI, LO = (RATES + [150, 75])[:2]
 PHOTO_DIR = os.path.join(config.DATA_DIR, "pack_photos")
 COLS = {"g_hi": "INTEGER DEFAULT 0", "g_lo": "INTEGER DEFAULT 0", "r_hi": "INTEGER", "r_lo": "INTEGER", "delivered_at": "TEXT",
-        "p_hi": "INTEGER", "p_lo": "INTEGER", "defects": "INTEGER DEFAULT 0", "photos": "TEXT", "minutes": "INTEGER"}
+        "p_hi": "INTEGER", "p_lo": "INTEGER", "defects": "INTEGER DEFAULT 0", "photos": "TEXT", "minutes": "INTEGER",
+        "courier_at": "TEXT"}
 
 
 def init() -> None:
@@ -89,13 +90,28 @@ def give(by: int, uid: int, hi, lo, note: str = ""):
                   "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'given', 0)",
                   (uid, hi + lo, HI if hi else LO, hi, lo, str(note or "").strip()[:200], by, core.now().strftime(core.FMT)))
         core.notify(c, uid, (f"📦 Sizga qadoqlash uchun yuborildi: {_pair(hi, lo)} so'm.\nYetib kelganda kabinetda «📦 Qadoqlash» → "
-                             "«Qabul qildim» tugmasini bosing.") if _uz(uid) else
+                             "«Qabul qilindi» tugmasini bosing.") if _uz(uid) else
                   (f"📦 Вам отправлен товар на упаковку: {_pair(hi, lo)} сум.\nКогда доставят — в кабинете «📦 Упаковка» "
-                   "нажмите «Получил(а)»."))
+                   "нажмите «Получено»."))
     return True, f"📦 Выдано {core.name(uid)}: {_pair(hi, lo)} сум"
 
 
-# ---------- 2. доставлено ----------
+# ---------- 2. доставлено (руководитель / доставщик) → получено (упаковщик) ----------
+def delivered(by: int, bid: int):
+    """Руководитель: «🚚 Доставлено» — товар привезли упаковщику (с этого момента идёт время)."""
+    with core.db() as c:
+        b = _get(c, bid)
+        if not b:
+            return False, "Не найдено."
+        if b["status"] != "given" or b["courier_at"]:
+            return False, "Уже отмечено."
+        c.execute("UPDATE pack_batches SET courier_at=? WHERE id=?", (core.now().strftime(core.FMT), bid))
+        uid = b["user_id"]
+        core.notify(c, uid, ("🚚 Qadoqlash uchun tovar yetkazildi. Kabinetda «📦 Qadoqlash» → sonini tekshirib «Qabul qilindi»ni bosing."
+                             if _uz(uid) else "🚚 Товар на упаковку доставлен. В кабинете «📦 Упаковка» проверьте количество и нажмите «Получено»."))
+    return True, f"🚚 Доставлено {core.name(uid)} — ждём «Получено»"
+
+
 def receive(uid: int, bid: int, hi, lo):
     hi, lo = _n(hi), _n(lo)
     uz = _uz(uid)
@@ -126,8 +142,8 @@ def finish(uid: int, bid: int, hi, lo, defects, photos: list):
         if not b or b["user_id"] != uid:
             return False, "Topilmadi" if uz else "Не найдено"
         if b["status"] not in ("delivered", "diff"):
-            return False, ("Avval «Qabul qildim»ni bosing" if b["status"] == "given" else "Allaqachon topshirilgan") if uz \
-                else ("Сначала нажмите «Получил(а)»" if b["status"] == "given" else "Уже сдано")
+            return False, ("Avval «Qabul qilindi»ni bosing" if b["status"] == "given" else "Allaqachon topshirilgan") if uz \
+                else ("Сначала нажмите «Получено»" if b["status"] == "given" else "Уже сдано")
         if hi + lo + defects <= 0:
             return False, "Qancha qadoqladingiz?" if uz else "Сколько упаковано?"
         if defects and not photos and not (b["photos"] or ""):
@@ -140,7 +156,7 @@ def finish(uid: int, bid: int, hi, lo, defects, photos: list):
                 f.write(base64.b64decode(p.split(",", 1)[1]))
             saved.append(path)
         t = core.now()
-        start = core.parse(b["delivered_at"]) if b["delivered_at"] else core.parse(b["given_at"])
+        start = core.parse(b["courier_at"] or b["delivered_at"] or b["given_at"])  # от доставки
         minutes = max(0, int((t - start).total_seconds() // 60))
         c.execute("UPDATE pack_batches SET p_hi=?, p_lo=?, defects=?, photos=?, done=?, done_at=?, minutes=?, status='reported' "
                   "WHERE id=?", (hi, lo, defects, json.dumps(saved), hi + lo, t.strftime(core.FMT), minutes, bid))
@@ -233,6 +249,7 @@ def _row(r) -> dict:
             "p_hi": r["p_hi"], "p_lo": r["p_lo"], "defects": r["defects"] or 0, "checked": r["checked"],
             "photos": len(json.loads(r["photos"] or "[]")), "minutes": r["minutes"], "dur": _dur(r["minutes"]) if r["minutes"] is not None else "",
             "given_at": d(r["given_at"]), "delivered_at": d(r["delivered_at"]), "done_at": d(r["done_at"]),
+            "courier_at": d(r["courier_at"]),
             "pay": (r["p_hi"] or 0) * HI + (r["p_lo"] or 0) * LO}
 
 
