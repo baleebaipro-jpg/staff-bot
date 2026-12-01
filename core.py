@@ -1106,16 +1106,21 @@ def slot_words(starts) -> str:
     return ("с " + parts[0].replace("–", " по ")) if len(parts) == 1 else ", ".join(parts)
 
 
+# Режимы периодов, из которых выбирает руководитель (числа начала этапов → название)
+EARN_MODES = [([1], "Месяц: 1–30/31"), ([11], "Месяц: 11–10"), ([10, 26], "2 этапа: 10–25 · 26–9"),
+              ([1, 11, 21], "3 этапа: 1–10 · 11–20 · 21–31")]
+
+
 def set_earn_slot(uid: int, starts):
     if not employee(uid):
         return False, "Сотрудник не найден."
     days = _clean_starts(starts)
-    if not days:
-        return False, "Напишите числа начала периодов от 1 до 28, например: 1  или  10, 26  или  1, 11, 21."
+    if days not in [m[0] for m in EARN_MODES]:
+        return False, "Выберите режим из списка."
     m = flag_json("earn_periods") or {}
     m[str(uid)] = days
     flag_json("earn_periods", m)
-    return True, f"{name(uid)}: периоды — {slot_words(days)}"
+    return True, f"{name(uid)}: режим — {dict((str(k), t) for k, t in EARN_MODES)[str(days)]}"
 
 
 def _next_month(d):

@@ -4324,6 +4324,8 @@ function renderEarnAdmin() {
   document.querySelectorAll("[data-earnemp]").forEach(r => r.onclick = () => earnSheet(+r.dataset.earnemp));
   if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden")) earnSheet(earnOpen, true);
 }
+const EARN_MODES = [["1", "1–30/31", "весь месяц"], ["11", "11–10", "с 11 по 10 число"],
+                    ["10,26", "2 этапа", "10–25 · 26–9"], ["1,11,21", "3 этапа", "1–10 · 11–20 · 21–31"]];
 let earnOpen = null, earnKind = "";
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
@@ -4335,12 +4337,11 @@ function earnSheet(uid, keep) {
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const bonus = earnKind === "bonus";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
-    <div class="f-lbl" style="margin-top:0">Периоды сотрудника (с какого числа)</div>
-    <div class="hint" style="font-size:13px;margin:-2px 0 6px">Сейчас: <b>${esc(x.slot_words)}</b></div>
-    <div class="quick" id="ea-slotq" style="margin:0 0 6px">${[["1", "1–30/31"], ["11", "11–10"], ["10, 26", "10–25 · 26–9"], ["1, 11, 21", "1–10 · 11–20 · 21–31"]].map(([v, t]) =>
-      `<button data-slot="${v}" class="${x.slot.join(", ") === v ? "on" : ""}">${t}</button>`).join("")}</div>
-    <div style="display:flex;gap:8px;margin-bottom:10px"><input id="ea-slot" style="margin:0" value="${x.slot.join(", ")}" placeholder="Числа начала: 1 или 10, 26">
-      <button class="btn btn-soft btn-sm" id="ea-slot-save">Сохранить</button></div>
+    <div class="f-lbl" style="margin-top:0">Режим периода</div>
+    <div id="ea-modes" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">${EARN_MODES.map(([v, t, d]) => {
+      const on = x.slot.join(",") === v;
+      return `<button class="card" data-slot="${v}" style="margin:0;padding:10px;text-align:left;cursor:pointer;color:inherit;font:inherit;${on ? "border-color:rgba(167,139,250,.9);background:rgba(139,92,246,.22)" : ""}">
+        <b style="font-size:14px">${on ? "✅ " : ""}${t}</b><div class="hint" style="font-size:12px">${d}</div></button>`; }).join("")}</div>
     <div class="inv-tiles"><div><b style="color:var(--green)">${money0(x.cur, "сум")}</b><span>${esc(x.cur_title)}</span></div>
       <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
       <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
@@ -4364,9 +4365,10 @@ function earnSheet(uid, keep) {
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
-  const saveSlot = v => action("/api/earning", {action: "slot", user_id: uid, slot: v}).then(() => earnSheet(uid));
-  document.querySelectorAll("#ea-slotq [data-slot]").forEach(b => b.onclick = () => saveSlot(b.dataset.slot));
-  $("ea-slot-save").onclick = () => saveSlot($("ea-slot").value);
+  document.querySelectorAll("#ea-modes [data-slot]").forEach(b => b.onclick = () => {
+    if (b.dataset.slot === x.slot.join(",")) return;
+    action("/api/earning", {action: "slot", user_id: uid, slot: b.dataset.slot}).then(() => earnSheet(uid));
+  });
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
