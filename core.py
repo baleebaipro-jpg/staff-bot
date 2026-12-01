@@ -1188,6 +1188,18 @@ def _by_slot(rows, start: int, lang=None) -> list:
     return [slots[k] for k in sorted(slots, reverse=True)]
 
 
+MON_SHORT_RU = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+MON_SHORT_UZ = ["yan", "fev", "mar", "apr", "may", "iyn", "iyl", "avg", "sen", "okt", "noy", "dek"]
+
+
+def _short_period(a, b, lang=None) -> str:
+    """«1–10 дек», «26 ноя – 9 дек»."""
+    n = MON_SHORT_UZ if st.lang_of(lang) == "uz" else MON_SHORT_RU
+    if (a.year, a.month) == (b.year, b.month):
+        return f"{a.day}–{b.day} {n[b.month - 1]}"
+    return f"{a.day} {n[a.month - 1]} – {b.day} {n[b.month - 1]}"
+
+
 def earnings_of(uid: int, lang: str = None) -> dict:
     """Заработок сотрудника: всего, за этот год, за текущий период (с N по N−1) и по периодам (новые сверху)."""
     year = now().strftime("%Y")
@@ -1198,9 +1210,22 @@ def earnings_of(uid: int, lang: str = None) -> dict:
     months = _by_slot(rows, start, lang)
     c1, c2 = slot_range(start)
     cur = next((m for m in months if m["month"] == c1.strftime("%Y-%m-%d")), {})
+    # этапы текущего цикла (месяца сотрудника): 1 ячейка — сплошной месяц, 2 — два этапа, 3 — три
+    anchor = c1.replace(day=1)
+    by_key = {m["month"]: m for m in months}
+    today = now().date()
+    cycle = []
+    for st_day in start:
+        a1, a2 = slot_range(start, anchor.replace(day=st_day))
+        m = by_key.get(a1.strftime("%Y-%m-%d"), {})
+        cycle.append({"month": a1.strftime("%Y-%m-%d"), "short": _short_period(a1, a2, lang),
+                      "title": slot_title(start, a1, lang), "amount": m.get("amount", 0), "sales": m.get("sales", 0),
+                      "bonus": m.get("bonus", 0), "parts": m.get("parts", []),
+                      "current": a1 <= today <= a2, "future": a1 > today})
     return {"total": sum(r["amount"] for r in rows),
             "year": sum(r["amount"] for r in rows if _row_day(r).startswith(year)),
-            "count": len(rows),
+            "count": len(rows), "cycle": cycle,
+            "mode": next((t for k, t in EARN_MODES if k == start), slot_words(start)),
             "last": months[0]["title"] if months else "",
             "months": months,
             "slot": start, "slot_words": slot_words(start),
