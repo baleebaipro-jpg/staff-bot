@@ -1285,36 +1285,71 @@ def _period_sums(uid: int, a, b, start: list) -> dict:
     return {"from": a, "to": b, "sales": sales, "bonus": bonus, "total": sales + bonus, "days": days}
 
 
-def _report_key(uid: int, a) -> str:
-    return f"{uid}:{a:%Y-%m-%d}"
-
-
-def month_report(uid: int, days=None) -> dict:
-    """Отчёт за прошлый (завершённый) месяц сотрудника по шаблону «ISH NATIJALARI». days — рабочие дни вручную."""
+def _report_periods(uid: int, n: int = 8) -> list:
+    """Закончившиеся периоды для отчёта (новые сверху): каждый этап, а у 2- и 3-этапных ещё и весь месяц.
+    У сплошного месяца (1–30/31, 11–10) этап и месяц совпадают — один отчёт."""
     start = earn_slot(uid)
-    cur_a = _cycle_bounds(start, now().date())[0]
-    a, b = _cycle_bounds(start, cur_a - timedelta(days=1))       # прошлый месяц сотрудника
-    pa, pb = _cycle_bounds(start, a - timedelta(days=1))          # позапрошлый — для сравнения
-    p, q = _period_sums(uid, a, b, start), _period_sums(uid, pa, pb, start)
+    today = now().date()
+    out, d = [], slot_range(start, today)[0] - timedelta(days=1)  # последний день прошлого этапа
+    while len(out) < n:
+        a, b = slot_range(start, d)
+        if len(start) > 1:
+            ca, cb = _cycle_bounds(start, a)
+            if cb == b:  # этап закрывает месяц — сначала отчёт за весь месяц
+                out.append({"key": f"m:{ca:%Y-%m-%d}", "kind": "m", "from": ca, "to": cb})
+            out.append({"key": f"s:{a:%Y-%m-%d}", "kind": "s", "from": a, "to": b,
+                        "stage": start.index(a.day) + 1, "stages": len(start)})
+        else:
+            out.append({"key": f"m:{a:%Y-%m-%d}", "kind": "m", "from": a, "to": b})
+        d = a - timedelta(days=1)
+    return out[:n]
+
+
+def _prev_period(uid: int, per: dict) -> dict:
+    """Предыдущий период того же вида: для этапа — прошлый этап, для месяца — прошлый месяц."""
+    start = earn_slot(uid)
+    d = per["from"] - timedelta(days=1)
+    if per["kind"] == "s":
+        a, b = slot_range(start, d)
+        return {"key": f"s:{a:%Y-%m-%d}", "from": a, "to": b}
+    a, b = _cycle_bounds(start, d) if len(start) > 1 else slot_range(start, d)
+    return {"key": f"m:{a:%Y-%m-%d}", "from": a, "to": b}
+
+
+def _ptitle(uid: int, per: dict) -> str:
+    t = _period_title(per["from"].strftime("%Y-%m-%d"), per["to"].strftime("%Y-%m-%d"))
+    if per["kind"] == "s":
+        return f"{per['stage']}-й этап · {t}"
+    return f"Весь месяц · {t}" if len(earn_slot(uid)) > 1 else t
+
+
+def _num(v) -> int:
     try:
-        days = int(days) if days not in (None, "") else 0
-    except (TypeError, ValueError):
-        days = 0
-    auto_days = p["days"] or (b - a).days + 1
-    d = days if days > 0 else auto_days
-    avg = p["total"] / d if d else 0
-    q_days = q["days"] or (pb - pa).days + 1
-    q_avg = q["total"] / q_days if q["total"] and q_days else 0
+        return int(str(v or "").replace(" ", "").replace(" ", "").replace(",", "").replace(".", "") or 0)
+    except ValueError:
+        return 0
+
+
+def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_total: int, prev_days: int) -> str:
+    """Текст «ISH NATIJALARI» по шаблону руководителя."""
     emp = employee(uid) or {}
     who = "Menejer" if "менеджер" in (emp.get("role") or "").lower() else "Xodim"
     first = (emp.get("name") or name(uid)).split()[0]
     dt = lambda x: f"{x.day}-{MONTHS_UZ_GEN[x.month - 1]}"
     line = "━━━━━━━━━━━━━━━━━━"
-    text = (f"🌟 <b>ISH NATIJALARI</b> 🌟\n\n"
-            f"👤 {who}: <b>{first}</b>\n📅 Davr: {dt(a)} — {dt(b)}\n📆 Ish kunlari: {d} kun\n\n"
-            f"💎 <b>ASOSIY DAROMAD:</b>\n{_uzs(p['sales'])}\n\n🎁 <b>BONUS:</b>\n{_uzs(p['bonus'])}\n\n{line}\n\n"
-            f"💰 <b>JAMI DAROMAD:</b>\n\n<b>{_uzs(p['total'])}</b>\n\n"
+    total = sales + bonus
+    avg = total / days if days else 0
+    head = "🌟 <b>ISH NATIJALARI</b> 🌟"
+    if per["kind"] == "s":
+        head += f"\n🔖 {per['stage']}-bosqich ({per['stage']}/{per['stages']})"
+    elif len(earn_slot(uid)) > 1:
+        head += "\n🗓 Oylik natija (barcha bosqichlar)"
+    text = (f"{head}\n\n👤 {who}: <b>{first}</b>\n📅 Davr: {dt(per['from'])} — {dt(per['to'])}\n"
+            f"📆 Ish kunlari: {days} kun\n\n"
+            f"💎 <b>ASOSIY DAROMAD:</b>\n{_uzs(sales)}\n\n🎁 <b>BONUS:</b>\n{_uzs(bonus)}\n\n{line}\n\n"
+            f"💰 <b>JAMI DAROMAD:</b>\n\n<b>{_uzs(total)}</b>\n\n"
             f"📅 Bir kunlik o‘rtacha daromad:\n{_uzs(avg)}\n\n{line}\n\n📊 <b>TAQQOSLASH</b>\n\n")
+    q_avg = prev_total / prev_days if prev_total and prev_days else 0
     if q_avg:
         diff = round(avg) - round(q_avg)
         pct = diff / q_avg * 100
@@ -1331,19 +1366,54 @@ def month_report(uid: int, days=None) -> dict:
             text += "👍 Natija barqaror! Keyingi davrda yanada yuqoriga chiqamiz! 🚀"
     else:
         text += f"🔹 Joriy davr: {_uzs(avg)}/kun\n\n🚀 Keyingi davrda yanada yuqori natijaga erishamiz!"
-    sent = (flag_json("month_reports_sent") or {}).get(_report_key(uid, a))
-    own = getattr(config, "PENALTY_CHATS", {}).get(uid)
-    return {"text": text, "days": d, "auto_days": p["days"], "from": a.strftime("%Y-%m-%d"), "to": b.strftime("%Y-%m-%d"),
-            "title": _period_title(a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d")), "total": p["total"],
-            "sent": sent or "", "group": bool(own)}
+    return text
 
 
-def send_month_report(uid: int, days=None):
+def _sent_rec(allv: dict, k: str) -> dict:
+    v = allv.get(k) or {}
+    return v if isinstance(v, dict) else {"at": v}
+
+
+def report_form(uid: int, key: str = "", vals: dict = None) -> dict:
+    """Форма отчёта: закончившиеся периоды, выбранный, поля (из Foyda и отметок — руководитель правит), текст."""
+    pers = _report_periods(uid)
+    per = next((p for p in pers if p["key"] == key), pers[0])
+    sent_all = flag_json("month_reports_sent") or {}
+    start = earn_slot(uid)
+    s = _period_sums(uid, per["from"], per["to"], start)
+    pv = _prev_period(uid, per)
+    ps = _period_sums(uid, pv["from"], pv["to"], start)
+    psent = _sent_rec(sent_all, f"{uid}:{pv['key']}")
+    sent = _sent_rec(sent_all, f"{uid}:{per['key']}")
+    stage_days = 0
+    if per["kind"] == "m" and len(start) > 1:  # месяц из этапов: дни — сумма дней из отправленных отчётов этапов
+        for st_day in start:
+            a1 = slot_range(start, per["from"].replace(day=st_day))[0]  # per["from"] — начало месяца сотрудника
+            stage_days += _num(_sent_rec(sent_all, f"{uid}:s:{a1:%Y-%m-%d}").get("days"))
+    f = {"days": sent.get("days") or s["days"] or stage_days or "", "sales": sent.get("sales", s["sales"]),
+         "bonus": sent.get("bonus", s["bonus"]),
+         "prev_total": sent.get("prev_total", psent.get("total") or ps["total"]),
+         "prev_days": sent.get("prev_days", psent.get("days") or ps["days"] or "")}
+    for k, v in (vals or {}).items():
+        if k in f and v is not None:
+            f[k] = v
+    n = {k: _num(v) for k, v in f.items()}
+    lst = [{"key": p["key"], "title": _ptitle(uid, p), "sent": bool(sent_all.get(f"{uid}:{p['key']}"))} for p in pers]
+    return {"periods": lst, "key": per["key"], "title": _ptitle(uid, per), "fields": f,
+            "prev_title": _period_title(pv["from"].strftime("%Y-%m-%d"), pv["to"].strftime("%Y-%m-%d")),
+            "text": report_text(uid, per, n["days"], n["sales"], n["bonus"], n["prev_total"], n["prev_days"]),
+            "sent": sent.get("at", ""), "group": bool(getattr(config, "PENALTY_CHATS", {}).get(uid))}
+
+
+def send_report(uid: int, key: str, vals: dict):
     if not employee(uid):
         return False, "Сотрудник не найден."
-    r = month_report(uid, days)
-    if not r["total"]:
-        return False, "За прошлый месяц нет записей в Foyda — сначала добавьте прибыль."
+    r = report_form(uid, key, vals)
+    n = {k: _num(v) for k, v in r["fields"].items()}
+    if n["days"] <= 0:
+        return False, "Впишите рабочие дни (Ish kunlari)."
+    if n["sales"] + n["bonus"] <= 0:
+        return False, "Впишите прибыль."
     own = getattr(config, "PENALTY_CHATS", {}).get(uid)
     with db() as c:
         notify(c, uid, "HTML:" + r["text"])
@@ -1351,14 +1421,32 @@ def send_month_report(uid: int, days=None):
             c.execute("INSERT INTO outbox(chat_id, text) VALUES(?, ?)", (own[0], "HTML:" + r["text"]))
         notify_admins(c, "HTML:📤 <b>Отчёт отправлен</b> · " + name(uid) + "\n\n" + r["text"])
     m = flag_json("month_reports_sent") or {}
-    m[_report_key(uid, datetime.strptime(r["from"], "%Y-%m-%d").date())] = now().strftime("%d.%m %H:%M")
+    m[f"{uid}:{r['key']}"] = dict(n, total=n["sales"] + n["bonus"], at=now().strftime("%d.%m %H:%M"))
     flag_json("month_reports_sent", m)
     return True, f"📤 Отчёт отправлен: {name(uid)} — в личку" + (" и в группу Atchet" if own else "")
 
 
+def report_reminders() -> int:
+    """Утром после конца этапа (и месяца) — напомнить руководителю отправить отчёты. Раз на период."""
+    t = now()
+    if t.hour < 10:
+        return 0
+    due = {}
+    for uid in config.EMPLOYEES:
+        for p in _report_periods(uid, 2):
+            if p["to"] == t.date() - timedelta(days=1) and flag_once(f"report_remind:{uid}:{p['key']}"):
+                due.setdefault(_ptitle(uid, p), []).append(name(uid))
+    if due:
+        with db() as c:
+            notify_admins(c, "📊 Закончился период — пора отправить отчёты «ISH NATIJALARI»:\n\n" + "\n".join(
+                f"• {k}: {', '.join(v)}" for k, v in due.items()) +
+                "\n\nКабинет → Команда → сотрудник → 💵 Foyda → 📊 Отчёт")
+    return len(due)
+
+
 def earnings_team() -> list:
     """Для руководителя: итог по каждому сотруднику и записи."""
-    return [dict(earnings_of(uid), id=uid, name=name(uid), report=month_report(uid)) for uid in config.EMPLOYEES]
+    return [dict(earnings_of(uid), id=uid, name=name(uid)) for uid in config.EMPLOYEES]
 
 
 SHIFT_REMINDERS = getattr(config, "SHIFT_REMINDERS", True)
