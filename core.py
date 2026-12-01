@@ -1069,51 +1069,114 @@ def delete_earning(eid: int):
     return True, f"Запись удалена: {name(r['user_id'])}, {_sum(r['amount'])}"
 
 
-def earnings_of(uid: int, lang: str = None) -> dict:
-    """Заработок сотрудника: всего за всё время, за этот год, по месяцам (новые сверху)."""
-    year = now().strftime("%Y")
-    with db() as c:
-        rows = c.execute("SELECT * FROM earnings WHERE user_id=? "
-                         "ORDER BY COALESCE(date_to, month || '-31') DESC, id DESC", (uid,)).fetchall()
-    items = [{"id": r["id"], "month": r["month"],
-              "title": _period_title(r["date_from"], r["date_to"], lang) if r["date_from"] else _month_title(r["month"], lang),
-              "amount": r["amount"], "note": r["note"] or ""} for r in rows]
-    return {"total": sum(i["amount"] for i in items),
-            "year": sum(i["amount"] for i in items if i["month"].startswith(year)),
-            "items": items,
-            "months": _by_month(rows, lang)}
+EARN_SLOTS = (1, 15)  # «месяц» прибыли сотрудника: с 1-го по конец месяца или с 15-го по 14-е следующего
 
 
-def _split_by_month(d1: str, d2: str, amount: int) -> dict:
-    """Распределить сумму периода по месяцам пропорционально дням: {'2026-10': 444444, '2026-11': 555556}."""
-    a, b = datetime.strptime(d1, "%Y-%m-%d"), datetime.strptime(d2, "%Y-%m-%d")
+def earn_slot(uid: int) -> int:
+    v = (flag_json("earn_slots") or {}).get(str(uid))
+    return v if v in EARN_SLOTS else 1
+
+
+def set_earn_slot(uid: int, day):
+    if not employee(uid):
+        return False, "Сотрудник не найден."
+    try:
+        day = int(day)
+    except (TypeError, ValueError):
+        day = 0
+    if day not in EARN_SLOTS:
+        return False, "Выберите период: 1–30 или 15–15."
+    m = flag_json("earn_slots") or {}
+    m[str(uid)] = day
+    flag_json("earn_slots", m)
+    return True, f"{name(uid)}: месяц прибыли — " + ("с 1 по 30/31 число" if day == 1 else "с 15 по 14 число")
+
+
+def _next_month(d):
+    return d.replace(year=d.year + d.month // 12, month=d.month % 12 + 1)
+
+
+def slot_range(start: int, d=None):
+    """Слот, в который попадает день d: (первый день, последний день)."""
+    d = d or now().date()
+    if hasattr(d, "date"):
+        d = d.date()
+    if d.day >= start:
+        d1 = d.replace(day=start)
+    else:
+        d1 = d.replace(day=1) - timedelta(days=1)
+        d1 = d1.replace(day=start)
+    return d1, _next_month(d1) - timedelta(days=1)
+
+
+def slot_title(start: int, d1, lang=None) -> str:
+    if start == 1:
+        return _month_title(d1.strftime("%Y-%m"), lang)
+    d1, d2 = slot_range(start, d1)
+    return _period_title(d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d"), lang)
+
+
+def _row_dates(r):
+    if r["date_from"]:
+        return r["date_from"], r["date_to"]
+    first = datetime.strptime(r["month"] + "-01", "%Y-%m-%d").date()  # старые записи «за месяц» — весь месяц
+    return first.strftime("%Y-%m-%d"), (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _split_by_slot(d1: str, d2: str, amount: int, start: int) -> dict:
+    """Распределить сумму периода по слотам пропорционально дням: {'2026-10-15': 444444, '2026-11-15': 555556}."""
+    a, b = datetime.strptime(d1, "%Y-%m-%d").date(), datetime.strptime(d2, "%Y-%m-%d").date()
     total_days = (b - a).days + 1
     days = {}
     d = a
     while d <= b:
-        days[d.strftime("%Y-%m")] = days.get(d.strftime("%Y-%m"), 0) + 1
+        k = slot_range(start, d)[0].strftime("%Y-%m-%d")
+        days[k] = days.get(k, 0) + 1
         d += timedelta(days=1)
     out, left = {}, amount
     keys = list(days)
     for k in keys[:-1]:
         out[k] = round(amount * days[k] / total_days)
         left -= out[k]
-    out[keys[-1]] = left  # остаток — последнему месяцу, чтобы сумма сошлась до сума
+    out[keys[-1]] = left  # остаток — последнему слоту, чтобы сумма сошлась до сума
     return out
 
 
-def _by_month(rows, lang=None) -> list:
-    """Итоги по месяцам (новые сверху): сумма, сколько записей и из каких периодов сложилась."""
-    months = {}
+def _by_slot(rows, start: int, lang=None) -> list:
+    """Итоги по «месяцам» сотрудника (слотам, новые сверху): сумма и из каких записей сложилась."""
+    slots = {}
     for r in rows:
-        parts = _split_by_month(r["date_from"], r["date_to"], r["amount"]) if r["date_from"] else {r["month"]: r["amount"]}
+        d1, d2 = _row_dates(r)
+        parts = _split_by_slot(d1, d2, r["amount"], start)
         title = _period_title(r["date_from"], r["date_to"], lang) if r["date_from"] else _month_title(r["month"], lang)
-        for ym, part in parts.items():
-            m = months.setdefault(ym, {"month": ym, "title": _month_title(ym, lang), "amount": 0, "parts": []})
+        for k, part in parts.items():
+            kd = datetime.strptime(k, "%Y-%m-%d").date()
+            m = slots.setdefault(k, {"month": k, "title": slot_title(start, kd, lang), "amount": 0, "parts": []})
             m["amount"] += part
             m["parts"].append({"title": title, "amount": part, "note": r["note"] or "", "split": len(parts) > 1,
                                "full": r["amount"]})
-    return [months[k] for k in sorted(months, reverse=True)]
+    return [slots[k] for k in sorted(slots, reverse=True)]
+
+
+def earnings_of(uid: int, lang: str = None) -> dict:
+    """Заработок сотрудника: всего, за этот год, за текущий «месяц» (слот 1–30 или 15–15), по слотам (новые сверху)."""
+    year = now().strftime("%Y")
+    start = earn_slot(uid)
+    with db() as c:
+        rows = c.execute("SELECT * FROM earnings WHERE user_id=? "
+                         "ORDER BY COALESCE(date_to, month || '-31') DESC, id DESC", (uid,)).fetchall()
+    items = [{"id": r["id"], "month": r["month"],
+              "title": _period_title(r["date_from"], r["date_to"], lang) if r["date_from"] else _month_title(r["month"], lang),
+              "amount": r["amount"], "note": r["note"] or ""} for r in rows]
+    months = _by_slot(rows, start, lang)
+    c1, c2 = slot_range(start)
+    cur = next((m["amount"] for m in months if m["month"] == c1.strftime("%Y-%m-%d")), 0)
+    return {"total": sum(i["amount"] for i in items),
+            "year": sum(i["amount"] for i in items if i["month"].startswith(year)),
+            "items": items,
+            "months": months,
+            "slot": start, "cur": cur, "cur_title": slot_title(start, c1, lang),
+            "cur_from": c1.strftime("%Y-%m-%d"), "cur_to": c2.strftime("%Y-%m-%d")}
 
 
 def earnings_team() -> list:
