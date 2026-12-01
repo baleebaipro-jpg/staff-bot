@@ -1173,7 +1173,7 @@ def api_earning(uid, data):
     else:
         ok, msg = core.add_earning(int(data.get("user_id") or 0), data.get("amount", ""), str(data.get("month") or ""),
                                    str(data.get("note") or ""), str(data.get("date_from") or ""),
-                                   str(data.get("date_to") or ""))
+                                   str(data.get("date_to") or ""), str(data.get("kind") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -4287,31 +4287,23 @@ poCount();
 
 /* ---------- заработок ---------- */
 const money0 = (n, cur) => Math.round(n || 0).toLocaleString("ru-RU") + " " + cur;
-function earnRows(items, cur, admin) {
-  return items.length ? items.map(i => `<div class="pen"><div class="tt"><b>${esc(i.title)}</b>${i.note ? `<div class="hint" style="font-size:12.5px">${esc(i.note)}</div>` : ""}</div>
-      <b style="color:var(--green);white-space:nowrap">+${money0(i.amount, cur)}</b>
-      ${admin ? `<button class="btn btn-soft btn-sm" data-delearn="${i.id}">✕</button>` : ""}</div>`).join("") : "";
-}
-/* вид списка: по месяцам (суммы за месяц, внутри — периоды) или по периодам (каждая запись) */
-let earnView = "months";
-function earnSwitch(id, t) {
-  return `<div class="seg" style="margin:0 0 10px" id="${id}"><button data-ev="months" class="${earnView === "months" ? "on" : ""}">${t.months}</button>
-    <button data-ev="periods" class="${earnView === "periods" ? "on" : ""}">${t.periods}</button></div>`;
-}
-function bindEarnSwitch(id, redraw) {
-  document.querySelectorAll(`#${id} [data-ev]`).forEach(b => b.onclick = () => { earnView = b.dataset.ev; redraw(); });
-}
-function earnMonths(months, cur, t) {
-  return months.length ? months.map(m => `<details class="emonth"><summary class="pen" style="cursor:pointer;list-style:none">
-      <div class="tt"><b>${esc(m.title)}</b><div class="hint" style="font-size:12.5px">${t.records(m.parts.length)}</div></div>
+/* Foyda по периодам сотрудника (с N по N−1): общий заработок = прибыль от продаж + бонусы этого периода */
+function earnSlots(months, cur, t, admin) {
+  return months.length ? months.map((m, i) => `<details class="emonth" ${i === 0 ? "open" : ""}><summary class="pen" style="cursor:pointer;list-style:none">
+      <div class="tt"><b>${esc(m.title)}</b><div class="hint" style="font-size:12.5px">${t.total}</div></div>
       <b style="color:var(--green);white-space:nowrap">${money0(m.amount, cur)}</b></summary>
-      <div style="padding:0 0 6px 12px;border-left:2px solid var(--line);margin-left:4px">${m.parts.map(p => `<div class="pmeta" style="justify-content:space-between;margin:4px 0">
-        <span>${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}${p.split ? ` <i>(${t.part} ${money0(p.full, cur)})</i>` : ""}</span>
-        <span>+${money0(p.amount, cur)}</span></div>`).join("")}</div></details>`).join("") : "";
+      <div style="padding:0 0 8px 12px;border-left:2px solid var(--line);margin-left:4px">
+        <div class="pmeta" style="justify-content:space-between;margin:4px 0"><span>• 💰 ${t.sales}</span><b>${money0(m.sales, cur)}</b></div>
+        <div class="pmeta" style="justify-content:space-between;margin:4px 0 8px"><span>• 🎁 ${t.bonus}</span><b>${money0(m.bonus, cur)}</b></div>
+        ${m.parts.map(p => `<div class="pmeta" style="justify-content:space-between;align-items:center;gap:6px;margin:4px 0;font-size:12.5px">
+          <span style="flex:1;min-width:0">${p.bonus ? "🎁" : "💰"} ${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}</span>
+          <span style="white-space:nowrap">+${money0(p.amount, cur)}</span>
+          ${admin ? `<button class="btn btn-soft btn-sm" style="padding:2px 8px" data-delearn="${p.id}">✕</button>` : ""}</div>`).join("")}
+      </div></details>`).join("") : "";
 }
 const EARN_T = {
-  ru: {months: "По месяцам", periods: "По периодам", part: "часть от", records: n => `${n} ${plural(n, "запись", "записи", "записей")}`},
-  uz: {months: "Oylar bo'yicha", periods: "Davrlar bo'yicha", part: "qismi:", records: n => `${n} ta yozuv`},
+  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы"},
+  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar"},
 };
 function renderEarn() {
   const e = data.earnings, cur = sx("cur"), T = EARN_T[meLang()];
@@ -4319,68 +4311,66 @@ function renderEarn() {
   $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.cur, cur)}</b><span>${esc(e.cur_title)}</span></div>
     <div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
     <div><b>${money0(e.year, cur)}</b><span>${sx("earn_year")}</span></div>`;
-  $("earn-list").innerHTML = earnSwitch("earn-sw", T) +
-    ((earnView === "months" ? earnMonths(e.months, cur, T) : earnRows(e.items, cur, false)) || `<div class="empty">${sx("earn_empty")}</div>`);
-  bindEarnSwitch("earn-sw", renderEarn);
+  $("earn-list").innerHTML = earnSlots(e.months, cur, T, false) || `<div class="empty">${sx("earn_empty")}</div>`;
 }
 function renderEarnAdmin() {
   const t = data.earnings_team, total = t.reduce((a, x) => a + x.total, 0);
   $("earn-admin-sub").textContent = `всего выплачено: ${money0(total, "сум")}`;
   $("earn-team").innerHTML = t.map(x => `<div class="prow" data-earnemp="${x.id}">
       <div class="f-ic" style="background:rgba(52,211,153,.14)">💵</div>
-      <div style="flex:1;min-width:0"><b>${esc(x.name)}</b><div class="pmeta"><span>записей: ${x.items.length}</span>
-        ${x.items.length ? `<span>посл.: ${esc(x.items[0].title)}</span>` : ""}</div></div>
+      <div style="flex:1;min-width:0"><b>${esc(x.name)}</b><div class="pmeta"><span>${esc(x.slot_words)}</span>
+        <span>сейчас: ${money0(x.cur, "сум")}</span></div></div>
       <b style="color:var(--green);white-space:nowrap">${money0(x.total, "сум")}</b></div>`).join("");
   document.querySelectorAll("[data-earnemp]").forEach(r => r.onclick = () => earnSheet(+r.dataset.earnemp));
   if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden")) earnSheet(earnOpen, true);
 }
-let earnOpen = null;
+let earnOpen = null, earnKind = "";
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
   earnOpen = uid;
   const prev = keep ? {a: $("ea-amount") && $("ea-amount").value, f: $("ea-from") && $("ea-from").value,
-                       t: $("ea-to") && $("ea-to").value, n: $("ea-note") && $("ea-note").value} : {};
+                       t: $("ea-to") && $("ea-to").value, d: $("ea-day") && $("ea-day").value,
+                       n: $("ea-note") && $("ea-note").value} : {};
+  if (!keep) earnKind = "";
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const bonus = earnKind === "bonus";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
-    <div class="f-lbl" style="margin-top:0">Месяц прибыли</div>
-    <div class="seg" style="margin:0 0 10px" id="ea-slot">${[[1, "с 1 по 30"], [15, "с 15 по 14"]].map(([v, t]) =>
-      `<button data-slot="${v}" class="${x.slot === v ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div class="f-lbl" style="margin-top:0">Период сотрудника</div>
+    <select id="ea-slot" style="margin-bottom:10px">${Array.from({length: 28}, (_, i) => i + 1).map(v =>
+      `<option value="${v}" ${x.slot === v ? "selected" : ""}>${v === 1 ? "с 1 по последнее число" : `с ${v} по ${v - 1} число`}</option>`).join("")}</select>
     <div class="inv-tiles"><div><b style="color:var(--green)">${money0(x.cur, "сум")}</b><span>${esc(x.cur_title)}</span></div>
       <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
       <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
-    <input id="ea-amount" inputmode="numeric" placeholder="Сумма, сум" maxlength="15">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+    <div class="seg" style="margin:0 0 10px" id="ea-kind"><button data-kind="" class="${bonus ? "" : "on"}">💰 Прибыль от продаж</button>
+      <button data-kind="bonus" class="${bonus ? "on" : ""}">🎁 Бонус</button></div>
+    <input id="ea-amount" inputmode="numeric" placeholder="${bonus ? "Сумма бонуса, сум" : "Прибыль за период, сум"}" maxlength="15">
+    ${bonus ? `<label class="hint" style="font-size:12.5px">дата бонуса<input type="date" id="ea-day" value="${today}"></label>`
+      : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
       <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
-      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>
-    <input id="ea-note" maxlength="200" placeholder="Комментарий: Foyda, Bonus…">
-    <div class="quick" id="ea-quick" style="margin:-4px 0 10px">${["Foyda", "Bonus", "Premiya"].map(w =>
-      `<button data-note="${w}">${w}</button>`).join("")}</div>
+      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
+    <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
-    <div style="margin-top:12px">${earnSwitch("earn-sw-a", EARN_T.ru)}
-      ${(earnView === "months" ? earnMonths(x.months, "сум", EARN_T.ru) : earnRows(x.items, "сум", true)) || '<div class="empty">Записей пока нет</div>'}
-      ${earnView === "months" && x.items.length ? '<div class="hint" style="font-size:12px;margin-top:6px">Удалить запись — во вкладке «По периодам».</div>' : ""}</div>
+    <div style="margin-top:12px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div>
     <button class="btn btn-soft" style="width:100%;margin-top:10px" id="is-cancel">Закрыть</button>`);
-  if (keep) { $("ea-amount").value = prev.a || ""; if (prev.f) $("ea-from").value = prev.f; if (prev.t) $("ea-to").value = prev.t;
-              $("ea-note").value = prev.n || ""; }
-  document.querySelectorAll("#ea-quick [data-note]").forEach(b => b.onclick = () => {
-    $("ea-note").value = b.dataset.note;
-    document.querySelectorAll("#ea-quick [data-note]").forEach(x => x.classList.toggle("on", x === b));
+  if (keep) { $("ea-amount").value = prev.a || ""; $("ea-note").value = prev.n || "";
+              if (prev.f && $("ea-from")) $("ea-from").value = prev.f; if (prev.t && $("ea-to")) $("ea-to").value = prev.t;
+              if (prev.d && $("ea-day")) $("ea-day").value = prev.d; }
+  document.querySelectorAll("#ea-kind [data-kind]").forEach(b => b.onclick = () => {
+    if (b.dataset.kind === earnKind) return;
+    earnKind = b.dataset.kind; const a = $("ea-amount").value; earnSheet(uid); $("ea-amount").value = a;
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
-  document.querySelectorAll("#ea-slot [data-slot]").forEach(b => b.onclick = () => {
-    if (+b.dataset.slot === x.slot) return;
-    action("/api/earning", {action: "slot", user_id: uid, slot: +b.dataset.slot}).then(() => earnSheet(uid));
-  });
+  $("ea-slot").onchange = () => action("/api/earning", {action: "slot", user_id: uid, slot: +$("ea-slot").value}).then(() => earnSheet(uid));
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
-    const date_from = $("ea-from").value, date_to = $("ea-to").value;
-    if (!date_from || !date_to) return toast("Выберите период: с … по …");
+    const date_from = bonus ? $("ea-day").value : $("ea-from").value, date_to = bonus ? $("ea-day").value : $("ea-to").value;
+    if (!date_from || !date_to) return toast(bonus ? "Выберите дату бонуса" : "Выберите период: с … по …");
     if (date_from > date_to) return toast("Дата «с» позже даты «по»");
-    action("/api/earning", {user_id: uid, amount, date_from, date_to, note: $("ea-note").value.trim()})
-      .then(() => { $("ea-amount").value = ""; $("ea-note").value = ""; earnSheet(uid, true); });
+    action("/api/earning", {user_id: uid, amount, date_from, date_to, kind: earnKind, note: $("ea-note").value.trim()})
+      .then(() => { earnSheet(uid, true); $("ea-amount").value = ""; $("ea-note").value = ""; });
   };
-  bindEarnSwitch("earn-sw-a", () => earnSheet(uid, true));
   document.querySelectorAll("#inv-sheet [data-delearn]").forEach(b => b.onclick = () =>
     tg.showConfirm("Удалить запись?", ok => ok && action("/api/earning", {action: "delete", id: +b.dataset.delearn})
       .then(() => earnSheet(uid, true))));
