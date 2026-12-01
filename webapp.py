@@ -356,25 +356,35 @@ def receipt_photo(token):
     return send_file(path, max_age=86400)
 
 
+def _rc_staff(uid) -> bool:
+    """Квитанции о доставке добавляют сотрудники и руководители — и из RADI TEAM, и из XUPING Bonus."""
+    return bool(core.employee(uid) or core.is_admin(uid))
+
+
 @app.post("/api/receipts")
 @need_user()
 def api_receipts(uid, data):
-    """Клиент — свои квитанции; сотрудник / руководитель — последние добавленные."""
-    if g.via != "client" and (core.employee(uid) or core.is_admin(uid)):
+    """Клиент — свои квитанции; сотрудник / руководитель — последние добавленные
+    (в XUPING Bonus сотрудник видит свои квитанции клиента, а с staff=true — раздел сотрудника)."""
+    if _rc_staff(uid) and (g.via == "staff" or data.get("staff")):
         return jsonify(ok=True, items=receipts.recent(uid), admin=core.is_admin(uid))
     return jsonify(ok=True, items=receipts.for_client(uid))
 
 
 @app.post("/api/receipt_find")
-@need_user(staff=True)
+@need_user()
 def api_receipt_find(uid, data):
+    if not _rc_staff(uid):
+        return jsonify(ok=False, msg="Только для сотрудников.", items=[]), 403
     """Поиск клиента для квитанции: часть номера или имя."""
     return jsonify(items=shop.search_clients(data.get("q")))
 
 
 @app.post("/api/receipt_add")
-@need_user(staff=True)
+@need_user()
 def api_receipt_add(uid, data):
+    if not _rc_staff(uid):
+        return jsonify(ok=False, msg="Только для сотрудников.", items=[]), 403
     raw = str(data.get("image", ""))
     if "," in raw:
         raw = raw.split(",", 1)[1]
@@ -387,8 +397,10 @@ def api_receipt_add(uid, data):
 
 
 @app.post("/api/receipt_delete")
-@need_user(staff=True)
+@need_user()
 def api_receipt_delete(uid, data):
+    if not _rc_staff(uid):
+        return jsonify(ok=False, msg="Только для сотрудников.", items=[]), 403
     ok, msg = receipts.delete(int(data.get("id") or 0), uid)
     return jsonify(ok=ok, msg=msg)
 
@@ -538,7 +550,8 @@ def api_me(uid, data):
                          # «🥈 Стать Silver» — клиентам Bronza: ссылка на бот подписки
                          "upgrade": (getattr(config, "SILVER_UPGRADE_URL", "") or "") if tier == "bronza" else "",
                          "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False)),
-                         "receipts": receipts.count_for_client(uid)}
+                         "receipts": receipts.count_for_client(uid),
+                         "staff": bool(core.employee(uid) or core.is_admin(uid))}  # сотрудник — «📦 Квитанции о доставке»
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
     if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
         res["invest_cfg"] = {"levels": invest.levels_info(), "term": invest.TERM, "min": invest.MIN_AMOUNT,
@@ -2645,6 +2658,10 @@ PAGE = r"""<!doctype html>
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📢</div>
       <div style="flex:1;min-width:0"><b id="cl-channel-t" style="font-size:17px"></b><div class="hint" style="font-size:13px" id="cl-channel-s"></div></div>
       <div class="f-arrow" style="font-size:26px;color:#c4b5fd">›</div></button>
+    <button class="card hidden" id="cl-rc-staff" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px;border-color:rgba(124,92,255,.5)">
+      <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📦</div>
+      <div style="flex:1;min-width:0"><b style="font-size:17px" data-sx="rc_title"></b><div class="hint" style="font-size:13px" data-sx="rc_staff_only"></div></div>
+      <div class="f-arrow" style="font-size:26px;color:#c4b5fd">›</div></button>
     <button class="card" id="cl-receipts" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">🧾</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-t="rc_btn"></b><div class="hint" style="font-size:13px" id="cl-receipts-s"></div></div>
@@ -3080,7 +3097,7 @@ function show(v, refresh = false) {
   ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
-  if (v === "receipts") SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team";
+  if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data);
   document.body.classList.toggle("crm-open", v === "crmchat");
@@ -3102,7 +3119,7 @@ tg.BackButton.onClick(() => { if (!radiBack()) show(SUBPAGES[view] || "me"); });
 
 /* ---------- тексты кабинета сотрудника (uz / ru) ---------- */
 const SX = {
-  ru: {h: "ч", rc_title: "Квитанции о доставке", rc_sub: "Фото квитанции → клиенту в XUPING Bonus", rc_add: "📦 Добавить квитанцию", rc_q: "🔍 Клиент: номер или имя", rc_photo: "📷 Фото квитанции", rc_note: "Комментарий (необязательно): трек-номер, служба доставки…", rc_send: "Отправить клиенту", rc_recent: "Последние квитанции", rc_pick: "Выберите клиента", rc_need_photo: "Прикрепите фото квитанции", rc_bot: "в боте", rc_nobot: "нет в боте — увидит после регистрации", rc_del: "🗑 Удалить", rc_del_q: "Удалить квитанцию?", rc_none: "Пока нет квитанций", rc_nf: "Никого не нашли", rc_change: "изменить", rc_close: "Нажмите, чтобы закрыть", per_month: "за месяц", in_row: "подряд", cur_rank: "текущее звание", invest: "Инвестиции",
+  ru: {h: "ч", rc_title: "Квитанции о доставке", rc_sub: "Фото квитанции → клиенту в XUPING Bonus", rc_add: "📦 Добавить квитанцию", rc_q: "🔍 Клиент: номер или имя", rc_photo: "📷 Фото квитанции", rc_note: "Комментарий (необязательно): трек-номер, служба доставки…", rc_send: "Отправить клиенту", rc_recent: "Последние квитанции", rc_pick: "Выберите клиента", rc_need_photo: "Прикрепите фото квитанции", rc_bot: "в боте", rc_nobot: "нет в боте — увидит после регистрации", rc_del: "🗑 Удалить", rc_del_q: "Удалить квитанцию?", rc_none: "Пока нет квитанций", rc_nf: "Никого не нашли", rc_change: "изменить", rc_close: "Нажмите, чтобы закрыть", rc_staff_only: "Для сотрудников · клиенты эту кнопку не видят", per_month: "за месяц", in_row: "подряд", cur_rank: "текущее звание", invest: "Инвестиции",
        my_week: "🗓 Мой график на неделю", ranks: "Звания", my_tasks: "📋 Мои задачи", posting_title: "Постинг", posting_sub: "Посты в бот, группы и каналы", shop_title: "Продажи", shop_sub: "Новая продажа и мои продажи", done_title: "Выполненные задачи", done_sub: "Так держать! 💪",
        done_month: "в этом месяце", done_total: "за всё время", mt_ph: "Добавить себе задачу…", mt_today: "Сегодня", mt_tomorrow: "Завтра", mt_pick: "📅 Дата…", mt_mine: "моя", last_visits: "Последние посещения",
        all: "Все →", all_visits: "Все посещения", now: "сейчас", late: "опоздание", early: "ранний уход",
@@ -3121,7 +3138,7 @@ const SX = {
        earn_title: "Foydam", earn_page: "Foydam", earn_sub: "Ваша прибыль в компании",
        earn_by_month: "По месяцам", earn_total: "за всё время", earn_year: "в этом году", earn_empty: "Пока нет записей",
        earn_folder: "За всё время: {s}", cur: "сум"},
-  uz: {h: "soat", rc_title: "Yetkazib berish kvitansiyalari", rc_sub: "Kvitansiya rasmi → mijozga XUPING Bonus botida", rc_add: "📦 Kvitansiya qo'shish", rc_q: "🔍 Mijoz: raqam yoki ism", rc_photo: "📷 Kvitansiya rasmi", rc_note: "Izoh (ixtiyoriy): trek-raqam, yetkazib berish xizmati…", rc_send: "Mijozga yuborish", rc_recent: "Oxirgi kvitansiyalar", rc_pick: "Mijozni tanlang", rc_need_photo: "Kvitansiya rasmini biriktiring", rc_bot: "botda", rc_nobot: "botda yo'q — ro'yxatdan o'tgach ko'radi", rc_del: "🗑 O'chirish", rc_del_q: "Kvitansiyani o'chirasizmi?", rc_none: "Hozircha kvitansiyalar yo'q", rc_nf: "Hech kim topilmadi", rc_change: "o'zgartirish", per_month: "shu oyda", in_row: "ketma-ket", cur_rank: "joriy unvon", invest: "Investitsiyalar",
+  uz: {h: "soat", rc_title: "Yetkazib berish kvitansiyalari", rc_sub: "Kvitansiya rasmi → mijozga XUPING Bonus botida", rc_add: "📦 Kvitansiya qo'shish", rc_q: "🔍 Mijoz: raqam yoki ism", rc_photo: "📷 Kvitansiya rasmi", rc_note: "Izoh (ixtiyoriy): trek-raqam, yetkazib berish xizmati…", rc_send: "Mijozga yuborish", rc_recent: "Oxirgi kvitansiyalar", rc_pick: "Mijozni tanlang", rc_need_photo: "Kvitansiya rasmini biriktiring", rc_bot: "botda", rc_nobot: "botda yo'q — ro'yxatdan o'tgach ko'radi", rc_del: "🗑 O'chirish", rc_del_q: "Kvitansiyani o'chirasizmi?", rc_none: "Hozircha kvitansiyalar yo'q", rc_nf: "Hech kim topilmadi", rc_change: "o'zgartirish", rc_close: "Yopish uchun bosing", rc_staff_only: "Xodimlar uchun · mijozlar bu tugmani ko'rmaydi", per_month: "shu oyda", in_row: "ketma-ket", cur_rank: "joriy unvon", invest: "Investitsiyalar",
        my_week: "🗓 Haftalik grafigim", ranks: "Unvonlar", my_tasks: "📋 Vazifalarim", posting_title: "Posting", posting_sub: "Bot, guruh va kanallarga postlar", shop_title: "Savdo", shop_sub: "Yangi savdo va savdolarim", done_title: "Bajarilgan vazifalar", done_sub: "Shunday davom eting! 💪",
        done_month: "shu oyda", done_total: "jami", mt_ph: "O'zingizga vazifa qo'shing…", mt_today: "Bugun", mt_tomorrow: "Ertaga", mt_pick: "📅 Sana…", mt_mine: "o'zimniki", last_visits: "Oxirgi tashriflar",
        all: "Hammasi →", all_visits: "Barcha tashriflar", now: "hozir", late: "kechikish", early: "erta ketish",
@@ -3141,7 +3158,7 @@ const SX = {
        earn_by_month: "Oylar bo'yicha", earn_total: "butun vaqt davomida", earn_year: "shu yili", earn_empty: "Hozircha yozuvlar yo'q",
        earn_folder: "Jami: {s}", cur: "so'm"},
 };
-const meLang = () => (data && data.profile && data.profile.lang === "uz") ? "uz" : "ru";
+const meLang = () => (data && data.profile ? data.profile.lang : data && data.client && data.client.lang) === "uz" ? "uz" : "ru";
 const sx = (k, v = {}) => (SX[meLang()][k] || SX.ru[k] || k).replace(/\{(\w+)\}/g, (_, n) => v[n] ?? "");
 const daysSx = n => meLang() === "uz" ? `${n} kun` : n + " " + plural(n, "день", "дня", "дней");
 
@@ -4517,6 +4534,8 @@ function renderClient() {
   $("cl-silver").dataset.url = c.upgrade_soon ? "" : (c.upgrade || "");
   $("cl-silver").classList.toggle("su-off", !!c.upgrade_soon);
   $("cl-silver").querySelector(".su-cta").textContent = c.upgrade_soon ? ct("soon_pill") : ct("su_cta");
+  $("cl-rc-staff").classList.toggle("hidden", !c.staff);
+  document.querySelectorAll("#view-client [data-sx]").forEach(el => el.textContent = sx(el.dataset.sx));
   $("cl-receipts-s").textContent = c.receipts ? `${c.receipts} ${ct("rc_n")}` : ct("rc_sub");
   $("cl-channel").classList.toggle("hidden", !c.channel);
   $("cl-channel-t").textContent = (c.channel || "").replace(/^[^\p{L}]+/u, "");
@@ -4546,13 +4565,15 @@ $("cl-channel").onclick = async () => {
 };
 
 /* ---------- квитанции о доставке ---------- */
-let rcPicked = null, rcPhoto = null, rcFindT = null;
-const rcT = k => data && data.is_client ? ct(k) : sx(k);
-function openReceipts() { show("receipts"); }
-$("cl-receipts").onclick = openReceipts;
-$("go-receipts-me").onclick = openReceipts;
+let rcPicked = null, rcPhoto = null, rcFindT = null, rcStaff = false;  // rcStaff — раздел сотрудника (добавить квитанцию)
+const rcT = k => rcStaff ? sx(k) : ct(k);
+function openReceipts(staff) { rcStaff = staff; show("receipts"); }
+$("cl-receipts").onclick = () => openReceipts(false);
+$("cl-rc-staff").onclick = () => openReceipts(true);  // сотрудник в XUPING Bonus
+$("go-receipts-me").onclick = () => openReceipts(true);
 function renderRcForm() {
-  const staff = !data.is_client;
+  const staff = rcStaff;
+  document.querySelectorAll("#view-receipts [data-sx]").forEach(el => el.textContent = sx(el.dataset.sx));
   $("rc-form").classList.toggle("hidden", !staff);
   $("rc-h").textContent = staff ? sx("rc_recent") : ct("rc_title");
   if (!staff) return;
@@ -4605,8 +4626,8 @@ $("rc-send").onclick = async () => {
 async function loadReceipts() {
   const box = $("rc-list");
   if (!box.innerHTML) box.innerHTML = `<div class="empty">⏳</div>`;
-  let r; try { r = await api("/api/receipts"); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  const items = r.items || [], staff = !data.is_client;
+  let r; try { r = await api("/api/receipts", {staff: rcStaff}); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const items = r.items || [], staff = rcStaff;
   const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4) + " " + d.slice(11, 16);
   box.innerHTML = items.length ? `<div class="rc-grid">${items.map((x, i) => `<button class="rc-item" data-i="${i}">
       <img src="${x.url}" loading="lazy" alt="">

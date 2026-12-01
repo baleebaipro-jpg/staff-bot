@@ -61,7 +61,7 @@
 - **Квитанции о доставке:** `receipts.py` (таблица `delivery_receipts`, фото — `DATA_DIR/receipts/<токен>.jpg`, адрес `/receipt/<токен>.jpg`).
   Менеджер: кабинет → «📦 Квитанции о доставке» (руководитель — плитка на «Команде») → клиент (поиск `shop.search_clients`) → фото →
   «Отправить клиенту»: фото уходит клиенту в бот XUPING Bonus (`outbox`, via=client) + видно в мини-приложении (кнопка `#cl-receipts`,
-  экран `view-receipts`). Привязка по номеру — клиент не в боте увидит после регистрации. API: `/api/receipts`, `receipt_find`, `receipt_add`, `receipt_delete`.
+  экран `view-receipts`). Сотрудник может и из XUPING Bonus: кнопка `#cl-rc-staff` (видна только сотрудникам, `client.staff`). Привязка по номеру — клиент не в боте увидит после регистрации. API: `/api/receipts`, `receipt_find`, `receipt_add`, `receipt_delete`.
 - **Продажи из чата в BILLZ** (тема группы → подтверждение → чек, бонус 29%): `savdo.py` — относится к продажам, см. раздел RADI TEAM.
 
 ## RADI TEAM (бот сотрудников)
