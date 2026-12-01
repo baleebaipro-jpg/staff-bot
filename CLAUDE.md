@@ -68,7 +68,8 @@
   `channel_join_request` — одобряет только владельца ссылки; «Открыть канал» — `core.channel_open_url`.
   Кнопка под постом: `t.me/<бот>?start=channel`.
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
-- **Бонусы / покупки / долг** из BILLZ: `erp.sync_client`, `erp.debts`; «спасибо за покупку» — `erp.start_purchase_watch`.
+- **Бонусы / покупки / долг** из BILLZ: `erp.sync_client`, `erp.debts`; в мини-приложении — плитки «Всего покупок» (`#cl-st-buy`) и «Этот месяц» (`#cl-st-month`, нажать —
+  выбор месяца `#cl-bm`; `/api/client_purchases` → `erp.client_purchases`, чеки из копии продаж `billz_sales`, возвраты — минусом); «спасибо за покупку» — `erp.start_purchase_watch`.
 - **Постинг** (рассылки клиентам и в группы): `posts.py`, кабинет → 📣 Постинг; сегменты по статусу / покупкам.
 - **Клиенты в кабинете:** список, карточка (`shop.client_card`), статус, менеджер, заметки, импорт (.xlsx / CSV), выгрузка.
 - **Квитанции о доставке:** `receipts.py` (таблица `delivery_receipts`, фото — `DATA_DIR/receipts/<токен>.jpg`, адрес `/receipt/<токен>.jpg`).

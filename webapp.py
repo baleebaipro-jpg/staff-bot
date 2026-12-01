@@ -451,6 +451,15 @@ def api_client_debts(uid, data):
     return jsonify(ok=True, items=erp.debts(uid))
 
 
+@app.post("/api/client_purchases")
+@need_user()
+def api_client_purchases(uid, data):
+    """Клиент: покупки по чекам — сумма за выбранный месяц и список."""
+    if not as_client(uid):
+        return jsonify(ok=False, items=[])
+    return jsonify(ok=True, **erp.client_purchases(uid))
+
+
 @app.post("/api/client_lang")
 @need_user()
 def api_client_lang(uid, data):
@@ -1605,6 +1614,28 @@ PAGE = r"""<!doctype html>
   .cl-row:first-child { border-top: none; }
   .cl-row select { width: auto; margin: 0; padding: 7px 8px; font-size: 13px; }
   .soon-stat { position: relative; opacity: .7; }
+  .buy-card { text-align: left; padding: 16px 14px 14px; position: relative; color: inherit; font: inherit;
+    background: linear-gradient(150deg, rgba(124,92,255,.30), rgba(91,140,255,.12) 60%, rgba(52,211,153,.10)); border-color: rgba(124,92,255,.45); }
+  .buy-card .ic { position: absolute; top: 12px; right: 12px; font-size: 22px; }
+  .buy-card > span { display: block; font-size: 11.5px; color: var(--hint); text-transform: uppercase; letter-spacing: .05em; padding-right: 26px; min-height: 28px; }
+  .buy-card > b { font-size: 19px; margin: 6px 0 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .buy-card > i { display: block; font-style: normal; font-size: 12px; color: var(--hint); margin-top: 2px; }
+  .stat.month-card { background: linear-gradient(150deg, rgba(52,211,153,.26), rgba(91,140,255,.10) 65%); border-color: rgba(52,211,153,.45); cursor: pointer; }
+  .month-card .mc-more { font-size: 12px; color: #c4b5fd; margin-top: 6px; font-weight: 600; }
+  .month-card.open { box-shadow: 0 0 0 2px rgba(52,211,153,.6); }
+  .bm-nav { display: flex; align-items: center; gap: 8px; }
+  .bm-nav button { width: 36px; height: 36px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.05);
+    color: inherit; font-size: 18px; flex: none; }
+  .bm-nav button:disabled { opacity: .3; }
+  .bm-nav div { flex: 1; text-align: center; font-weight: 700; font-size: 15px; }
+  .bm-sum { text-align: center; margin: 10px 0 2px; }
+  .bm-sum b { font-size: 24px; display: block; font-variant-numeric: tabular-nums; }
+  .bm-sum span { font-size: 12.5px; color: var(--hint); }
+  .bm-list { margin-top: 8px; }
+  .bm-row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+  .bm-row b { display: inline; margin: 0; font-size: 13.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bm-row > span { display: inline; font-size: 13.5px; color: inherit; text-transform: none; letter-spacing: 0; }
+  .stat.buy-card { background: linear-gradient(150deg, rgba(124,92,255,.30), rgba(91,140,255,.12) 60%, rgba(52,211,153,.10)); }
   .soon-stat em { position: absolute; top: 8px; right: 10px; font-style: normal; font-size: 11px; color: var(--hint); }
   textarea { width: 100%; font: inherit; color: var(--text); background: var(--card2); border: 1px solid var(--line);
              border-radius: 12px; padding: 12px; margin-bottom: 10px; outline: none; resize: vertical; }
@@ -2645,8 +2676,15 @@ PAGE = r"""<!doctype html>
       <div class="su-perks"><span data-t="su_p1"></span><span data-t="su_p2"></span><span data-t="su_p3"></span></div>
       <div class="su-cta" data-t="su_cta"></div></button>
     <div class="stats" style="grid-template-columns:1fr 1fr">
-      <div class="stat s1 soon-stat" id="cl-st-buy"><div class="ic">🛍</div><b id="cl-buy">—</b><span data-t="purchases"></span><em data-t="soon"></em></div>
-      <div class="stat s3 soon-stat" id="cl-st-bonus"><div class="ic">🎁</div><b id="cl-bonus">—</b><div class="hint hidden" style="font-size:11.5px" id="cl-frozen"></div><span data-t="bonuses"></span><em data-t="soon"></em></div>
+      <div class="stat s1 soon-stat buy-card" id="cl-st-buy"><div class="ic">🛍</div><span data-t="total_buy"></span><b id="cl-buy">—</b><em data-t="soon"></em></div>
+      <button class="stat s2 buy-card month-card hidden" id="cl-st-month"><div class="ic">📅</div><span data-t="this_month"></span><b id="cl-month">—</b>
+        <i id="cl-month-cnt"></i><div class="mc-more" data-t="other_months"></div></button>
+      <div class="card bm hidden" id="cl-bm" style="grid-column:1/-1;margin:0">
+        <div class="bm-nav"><button id="bm-prev">‹</button><div id="bm-title"></div><button id="bm-next">›</button></div>
+        <div class="bm-sum"><b id="bm-sum">—</b><span id="bm-cnt"></span></div>
+        <div class="bm-list" id="bm-list"></div>
+      </div>
+      <div class="stat s3 soon-stat" id="cl-st-bonus" style="grid-column:1/-1"><div class="ic">🎁</div><b id="cl-bonus">—</b><div class="hint hidden" style="font-size:11.5px" id="cl-frozen"></div><span data-t="bonuses"></span><em data-t="soon"></em></div>
     </div>
     <div class="card hidden" id="cl-debt" style="border-color:rgba(248,113,113,.45);cursor:pointer">
       <div style="display:flex;align-items:center;gap:14px">
@@ -4448,7 +4486,7 @@ function newsHtml(items, admin) {
 }
 const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
 const CL_T = {
-  uz: {hello: "Salom, {n}! 👋", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
+  uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
        invest_soon: "Bo'lim tez orada paydo bo'ladi", soon_pill: "Tez orada ⏳", news: "📰 Yangiliklar",
        no_news: "Hozircha yangiliklar yo'q", no_phone: "raqam ko'rsatilmagan", client: "Mijoz",
@@ -4461,7 +4499,7 @@ const CL_T = {
        su_cta: "🥈 Silver bo'lish →",
        channel_open: "Kanal ochiladi — «Qo'shilish so'rovi»ni bosing, bot darhol tasdiqlaydi ✅",
        channel_sub: "Xaridorlar uchun yopiq kanal — shaxsiy havola"},
-  ru: {hello: "Здравствуйте, {n}! 👋", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
+  ru: {hello: "Здравствуйте, {n}! 👋", this_month: "Этот месяц", other_months: "Другие месяцы ›", bm_close: "Свернуть ˄", total_buy: "Всего покупок", bm_cnt: "покупок: {n}", bm_ret: "возврат", bm_none: "В этом месяце покупок нет", bm_more: "Все покупки ({n})", bm_months: ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"], bm_since: "История по месяцам — с {d}", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
        debt_due: "до", debt_no_list: "Подробности пока недоступны — общий долг указан выше", purchases: "сумма покупок", bonuses: "бонусы", soon: "скоро", invest: "Инвестиции",
        invest_soon: "Раздел скоро появится", soon_pill: "Скоро ⏳", news: "📰 Новости",
        no_news: "Новостей пока нет", no_phone: "номер не указан", client: "Клиент",
@@ -4474,7 +4512,7 @@ const CL_T = {
        su_cta: "🥈 Стать Silver →",
        channel_open: "Откроется канал — нажмите «Подать заявку», бот сразу одобрит ✅",
        channel_sub: "Закрытый канал для покупателей — личная ссылка"},
-  en: {hello: "Hello, {n}! 👋", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
+  en: {hello: "Hello, {n}! 👋", this_month: "This month", other_months: "Other months ›", bm_close: "Collapse ˄", total_buy: "Total purchases", bm_cnt: "{n} purchases", bm_ret: "return", bm_none: "No purchases this month", bm_more: "All purchases ({n})", bm_months: ["January","February","March","April","May","June","July","August","September","October","November","December"], bm_since: "Monthly history since {d}", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
        debt_due: "due", debt_no_list: "Details are not available yet — the total debt is shown above", purchases: "total purchases", bonuses: "bonuses", soon: "soon", invest: "Investments",
        invest_soon: "This section is coming soon", soon_pill: "Soon ⏳", news: "📰 News",
        no_news: "No news yet", no_phone: "no phone number", client: "Client",
@@ -4512,6 +4550,10 @@ function renderClient() {
   ["cl-st-buy", "cl-st-bonus"].forEach(id => $(id).classList.toggle("soon-stat", !bz.enabled));
   document.querySelectorAll("#cl-st-buy em, #cl-st-bonus em").forEach(e => e.classList.toggle("hidden", !!bz.enabled));
   $("cl-buy").textContent = bz.enabled && bz.linked ? money(bz.purchases) : "—";
+  $("cl-st-month").classList.toggle("hidden", !(bz.enabled && bz.linked));
+  $("cl-bm").classList.toggle("hidden", !(bz.enabled && bz.linked && bmOpen));
+  $("cl-st-buy").style.gridColumn = bz.enabled && bz.linked ? "" : "1/-1";
+  if (bz.enabled && bz.linked) loadBuyMonths(money, bz.synced);
   $("cl-bonus").textContent = bz.enabled && bz.linked ? money(bz.balance) : "—";
   if (c.erp) {  // ERP — основной: баллы и замороженный бонус из своего учёта
     $("cl-st-bonus").classList.remove("soon-stat");
@@ -4650,6 +4692,58 @@ function rcView(x, canDel) {
     try { const r = await api("/api/receipt_delete", {id: x.id}); toast(r.msg); } catch (e) { toast(e.message); }
     loadReceipts();
   };
+}
+
+/* ---------- покупки по месяцам (клиент) ---------- */
+let bmData = null, bmMonth = null, bmKey = null, bmAll = false, bmOpen = false;
+const bmSign = x => x.type === "RETURN" ? -Math.abs(x.total) : x.total;
+const curYm = () => { const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0"); };
+$("cl-st-month").onclick = () => {
+  bmOpen = !bmOpen; bmMonth = curYm(); bmAll = false;
+  $("cl-bm").classList.toggle("hidden", !bmOpen);
+  $("cl-st-month").classList.toggle("open", bmOpen);
+  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
+  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged && tg.HapticFeedback.selectionChanged();
+  const cur = (data.client.lang && {uz: "so'm", ru: "сум", en: "UZS"}[data.client.lang]) || "";
+  renderBuyMonth(v => v === null || v === undefined ? "—" : Math.floor(v).toLocaleString("ru-RU") + " " + cur);
+};
+const ymOf = d => d.slice(0, 7);
+const ymShift = (ym, k) => { const [y, m] = ym.split("-").map(Number), t = new Date(y, m - 1 + k, 1);
+  return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0"); };
+async function loadBuyMonths(money, synced) {
+  const key = (synced || "") + "|" + data.client.id;
+  if (bmData && bmKey === key) return renderBuyMonth(money);
+  bmKey = key;
+  try { bmData = await api("/api/client_purchases"); } catch (e) { bmData = {items: []}; }
+  renderBuyMonth(money);
+}
+function renderBuyMonth(money) {
+  const items = (bmData && bmData.items) || [];
+  const cur = curYm();
+  const first = items.length ? ymOf(items[items.length - 1].date) : cur;
+  // плитка «Этот месяц»
+  const mine = items.filter(x => ymOf(x.date) === cur);
+  $("cl-month").textContent = money(mine.reduce((a, x) => a + bmSign(x), 0));
+  $("cl-month-cnt").textContent = mine.length ? ct("bm_cnt").replace("{n}", mine.filter(x => x.type !== "RETURN").length) : ct("bm_none");
+  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
+  if (!bmMonth) bmMonth = cur;
+  const [y, m] = bmMonth.split("-").map(Number);
+  $("bm-title").textContent = ct("bm_months")[m - 1] + " " + y;
+  const list = items.filter(x => ymOf(x.date) === bmMonth);
+  const sum = list.reduce((a, x) => a + bmSign(x), 0), cnt = list.filter(x => x.type !== "RETURN").length;
+  $("bm-sum").textContent = list.length ? money(sum) : "—";
+  $("bm-cnt").textContent = list.length ? ct("bm_cnt").replace("{n}", cnt) : ct("bm_none");
+  const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + " " + d.slice(11, 16);
+  const show = bmAll ? list : list.slice(0, 5);
+  $("bm-list").innerHTML = show.map(x => `<div class="bm-row"><span>${x.type === "RETURN" ? "↩️" : "🛍"} ${dt(x.date)}${x.shop ? ` <span class="hint">· ${esc(x.shop)}</span>` : ""}${x.type === "RETURN" ? ` <span class="hint">(${ct("bm_ret")})</span>` : ""}</span>
+      <b style="${x.type === "RETURN" ? "color:var(--red)" : ""}">${x.type === "RETURN" ? "−" : ""}${money(Math.abs(x.total))}</b></div>`).join("")
+    + (list.length > 5 && !bmAll ? `<button class="link" id="bm-more" style="display:block;margin:8px auto 0;font-size:13px">${ct("bm_more").replace("{n}", list.length)}</button>` : "")
+    + (bmData && bmData.since && bmMonth <= ymOf(bmData.since) ? `<div class="hint" style="font-size:11.5px;text-align:center;margin-top:6px">${ct("bm_since").replace("{d}", bmData.since.split("-").reverse().join("."))}</div>` : "");
+  if ($("bm-more")) $("bm-more").onclick = e => { e.stopPropagation(); bmAll = true; renderBuyMonth(money); };
+  $("bm-prev").disabled = bmMonth <= first;
+  $("bm-next").disabled = bmMonth >= cur;
+  $("bm-prev").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, -1); bmAll = false; renderBuyMonth(money); };
+  $("bm-next").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, 1); bmAll = false; renderBuyMonth(money); };
 }
 let debtOpen = false;
 function toggleDebts(money) {
