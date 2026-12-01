@@ -27,6 +27,7 @@ import msgr
 import tgnumbers
 import posts
 import projects
+import receipts
 import staff_text as st
 
 AVATAR_DIR = getattr(config, "AVATAR_DIR", "/home/abdullohbe/avatars")
@@ -344,6 +345,54 @@ def ava_version(uid) -> int:
     return int(os.path.getmtime(path)) if os.path.exists(path) else 0
 
 
+# ---------- квитанции о доставке ----------
+
+@app.route("/receipt/<token>.jpg")
+def receipt_photo(token):
+    """Фото квитанции: имя файла — случайный токен (ссылку знает только клиент и сотрудники)."""
+    path = receipts.path_of(token)
+    if not path:
+        abort(404)
+    return send_file(path, max_age=86400)
+
+
+@app.post("/api/receipts")
+@need_user()
+def api_receipts(uid, data):
+    """Клиент — свои квитанции; сотрудник / руководитель — последние добавленные."""
+    if g.via != "client" and (core.employee(uid) or core.is_admin(uid)):
+        return jsonify(ok=True, items=receipts.recent(uid), admin=core.is_admin(uid))
+    return jsonify(ok=True, items=receipts.for_client(uid))
+
+
+@app.post("/api/receipt_find")
+@need_user(staff=True)
+def api_receipt_find(uid, data):
+    """Поиск клиента для квитанции: часть номера или имя."""
+    return jsonify(items=shop.search_clients(data.get("q")))
+
+
+@app.post("/api/receipt_add")
+@need_user(staff=True)
+def api_receipt_add(uid, data):
+    raw = str(data.get("image", ""))
+    if "," in raw:
+        raw = raw.split(",", 1)[1]
+    try:
+        img = base64.b64decode(raw, validate=True)
+    except Exception:
+        img = b""
+    ok, msg = receipts.add(uid, data.get("phone"), data.get("name"), img, data.get("note"))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/receipt_delete")
+@need_user(staff=True)
+def api_receipt_delete(uid, data):
+    ok, msg = receipts.delete(int(data.get("id") or 0), uid)
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/avatar")
 @need_user()
 def api_avatar(uid, data):
@@ -488,7 +537,8 @@ def api_me(uid, data):
                          "channel": i18n.t(i18n.lang_of(cl.get("lang")), "btn_channel") if _channel_on() else "",
                          # «🥈 Стать Silver» — клиентам Bronza: ссылка на бот подписки
                          "upgrade": (getattr(config, "SILVER_UPGRADE_URL", "") or "") if tier == "bronza" else "",
-                         "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False))}
+                         "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False)),
+                         "receipts": receipts.count_for_client(uid)}
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
     if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
         res["invest_cfg"] = {"levels": invest.levels_info(), "term": invest.TERM, "min": invest.MIN_AMOUNT,
@@ -1629,6 +1679,17 @@ PAGE = r"""<!doctype html>
   .task .tt { flex: 1; word-break: break-word; }
   .task.done .tt { color: var(--hint); text-decoration: line-through; }
   .empty { color: var(--hint); text-align: center; padding: 10px 0; }
+  .rc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .rc-item { background: var(--card2); border-radius: 14px; overflow: hidden; cursor: pointer; text-align: left; padding: 0; border: 0; color: inherit; }
+  .rc-item img { width: 100%; height: 150px; object-fit: cover; object-position: top; display: block; background: var(--card2); }
+  .rc-item div { padding: 7px 9px 9px; font-size: 12px; }
+  .rc-item b { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rc-cl { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-bottom: 1px solid var(--line, rgba(255,255,255,.08)); cursor: pointer; }
+  .rc-cl.on { background: rgba(124,92,255,.16); border-radius: 10px; }
+  #rc-viewer { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,.92); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 16px; }
+  #rc-viewer img { max-width: 100%; max-height: 80vh; object-fit: contain; border-radius: 10px; }
+  #rc-viewer .hint { color: #ddd; margin-top: 10px; text-align: center; }
 
   .motiv { display: flex; align-items: center; gap: 14px; background: linear-gradient(90deg, #2b2160, #1c1c3a); }
   .motiv .cup { font-size: 40px; }
@@ -2186,6 +2247,11 @@ PAGE = r"""<!doctype html>
       <div style="min-width:0"><b data-sx="posting_title"></b><div class="f-sub" data-sx="posting_sub"></div></div>
       <div class="f-arrow">›</div>
     </button>
+    <button class="card folder" id="go-receipts-me">
+      <div class="f-ic">📦</div>
+      <div style="min-width:0"><b data-sx="rc_title"></b><div class="f-sub" data-sx="rc_sub"></div></div>
+      <div class="f-arrow">›</div>
+    </button>
     <button class="card folder hidden" id="go-shop-me">
       <div class="f-ic">🧾</div>
       <div style="min-width:0"><b data-sx="shop_title"></b><div class="f-sub" data-sx="shop_sub"></div></div>
@@ -2579,6 +2645,10 @@ PAGE = r"""<!doctype html>
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📢</div>
       <div style="flex:1;min-width:0"><b id="cl-channel-t" style="font-size:17px"></b><div class="hint" style="font-size:13px" id="cl-channel-s"></div></div>
       <div class="f-arrow" style="font-size:26px;color:#c4b5fd">›</div></button>
+    <button class="card" id="cl-receipts" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
+      <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">🧾</div>
+      <div style="flex:1;min-width:0"><b style="font-size:17px" data-t="rc_btn"></b><div class="hint" style="font-size:13px" id="cl-receipts-s"></div></div>
+      <div class="f-arrow" style="font-size:26px;color:#c4b5fd">›</div></button>
     <div class="hint hidden" style="font-size:12.5px;text-align:center;margin:-6px 0 12px" id="cl-billz-note"></div>
     <div style="text-align:center;margin:-6px 0 12px" class="hidden" id="cl-refresh-row">
       <button class="link" id="cl-refresh" style="font-size:13px"></button></div>
@@ -2586,6 +2656,22 @@ PAGE = r"""<!doctype html>
     </div>
     <!-- «Инвестиции» клиентам не показываем -->
     <div class="card"><h3 data-t="news"></h3><div id="cl-news"></div></div>
+  </div>
+
+  <!-- КВИТАНЦИИ О ДОСТАВКЕ (клиент — свои; сотрудник — добавить и последние) -->
+  <div id="view-receipts" class="hidden">
+    <div class="card hidden" id="rc-form">
+      <h3 data-sx="rc_add"></h3>
+      <input id="rc-q" autocomplete="off" style="width:100%">
+      <div id="rc-found"></div>
+      <div id="rc-picked" class="hidden" style="margin:10px 0"></div>
+      <label class="btn btn-soft" style="display:block;text-align:center;margin:10px 0"><span data-sx="rc_photo"></span>
+        <input type="file" id="rc-file" accept="image/*" hidden></label>
+      <img id="rc-prev" class="hidden" style="width:100%;max-height:260px;object-fit:contain;border-radius:12px;margin-bottom:10px;background:var(--card2)">
+      <input id="rc-note" maxlength="300" style="width:100%;margin-bottom:10px">
+      <button class="btn btn-main" id="rc-send" style="width:100%" data-sx="rc_send"></button>
+    </div>
+    <div class="card"><h3 id="rc-h"></h3><div id="rc-list"></div></div>
   </div>
 
   <!-- ВСЯ ИСТОРИЯ -->
@@ -2605,6 +2691,7 @@ PAGE = r"""<!doctype html>
       <button class="card dtile" data-dgo="clients"><div class="f-ic">💎</div><div><b id="d-cl">—</b><span>Клиенты</span></div><i>›</i></button>
       <button class="card dtile" id="d-shop-tile"><div class="f-ic">🧾</div><div><b style="font-size:16px">Продажи</b><span>ERP · касса</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
+      <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="crm" style="grid-column:1/-1"><div class="f-ic">💬</div><div><b style="font-size:16px">Чаты · CRM</b><span id="d-crm">переписки рабочих аккаунтов</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
       <button class="card dtile" id="go-appsec" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">Разделы в приложении</b><span>что видно сотрудникам в RADI Team</span></div><i>›</i></button>
@@ -2990,9 +3077,10 @@ function show(v, refresh = false) {
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  if (v === "receipts") SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team";
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data);
   document.body.classList.toggle("crm-open", v === "crmchat");
@@ -3006,6 +3094,7 @@ function show(v, refresh = false) {
     crmOnShow(v);
     if (v === "msgr") msgrLoad();
     if (v === "appsec") appSecLoad();
+    if (v === "receipts") { renderRcForm(); loadReceipts(); }
   }
   applyAppSections();
 }
@@ -3013,7 +3102,7 @@ tg.BackButton.onClick(() => { if (!radiBack()) show(SUBPAGES[view] || "me"); });
 
 /* ---------- тексты кабинета сотрудника (uz / ru) ---------- */
 const SX = {
-  ru: {h: "ч", per_month: "за месяц", in_row: "подряд", cur_rank: "текущее звание", invest: "Инвестиции",
+  ru: {h: "ч", rc_title: "Квитанции о доставке", rc_sub: "Фото квитанции → клиенту в XUPING Bonus", rc_add: "📦 Добавить квитанцию", rc_q: "🔍 Клиент: номер или имя", rc_photo: "📷 Фото квитанции", rc_note: "Комментарий (необязательно): трек-номер, служба доставки…", rc_send: "Отправить клиенту", rc_recent: "Последние квитанции", rc_pick: "Выберите клиента", rc_need_photo: "Прикрепите фото квитанции", rc_bot: "в боте", rc_nobot: "нет в боте — увидит после регистрации", rc_del: "🗑 Удалить", rc_del_q: "Удалить квитанцию?", rc_none: "Пока нет квитанций", rc_nf: "Никого не нашли", rc_change: "изменить", rc_close: "Нажмите, чтобы закрыть", per_month: "за месяц", in_row: "подряд", cur_rank: "текущее звание", invest: "Инвестиции",
        my_week: "🗓 Мой график на неделю", ranks: "Звания", my_tasks: "📋 Мои задачи", posting_title: "Постинг", posting_sub: "Посты в бот, группы и каналы", shop_title: "Продажи", shop_sub: "Новая продажа и мои продажи", done_title: "Выполненные задачи", done_sub: "Так держать! 💪",
        done_month: "в этом месяце", done_total: "за всё время", mt_ph: "Добавить себе задачу…", mt_today: "Сегодня", mt_tomorrow: "Завтра", mt_pick: "📅 Дата…", mt_mine: "моя", last_visits: "Последние посещения",
        all: "Все →", all_visits: "Все посещения", now: "сейчас", late: "опоздание", early: "ранний уход",
@@ -3032,7 +3121,7 @@ const SX = {
        earn_title: "Foydam", earn_page: "Foydam", earn_sub: "Ваша прибыль в компании",
        earn_by_month: "По месяцам", earn_total: "за всё время", earn_year: "в этом году", earn_empty: "Пока нет записей",
        earn_folder: "За всё время: {s}", cur: "сум"},
-  uz: {h: "soat", per_month: "shu oyda", in_row: "ketma-ket", cur_rank: "joriy unvon", invest: "Investitsiyalar",
+  uz: {h: "soat", rc_title: "Yetkazib berish kvitansiyalari", rc_sub: "Kvitansiya rasmi → mijozga XUPING Bonus botida", rc_add: "📦 Kvitansiya qo'shish", rc_q: "🔍 Mijoz: raqam yoki ism", rc_photo: "📷 Kvitansiya rasmi", rc_note: "Izoh (ixtiyoriy): trek-raqam, yetkazib berish xizmati…", rc_send: "Mijozga yuborish", rc_recent: "Oxirgi kvitansiyalar", rc_pick: "Mijozni tanlang", rc_need_photo: "Kvitansiya rasmini biriktiring", rc_bot: "botda", rc_nobot: "botda yo'q — ro'yxatdan o'tgach ko'radi", rc_del: "🗑 O'chirish", rc_del_q: "Kvitansiyani o'chirasizmi?", rc_none: "Hozircha kvitansiyalar yo'q", rc_nf: "Hech kim topilmadi", rc_change: "o'zgartirish", per_month: "shu oyda", in_row: "ketma-ket", cur_rank: "joriy unvon", invest: "Investitsiyalar",
        my_week: "🗓 Haftalik grafigim", ranks: "Unvonlar", my_tasks: "📋 Vazifalarim", posting_title: "Posting", posting_sub: "Bot, guruh va kanallarga postlar", shop_title: "Savdo", shop_sub: "Yangi savdo va savdolarim", done_title: "Bajarilgan vazifalar", done_sub: "Shunday davom eting! 💪",
        done_month: "shu oyda", done_total: "jami", mt_ph: "O'zingizga vazifa qo'shing…", mt_today: "Bugun", mt_tomorrow: "Ertaga", mt_pick: "📅 Sana…", mt_mine: "o'zimniki", last_visits: "Oxirgi tashriflar",
        all: "Hammasi →", all_visits: "Barcha tashriflar", now: "hozir", late: "kechikish", early: "erta ketish",
@@ -4268,7 +4357,7 @@ async function load(fresh = false) {
     data = await api("/api/me", fresh ? {fresh: true} : {});
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
-    if (data.is_client) { renderClient(); show("client"); hideSplash(true); return; }
+    if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
     applyBranding(); hideSplash();
     if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); }
     $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
@@ -4342,7 +4431,7 @@ function newsHtml(items, admin) {
 }
 const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
 const CL_T = {
-  uz: {hello: "Salom, {n}! 👋", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
+  uz: {hello: "Salom, {n}! 👋", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
        invest_soon: "Bo'lim tez orada paydo bo'ladi", soon_pill: "Tez orada ⏳", news: "📰 Yangiliklar",
        no_news: "Hozircha yangiliklar yo'q", no_phone: "raqam ko'rsatilmagan", client: "Mijoz",
@@ -4355,7 +4444,7 @@ const CL_T = {
        su_cta: "🥈 Silver bo'lish →",
        channel_open: "Kanal ochiladi — «Qo'shilish so'rovi»ni bosing, bot darhol tasdiqlaydi ✅",
        channel_sub: "Xaridorlar uchun yopiq kanal — shaxsiy havola"},
-  ru: {hello: "Здравствуйте, {n}! 👋", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
+  ru: {hello: "Здравствуйте, {n}! 👋", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
        debt_due: "до", debt_no_list: "Подробности пока недоступны — общий долг указан выше", purchases: "сумма покупок", bonuses: "бонусы", soon: "скоро", invest: "Инвестиции",
        invest_soon: "Раздел скоро появится", soon_pill: "Скоро ⏳", news: "📰 Новости",
        no_news: "Новостей пока нет", no_phone: "номер не указан", client: "Клиент",
@@ -4368,7 +4457,7 @@ const CL_T = {
        su_cta: "🥈 Стать Silver →",
        channel_open: "Откроется канал — нажмите «Подать заявку», бот сразу одобрит ✅",
        channel_sub: "Закрытый канал для покупателей — личная ссылка"},
-  en: {hello: "Hello, {n}! 👋", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
+  en: {hello: "Hello, {n}! 👋", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
        debt_due: "due", debt_no_list: "Details are not available yet — the total debt is shown above", purchases: "total purchases", bonuses: "bonuses", soon: "soon", invest: "Investments",
        invest_soon: "This section is coming soon", soon_pill: "Soon ⏳", news: "📰 News",
        no_news: "No news yet", no_phone: "no phone number", client: "Client",
@@ -4428,6 +4517,7 @@ function renderClient() {
   $("cl-silver").dataset.url = c.upgrade_soon ? "" : (c.upgrade || "");
   $("cl-silver").classList.toggle("su-off", !!c.upgrade_soon);
   $("cl-silver").querySelector(".su-cta").textContent = c.upgrade_soon ? ct("soon_pill") : ct("su_cta");
+  $("cl-receipts-s").textContent = c.receipts ? `${c.receipts} ${ct("rc_n")}` : ct("rc_sub");
   $("cl-channel").classList.toggle("hidden", !c.channel);
   $("cl-channel-t").textContent = (c.channel || "").replace(/^[^\p{L}]+/u, "");
   $("cl-channel-s").textContent = ct("channel_sub");
@@ -4454,6 +4544,92 @@ $("cl-channel").onclick = async () => {
   } catch (e) { toast(e.message); }
   b.disabled = false;
 };
+
+/* ---------- квитанции о доставке ---------- */
+let rcPicked = null, rcPhoto = null, rcFindT = null;
+const rcT = k => data && data.is_client ? ct(k) : sx(k);
+function openReceipts() { show("receipts"); }
+$("cl-receipts").onclick = openReceipts;
+$("go-receipts-me").onclick = openReceipts;
+function renderRcForm() {
+  const staff = !data.is_client;
+  $("rc-form").classList.toggle("hidden", !staff);
+  $("rc-h").textContent = staff ? sx("rc_recent") : ct("rc_title");
+  if (!staff) return;
+  $("rc-q").placeholder = sx("rc_q"); $("rc-note").placeholder = sx("rc_note");
+  $("rc-q").classList.toggle("hidden", !!rcPicked);
+  $("rc-picked").classList.toggle("hidden", !rcPicked);
+  if (rcPicked) $("rc-picked").innerHTML = `<div class="rc-cl on"><div style="font-size:20px">👤</div><div style="flex:1;min-width:0">
+      <b>${esc(rcPicked.name || rcPicked.phone)}</b><div class="hint" style="font-size:12px">${esc(rcPicked.phone)} · ${rcPicked.src.includes("bot") ? "🤖 " + sx("rc_bot") : sx("rc_nobot")}</div></div>
+      <button class="link" id="rc-unpick">${sx("rc_change")}</button></div>`;
+  if ($("rc-unpick")) $("rc-unpick").onclick = () => { rcPicked = null; $("rc-q").value = ""; $("rc-found").innerHTML = ""; renderRcForm(); $("rc-q").focus(); };
+}
+$("rc-q").oninput = () => {
+  clearTimeout(rcFindT);
+  const q = $("rc-q").value.trim();
+  if (q.length < 3) { $("rc-found").innerHTML = ""; return; }
+  rcFindT = setTimeout(async () => {
+    let r; try { r = await api("/api/receipt_find", {q}); } catch (e) { $("rc-found").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if ($("rc-q").value.trim() !== q) return;
+    const items = r.items || [];
+    $("rc-found").innerHTML = items.length ? items.slice(0, 8).map((c, i) => `<div class="rc-cl" data-i="${i}"><div style="font-size:20px">${c.src.includes("bot") ? "🤖" : "👤"}</div>
+        <div style="flex:1;min-width:0"><b>${esc(c.name || "—")}</b><div class="hint" style="font-size:12px">${esc(c.phone)}${c.src.includes("bot") ? " · " + sx("rc_bot") : ""}</div></div></div>`).join("")
+      : `<div class="empty">${sx("rc_nf")}</div>`;
+    document.querySelectorAll("#rc-found [data-i]").forEach(el => el.onclick = () => {
+      rcPicked = items[+el.dataset.i]; $("rc-found").innerHTML = ""; renderRcForm();
+    });
+  }, 300);
+};
+$("rc-file").onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  try { rcPhoto = await reportJpeg(f); $("rc-prev").src = rcPhoto; $("rc-prev").classList.remove("hidden"); }
+  catch (e) { toast(e.message); }
+  ev.target.value = "";
+};
+$("rc-send").onclick = async () => {
+  if (!rcPicked) return toast(sx("rc_pick"));
+  if (!rcPhoto) return toast(sx("rc_need_photo"));
+  const b = $("rc-send"); if (b.disabled) return; b.disabled = true;
+  try {
+    const r = await api("/api/receipt_add", {phone: rcPicked.phone, name: rcPicked.name, image: rcPhoto, note: $("rc-note").value});
+    toast(r.msg);
+    if (r.ok) {
+      if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+      rcPicked = null; rcPhoto = null; $("rc-q").value = ""; $("rc-note").value = "";
+      $("rc-prev").classList.add("hidden"); $("rc-prev").removeAttribute("src");
+      renderRcForm(); loadReceipts();
+    }
+  } catch (e) { toast(e.message); }
+  b.disabled = false;
+};
+async function loadReceipts() {
+  const box = $("rc-list");
+  if (!box.innerHTML) box.innerHTML = `<div class="empty">⏳</div>`;
+  let r; try { r = await api("/api/receipts"); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const items = r.items || [], staff = !data.is_client;
+  const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4) + " " + d.slice(11, 16);
+  box.innerHTML = items.length ? `<div class="rc-grid">${items.map((x, i) => `<button class="rc-item" data-i="${i}">
+      <img src="${x.url}" loading="lazy" alt="">
+      <div>${staff ? `<b>${esc(x.client || x.phone)}</b>` : ""}<span class="hint">📅 ${dt(x.date)}</span>
+        ${x.note ? `<div style="padding:2px 0 0;font-size:12px">💬 ${esc(x.note)}</div>` : ""}
+        ${staff && x.by ? `<div class="hint" style="padding:2px 0 0;font-size:11px">👤 ${esc(x.by)}${x.in_bot ? "" : " · ⚠️ " + sx("rc_nobot")}</div>` : ""}</div></button>`).join("")}</div>`
+    : `<div class="empty">${staff ? sx("rc_none") : ct("rc_empty")}</div>`;
+  document.querySelectorAll("#rc-list [data-i]").forEach(el => el.onclick = () => rcView(items[+el.dataset.i], staff && (r.admin || items[+el.dataset.i].mine)));
+}
+function rcView(x, canDel) {
+  const v = document.createElement("div"); v.id = "rc-viewer";
+  v.innerHTML = `<img src="${x.url}" alt="">${x.note ? `<div class="hint">💬 ${esc(x.note)}</div>` : ""}
+    <div class="hint" style="font-size:12px">${rcT("rc_close")}</div>
+    ${canDel ? `<button class="btn btn-soft" id="rc-del" style="margin-top:12px">${sx("rc_del")}</button>` : ""}`;
+  v.onclick = e => { if (e.target.id !== "rc-del") v.remove(); };
+  document.body.appendChild(v);
+  if (canDel) $("rc-del").onclick = async () => {
+    if (!confirm(sx("rc_del_q"))) return;
+    v.remove();
+    try { const r = await api("/api/receipt_delete", {id: x.id}); toast(r.msg); } catch (e) { toast(e.message); }
+    loadReceipts();
+  };
+}
 let debtOpen = false;
 function toggleDebts(money) {
   debtOpen = !debtOpen;

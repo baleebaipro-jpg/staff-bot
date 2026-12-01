@@ -159,6 +159,11 @@ T = {
         "en": "🥈 <b>Upgrade to Silver!</b>\n\n✨ Silver clients get:\n🏷 special Silver prices\n👤 a personal manager to help you choose and order\n🔒 private offers and new collections first\n\nYou're now: {tier}. One step and you're Silver 👇",
     },
     "silver_btn": {"uz": "🥈 Silver bo'lish →", "ru": "🥈 Стать Silver →", "en": "🥈 Become Silver →"},
+    "receipt_new": {
+        "uz": "🧾 Yetkazib berish kvitansiyasi\n\nBuyurtmangiz yuborildi ✅ Kvitansiya rasmi yuqorida. Barcha kvitansiyalar — ilovada «🧾 Kvitansiyalar» bo'limida.",
+        "ru": "🧾 Квитанция о доставке\n\nВаш заказ отправлен ✅ Фото квитанции — выше. Все квитанции — в приложении, раздел «🧾 Квитанции».",
+        "en": "🧾 Delivery receipt\n\nYour order has been shipped ✅ The receipt photo is above. All receipts are in the app, «🧾 Receipts» section.",
+    },
     "silver_soon": {
         "uz": "🥈 <b>Silver darajasi — tez orada!</b> ⏳\n\n✨ Silver mijozlari uchun:\n🏷 maxsus Silver narxlar\n👤 shaxsiy menejer\n🔒 yopiq takliflar va yangi kolleksiyalar birinchi bo'lib\n\nO'tish ochilishi bilan sizga xabar beramiz 💜",
         "ru": "🥈 <b>Уровень Silver — скоро!</b> ⏳\n\n✨ Для клиентов Silver:\n🏷 специальные цены Silver\n👤 личный менеджер\n🔒 закрытые предложения и новые коллекции первыми\n\nМы сообщим, как только переход откроется 💜",
