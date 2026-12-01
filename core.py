@@ -1251,9 +1251,114 @@ def earnings_of(uid: int, lang: str = None) -> dict:
             "cur_from": c1.strftime("%Y-%m-%d"), "cur_to": c2.strftime("%Y-%m-%d")}
 
 
+# ---------- ежемесячный отчёт «ISH NATIJALARI» (кнопкой в кабинете: сотруднику в личку + в группу Atchet) ----------
+MONTHS_UZ_GEN = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr",
+                 "dekabr"]
+
+
+def _uzs(n) -> str:
+    return f"{int(round(n)):,}".replace(",", " ") + " so‘m"
+
+
+def _cycle_bounds(start: list, d):
+    """Первый и последний день месяца сотрудника (всех этапов), в который попадает день d."""
+    anchor = slot_range(start, d)[0].replace(day=1)
+    a1 = slot_range(start, anchor.replace(day=start[0]))[0]
+    a2 = slot_range(start, anchor.replace(day=start[-1]))[1]
+    return a1, a2
+
+
+def _period_sums(uid: int, a, b, start: list) -> dict:
+    """Прибыль от продаж и бонусы за месяц сотрудника [a, b] (записи — по дате окончания, как в Foyda)."""
+    with db() as c:
+        rows = c.execute("SELECT * FROM earnings WHERE user_id=?", (uid,)).fetchall()
+        days = c.execute("SELECT COUNT(DISTINCT substr(check_in, 1, 10)) FROM sessions WHERE user_id=? "
+                         "AND substr(check_in, 1, 10) BETWEEN ? AND ?",
+                         (uid, a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d"))).fetchone()[0]
+    sales = bonus = 0
+    for r in rows:
+        if a.strftime("%Y-%m-%d") <= _row_day(r) <= b.strftime("%Y-%m-%d"):
+            if _is_bonus(r):
+                bonus += r["amount"]
+            else:
+                sales += r["amount"]
+    return {"from": a, "to": b, "sales": sales, "bonus": bonus, "total": sales + bonus, "days": days}
+
+
+def _report_key(uid: int, a) -> str:
+    return f"{uid}:{a:%Y-%m-%d}"
+
+
+def month_report(uid: int, days=None) -> dict:
+    """Отчёт за прошлый (завершённый) месяц сотрудника по шаблону «ISH NATIJALARI». days — рабочие дни вручную."""
+    start = earn_slot(uid)
+    cur_a = _cycle_bounds(start, now().date())[0]
+    a, b = _cycle_bounds(start, cur_a - timedelta(days=1))       # прошлый месяц сотрудника
+    pa, pb = _cycle_bounds(start, a - timedelta(days=1))          # позапрошлый — для сравнения
+    p, q = _period_sums(uid, a, b, start), _period_sums(uid, pa, pb, start)
+    try:
+        days = int(days) if days not in (None, "") else 0
+    except (TypeError, ValueError):
+        days = 0
+    auto_days = p["days"] or (b - a).days + 1
+    d = days if days > 0 else auto_days
+    avg = p["total"] / d if d else 0
+    q_days = q["days"] or (pb - pa).days + 1
+    q_avg = q["total"] / q_days if q["total"] and q_days else 0
+    emp = employee(uid) or {}
+    who = "Menejer" if "менеджер" in (emp.get("role") or "").lower() else "Xodim"
+    first = (emp.get("name") or name(uid)).split()[0]
+    dt = lambda x: f"{x.day}-{MONTHS_UZ_GEN[x.month - 1]}"
+    line = "━━━━━━━━━━━━━━━━━━"
+    text = (f"🌟 <b>ISH NATIJALARI</b> 🌟\n\n"
+            f"👤 {who}: <b>{first}</b>\n📅 Davr: {dt(a)} — {dt(b)}\n📆 Ish kunlari: {d} kun\n\n"
+            f"💎 <b>ASOSIY DAROMAD:</b>\n{_uzs(p['sales'])}\n\n🎁 <b>BONUS:</b>\n{_uzs(p['bonus'])}\n\n{line}\n\n"
+            f"💰 <b>JAMI DAROMAD:</b>\n\n<b>{_uzs(p['total'])}</b>\n\n"
+            f"📅 Bir kunlik o‘rtacha daromad:\n{_uzs(avg)}\n\n{line}\n\n📊 <b>TAQQOSLASH</b>\n\n")
+    if q_avg:
+        diff = round(avg) - round(q_avg)
+        pct = diff / q_avg * 100
+        sign = "+" if diff > 0 else "−" if diff < 0 else ""
+        pct_t = f"{sign}{abs(pct):.2f}".replace(".", ",") + "%"
+        text += (f"🔹 O‘tgan davr: {_uzs(q_avg)}/kun\n🔹 Joriy davr: {_uzs(avg)}/kun\n\n"
+                 f"{'📈' if diff > 0 else '📉' if diff < 0 else '➖'} Farq: {sign}{_uzs(abs(diff))}/kun ({pct_t})\n\n")
+        if diff > 0:
+            text += "🔥 Ajoyib natija! O‘tgan davrdan yuqori — shu sur’atda davom etamiz! 🚀"
+        elif diff < 0:
+            text += ("💪 Bu safar natija biroz pasaydi, lekin bu to‘xtash uchun sabab emas! "
+                     "Keyingi davrda yanada yuqori natijaga erishamiz! 🚀")
+        else:
+            text += "👍 Natija barqaror! Keyingi davrda yanada yuqoriga chiqamiz! 🚀"
+    else:
+        text += f"🔹 Joriy davr: {_uzs(avg)}/kun\n\n🚀 Keyingi davrda yanada yuqori natijaga erishamiz!"
+    sent = (flag_json("month_reports_sent") or {}).get(_report_key(uid, a))
+    own = getattr(config, "PENALTY_CHATS", {}).get(uid)
+    return {"text": text, "days": d, "auto_days": p["days"], "from": a.strftime("%Y-%m-%d"), "to": b.strftime("%Y-%m-%d"),
+            "title": _period_title(a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d")), "total": p["total"],
+            "sent": sent or "", "group": bool(own)}
+
+
+def send_month_report(uid: int, days=None):
+    if not employee(uid):
+        return False, "Сотрудник не найден."
+    r = month_report(uid, days)
+    if not r["total"]:
+        return False, "За прошлый месяц нет записей в Foyda — сначала добавьте прибыль."
+    own = getattr(config, "PENALTY_CHATS", {}).get(uid)
+    with db() as c:
+        notify(c, uid, "HTML:" + r["text"])
+        if own:
+            c.execute("INSERT INTO outbox(chat_id, text) VALUES(?, ?)", (own[0], "HTML:" + r["text"]))
+        notify_admins(c, "HTML:📤 <b>Отчёт отправлен</b> · " + name(uid) + "\n\n" + r["text"])
+    m = flag_json("month_reports_sent") or {}
+    m[_report_key(uid, datetime.strptime(r["from"], "%Y-%m-%d").date())] = now().strftime("%d.%m %H:%M")
+    flag_json("month_reports_sent", m)
+    return True, f"📤 Отчёт отправлен: {name(uid)} — в личку" + (" и в группу Atchet" if own else "")
+
+
 def earnings_team() -> list:
     """Для руководителя: итог по каждому сотруднику и записи."""
-    return [dict(earnings_of(uid), id=uid, name=name(uid)) for uid in config.EMPLOYEES]
+    return [dict(earnings_of(uid), id=uid, name=name(uid), report=month_report(uid)) for uid in config.EMPLOYEES]
 
 
 SHIFT_REMINDERS = getattr(config, "SHIFT_REMINDERS", True)
