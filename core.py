@@ -1225,6 +1225,10 @@ def earnings_of(uid: int, lang: str = None) -> dict:
     return {"total": sum(r["amount"] for r in rows),
             "year": sum(r["amount"] for r in rows if _row_day(r).startswith(year)),
             "count": len(rows), "cycle": cycle,
+            "month_sum": sum(x["amount"] for x in cycle),
+            "month_title": (_month_title(cycle[0]["month"][:7], lang) if start[0] == 1 else
+                            _period_title(cycle[0]["month"], slot_range(start, datetime.strptime(
+                                cycle[-1]["month"], "%Y-%m-%d").date())[1].strftime("%Y-%m-%d"), lang)),
             "mode": next((t for k, t in EARN_MODES if k == start), slot_words(start)),
             "last": months[0]["title"] if months else "",
             "months": months,

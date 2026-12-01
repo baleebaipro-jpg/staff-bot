@@ -1773,7 +1773,7 @@ PAGE = r"""<!doctype html>
   .inv-tiles > div { background: var(--card2); border-radius: 14px; padding: 10px 6px; text-align: center; min-width: 0; }
   .inv-tiles b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .inv-tiles span { color: var(--hint); font-size: 11.5px; }
-  input[type=date] { min-width: 0; max-width: 100%; display: block; }
+  input[type=date] { min-width: 0; max-width: 100%; width: 100%; display: block; -webkit-appearance: none; appearance: none; box-sizing: border-box; }
   .estages { display: grid; gap: 8px; margin-bottom: 10px; }
   .estage { min-width: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--card2); color: inherit; font: inherit;
             padding: 10px 6px; text-align: center; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
@@ -4341,15 +4341,15 @@ function bindStages(redraw) {
   document.querySelectorAll("[data-stage]").forEach(b => b.onclick = () => { earnStageSel[b.dataset.skey] = b.dataset.stage; redraw(); });
 }
 const EARN_T = {
-  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы", now: "сейчас", soon: "впереди", history: "История периодов"},
-  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar", now: "hozir", soon: "oldinda", history: "Davrlar tarixi"},
+  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы", now: "сейчас", soon: "впереди", history: "История периодов", month: "за месяц"},
+  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar", now: "hozir", soon: "oldinda", history: "Davrlar tarixi", month: "oy uchun"},
 };
 function renderEarn() {
   const e = data.earnings, cur = sx("cur"), T = EARN_T[meLang()];
   $("earn-folder-sub").textContent = sx("earn_folder", {s: money0(e.total, cur)});
   $("earn-stages").innerHTML = earnStages(e, cur, T, "me", false);
-  $("earn-tiles").innerHTML = `<div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
-    <div><b>${money0(e.year, cur)}</b><span>${sx("earn_year")}</span></div>`;
+  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.month_sum, cur)}</b><span>${T.month} · ${esc(e.month_title)}</span></div>
+    <div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>`;
   $("earn-list").innerHTML = e.months.length ? `<div class="f-lbl" style="margin-top:0">${T.history}</div>` + earnSlots(e.months, cur, T, false)
     : `<div class="empty">${sx("earn_empty")}</div>`;
   bindStages(renderEarn);
@@ -4384,8 +4384,9 @@ function earnSheet(uid, keep) {
         const on = x.slot.join(",") === v;
         return `<button class="emode-btn ${on ? "on" : ""}" data-slot="${v}"><b>${on ? "✅ " : ""}${t}</b><span>${d}</span></button>`; }).join("")}</div></details>
     ${earnStages(x, "сум", EARN_T.ru, "a" + uid, true)}
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr;margin-top:10px"><div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
-      <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
+    <div class="inv-tiles" style="grid-template-columns:1fr 1fr;margin-top:10px">
+      <div><b style="color:var(--green)">${money0(x.month_sum, "сум")}</b><span>за месяц · ${esc(x.month_title)}</span></div>
+      <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div></div>
     <div class="seg" style="margin:0 0 10px" id="ea-kind"><button data-kind="" class="${bonus ? "" : "on"}">💰 Прибыль от продаж</button>
       <button data-kind="bonus" class="${bonus ? "on" : ""}">🎁 Бонус</button></div>
     <input id="ea-amount" inputmode="numeric" placeholder="${bonus ? "Сумма бонуса, сум" : "Прибыль за период, сум"}" maxlength="15">
@@ -4403,7 +4404,7 @@ function earnSheet(uid, keep) {
               if (prev.d && $("ea-day")) $("ea-day").value = prev.d; }
   document.querySelectorAll("#ea-kind [data-kind]").forEach(b => b.onclick = () => {
     if (b.dataset.kind === earnKind) return;
-    earnKind = b.dataset.kind; const a = $("ea-amount").value; earnSheet(uid); $("ea-amount").value = a;
+    earnKind = b.dataset.kind; earnSheet(uid, true);
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
