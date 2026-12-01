@@ -1068,6 +1068,7 @@ def _periodic_sync() -> list:
     try:
         core.spawn_recurring()  # утром — повторяющиеся задачи сотрудникам
         core.shift_reminders()  # за 15 мин до начала и конца смены — напомнить отметиться
+        core.report_reminders()  # утром после конца этапа / месяца — напомнить руководителю про отчёты
     except Exception:
         logging.exception("Ошибка повторяющихся задач")
     try:

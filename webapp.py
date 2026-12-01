@@ -1170,9 +1170,10 @@ def api_earning(uid, data):
         ok, msg = core.delete_earning(int(data.get("id") or 0))
     elif data.get("action") == "report":  # отчёт «ISH NATIJALARI»: предпросмотр с днями / отправка
         u = int(data.get("user_id") or 0)
+        vals = {k: data.get(k) for k in ("days", "sales", "bonus", "prev_total", "prev_days") if k in data}
         if not data.get("send"):
-            return jsonify(ok=True, report=core.month_report(u, data.get("days")))
-        ok, msg = core.send_month_report(u, data.get("days"))
+            return jsonify(ok=True, report=core.report_form(u, str(data.get("key") or ""), vals))
+        ok, msg = core.send_report(u, str(data.get("key") or ""), vals)
     elif data.get("action") == "slot":
         ok, msg = core.set_earn_slot(int(data.get("user_id") or 0), data.get("slot"))
     else:
@@ -4376,32 +4377,43 @@ function renderEarnAdmin() {
 }
 const EARN_MODES = [["1", "1–30/31", "весь месяц"], ["11", "11–10", "с 11 по 10 число"],
                     ["10,26", "2 этапа", "10–25 · 26–9"], ["1,11,21", "3 этапа", "1–10 · 11–20 · 21–31"]];
-let earnOpen = null, earnKind = "", earnModeOpen = false, earnRepOpen = false;
-/* Ежемесячный отчёт «ISH NATIJALARI» за прошлый месяц сотрудника: предпросмотр + «Отправить» (личка + группа Atchet) */
+let earnOpen = null, earnKind = "", earnModeOpen = false;
+/* Отчёт «ISH NATIJALARI» в конце каждого этапа (и всего месяца у 2- и 3-этапных): руководитель вписывает дни и прибыль,
+   бот считает средний в день и сравнение по шаблону и отправляет в личку + группу Atchet */
 const tgHtml = t => esc(t).replace(/&lt;(\/?b)&gt;/g, "<$1>");
-function earnReportBox(x) {
-  const r = x.report; if (!r) return "";
-  return `<details class="emode" id="ea-rep" style="margin-top:12px" ${earnRepOpen ? "open" : ""}><summary><span class="es-ic">📊</span>
-      <span style="flex:1;min-width:0">Отчёт за прошлый месяц<div class="hint" style="font-size:12px">${esc(r.title)}${r.sent ? ` · ✅ отправлен ${esc(r.sent)}` : ""}</div></span>
-      <span class="es-arr">▾</span></summary>
-    <div style="padding-top:10px">
-      <label class="hint" style="font-size:12.5px">Ish kunlari (рабочие дни)${r.auto_days ? ` — по отметкам: ${r.auto_days}` : " — отметок нет, считаю все дни"}
-        <input id="ea-rdays" inputmode="numeric" maxlength="3" value="${r.days}"></label>
-      <div id="ea-rtext" style="white-space:pre-wrap;font-size:13.5px;line-height:1.45;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:12px;margin:8px 0 10px">${tgHtml(r.text)}</div>
-      <button class="btn btn-main" style="width:100%" id="ea-rsend" ${r.total ? "" : "disabled"}>📤 ${r.sent ? "Отправить ещё раз" : "Отправить"} — в личку${r.group ? " + группа Atchet" : ""}</button>
-      ${r.total ? "" : '<div class="hint" style="font-size:12.5px;margin-top:6px">За прошлый месяц нет записей — сначала добавьте прибыль.</div>'}
-    </div></details>`;
-}
-function bindReport(uid) {
-  const box = $("ea-rep"); if (!box) return;
-  box.ontoggle = () => { earnRepOpen = box.open; };
-  let tm;
-  $("ea-rdays").oninput = () => { clearTimeout(tm); tm = setTimeout(() =>
-    api("/api/earning", {action: "report", user_id: uid, days: $("ea-rdays").value.replace(/\D/g, "")})
-      .then(r => { if (r.report) $("ea-rtext").innerHTML = tgHtml(r.report.text); }), 400); };
-  $("ea-rsend").onclick = () => tg.showConfirm("Отправить отчёт сотруднику?", ok => ok &&
-    action("/api/earning", {action: "report", send: 1, user_id: uid, days: $("ea-rdays").value.replace(/\D/g, "")})
-      .then(() => earnSheet(uid, true)));
+const RP_FIELDS = [["days", "📆 Ish kunlari (рабочие дни)", "дней"], ["sales", "💎 Asosiy daromad (прибыль от продаж)", "сум"],
+                   ["bonus", "🎁 Bonus", "сум"], ["prev_total", "Прошлый период: общая прибыль", "сум"],
+                   ["prev_days", "Прошлый период: рабочие дни", "дней"]];
+function reportSheet(uid, key) {
+  const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
+  api("/api/earning", {action: "report", user_id: uid, key: key || ""}).then(res => {
+    const r = res.report; if (!r) return toast(res.error || "Ошибка");
+    const fmt = v => { const n = +String(v || "").replace(/\D/g, ""); return n ? n.toLocaleString("ru-RU") : ""; };
+    invSheet(`<h3>📊 Отчёт · ${esc(x.name)}</h3>
+      <div class="f-lbl" style="margin-top:0">Период</div>
+      <select id="rp-key" style="margin-bottom:10px">${r.periods.map(p =>
+        `<option value="${p.key}" ${p.key === r.key ? "selected" : ""}>${p.sent ? "✅ " : ""}${esc(p.title)}</option>`).join("")}</select>
+      ${r.sent ? `<div class="hint" style="font-size:12.5px;margin:-4px 0 8px">✅ Уже отправлен ${esc(r.sent)} — можно отправить ещё раз</div>` : ""}
+      ${RP_FIELDS.map(([k, t, u]) => `${k === "prev_total" ? `<div class="f-lbl">📊 Сравнение — ${esc(r.prev_title)}</div>` : ""}
+        <label class="hint" style="font-size:12.5px;display:block;margin-bottom:6px">${t}
+          <input id="rp-${k}" inputmode="numeric" maxlength="15" style="margin:4px 0 0" value="${k.endsWith("days") ? (r.fields[k] || "") : fmt(r.fields[k])}" placeholder="0 ${u}"></label>`).join("")}
+      <div class="f-lbl">Так увидят сотрудник и группа</div>
+      <div id="rp-text" style="white-space:pre-wrap;font-size:13.5px;line-height:1.45;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 10px">${tgHtml(r.text)}</div>
+      <button class="btn btn-main" style="width:100%" id="rp-send">📤 Отправить — в личку${r.group ? " + группа Atchet" : ""}</button>
+      <button class="btn btn-soft" style="width:100%;margin-top:8px" id="is-cancel">← Назад</button>`);
+    const vals = () => Object.fromEntries(RP_FIELDS.map(([k]) => [k, $("rp-" + k).value.replace(/\D/g, "")]));
+    let tm;
+    RP_FIELDS.forEach(([k]) => $("rp-" + k).oninput = () => {
+      if (!k.endsWith("days")) $("rp-" + k).value = fmt($("rp-" + k).value);
+      clearTimeout(tm); tm = setTimeout(() => api("/api/earning", Object.assign({action: "report", user_id: uid, key: r.key}, vals()))
+        .then(q => { if (q.report) $("rp-text").innerHTML = tgHtml(q.report.text); }), 350);
+    });
+    $("rp-key").onchange = () => reportSheet(uid, $("rp-key").value);
+    $("is-cancel").onclick = () => earnSheet(uid);
+    $("rp-send").onclick = () => tg.showConfirm("Отправить отчёт сотруднику и в группу?", ok => ok &&
+      action("/api/earning", Object.assign({action: "report", send: 1, user_id: uid, key: r.key}, vals()))
+        .then(() => reportSheet(uid, r.key)));
+  }).catch(e => toast(e.message));
 }
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
@@ -4432,7 +4444,7 @@ function earnSheet(uid, keep) {
       <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
     <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
-    ${earnReportBox(x)}
+    <button class="btn btn-main" style="width:100%;margin-top:12px" id="ea-report">📊 Отчёт «ISH NATIJALARI» — пост в группу и личку</button>
     <details class="emode" style="margin-top:12px"><summary><span class="es-ic">🗂</span><span style="flex:1">История периодов</span><span class="es-arr">▾</span></summary>
       <div style="padding-top:6px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div></details>
     <button class="btn btn-soft" style="width:100%;margin-top:10px" id="is-cancel">Закрыть</button>`);
@@ -4452,7 +4464,7 @@ function earnSheet(uid, keep) {
   });
   document.querySelector("#inv-sheet .emode").ontoggle = ev => { earnModeOpen = ev.target.open; };
   bindStages(() => earnSheet(uid, true));
-  bindReport(uid);
+  $("ea-report").onclick = () => reportSheet(uid);
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
