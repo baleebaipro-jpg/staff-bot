@@ -136,19 +136,20 @@ def pay(uid: int, sid: int = 0):
 
 
 def summary(uid: int) -> dict:
-    """Ожидаемый доход (не выплаченный KPI), выплачено и продажи за месяц, список: ожидающие + этот месяц."""
-    month = core.now().strftime("%Y-%m")
+    """Ожидаемый доход (не выплаченный KPI), выплачено и продажи за «месяц» сотрудника (слот 1–30 или 15–15),
+    список: ожидающие + этот «месяц»."""
+    a, b = (d.strftime("%Y-%m-%d") for d in core.slot_range(core.earn_slot(uid)))
     with core.db() as c:
-        rows = c.execute("SELECT * FROM kpi_sales WHERE user_id=? AND (paid_at IS NULL OR substr(day, 1, 7)=?) "
-                         "ORDER BY day DESC, id DESC LIMIT 200", (uid, month)).fetchall()
+        rows = c.execute("SELECT * FROM kpi_sales WHERE user_id=? AND (paid_at IS NULL OR day BETWEEN ? AND ?) "
+                         "ORDER BY day DESC, id DESC LIMIT 200", (uid, a, b)).fetchall()
         exp = c.execute("SELECT COALESCE(SUM(kpi), 0) FROM kpi_sales WHERE user_id=? AND paid_at IS NULL", (uid,)).fetchone()[0]
         paid_m = c.execute("SELECT COALESCE(SUM(kpi), 0) FROM kpi_sales WHERE user_id=? AND paid_at IS NOT NULL "
-                           "AND substr(day, 1, 7)=?", (uid, month)).fetchone()[0]
-        sales_m = c.execute("SELECT COALESCE(SUM(amount), 0) FROM kpi_sales WHERE user_id=? AND substr(day, 1, 7)=?",
-                            (uid, month)).fetchone()[0]
+                           "AND day BETWEEN ? AND ?", (uid, a, b)).fetchone()[0]
+        sales_m = c.execute("SELECT COALESCE(SUM(amount), 0) FROM kpi_sales WHERE user_id=? AND day BETWEEN ? AND ?",
+                            (uid, a, b)).fetchone()[0]
         by_type = [dict(r) for r in c.execute(
             "SELECT type_name AS name, SUM(amount) AS amount, SUM(kpi) AS kpi FROM kpi_sales WHERE user_id=? "
-            "AND substr(day, 1, 7)=? GROUP BY type_name ORDER BY SUM(amount) DESC", (uid, month))]
+            "AND day BETWEEN ? AND ? GROUP BY type_name ORDER BY SUM(amount) DESC", (uid, a, b))]
     return {"types": types(uid), "expected": exp, "paid_month": paid_m, "sales_month": sales_m, "by_type": by_type,
             "items": [{"id": r["id"], "day": f"{r['day'][8:10]}.{r['day'][5:7]}", "type": r["type_name"],
                        "amount": r["amount"], "pct": r["pct"], "kpi": r["kpi"], "paid": bool(r["paid_at"]),

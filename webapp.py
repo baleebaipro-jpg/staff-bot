@@ -1096,6 +1096,8 @@ def api_earning(uid, data):
     """Заработок сотрудника: добавить (action=add) или удалить (action=delete) запись."""
     if data.get("action") == "delete":
         ok, msg = core.delete_earning(int(data.get("id") or 0))
+    elif data.get("action") == "slot":
+        ok, msg = core.set_earn_slot(int(data.get("user_id") or 0), data.get("slot"))
     else:
         ok, msg = core.add_earning(int(data.get("user_id") or 0), data.get("amount", ""), str(data.get("month") or ""),
                                    str(data.get("note") or ""), str(data.get("date_from") or ""),
@@ -2296,7 +2298,7 @@ PAGE = r"""<!doctype html>
   <div id="view-earn" class="hidden">
     <div class="page-title" data-sx="earn_page"></div>
     <div class="page-sub" data-sx="earn_sub"></div>
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr" id="earn-tiles"></div>
+    <div class="inv-tiles" id="earn-tiles"></div>
     <div class="card"><div id="earn-list"></div></div>
   </div>
 
@@ -4169,7 +4171,8 @@ const EARN_T = {
 function renderEarn() {
   const e = data.earnings, cur = sx("cur"), T = EARN_T[meLang()];
   $("earn-folder-sub").textContent = sx("earn_folder", {s: money0(e.total, cur)});
-  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
+  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.cur, cur)}</b><span>${esc(e.cur_title)}</span></div>
+    <div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
     <div><b>${money0(e.year, cur)}</b><span>${sx("earn_year")}</span></div>`;
   $("earn-list").innerHTML = earnSwitch("earn-sw", T) +
     ((earnView === "months" ? earnMonths(e.months, cur, T) : earnRows(e.items, cur, false)) || `<div class="empty">${sx("earn_empty")}</div>`);
@@ -4192,15 +4195,17 @@ function earnSheet(uid, keep) {
   earnOpen = uid;
   const prev = keep ? {a: $("ea-amount") && $("ea-amount").value, f: $("ea-from") && $("ea-from").value,
                        t: $("ea-to") && $("ea-to").value, n: $("ea-note") && $("ea-note").value} : {};
-  const d = new Date(), p2 = n => String(n).padStart(2, "0");
-  const today = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, first = today.slice(0, 8) + "01";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr"><div><b style="color:var(--green)">${money0(x.total, "сум")}</b><span>за всё время</span></div>
+    <div class="f-lbl" style="margin-top:0">Месяц прибыли</div>
+    <div class="seg" style="margin:0 0 10px" id="ea-slot">${[[1, "с 1 по 30"], [15, "с 15 по 14"]].map(([v, t]) =>
+      `<button data-slot="${v}" class="${x.slot === v ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div class="inv-tiles"><div><b style="color:var(--green)">${money0(x.cur, "сум")}</b><span>${esc(x.cur_title)}</span></div>
+      <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
       <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
     <input id="ea-amount" inputmode="numeric" placeholder="Сумма, сум" maxlength="15">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${first}"></label>
-      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${today}"></label></div>
+      <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
+      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>
     <input id="ea-note" maxlength="200" placeholder="Комментарий: Foyda, Bonus…">
     <div class="quick" id="ea-quick" style="margin:-4px 0 10px">${["Foyda", "Bonus", "Premiya"].map(w =>
       `<button data-note="${w}">${w}</button>`).join("")}</div>
@@ -4217,6 +4222,10 @@ function earnSheet(uid, keep) {
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
+  document.querySelectorAll("#ea-slot [data-slot]").forEach(b => b.onclick = () => {
+    if (+b.dataset.slot === x.slot) return;
+    action("/api/earning", {action: "slot", user_id: uid, slot: +b.dataset.slot}).then(() => earnSheet(uid));
+  });
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
