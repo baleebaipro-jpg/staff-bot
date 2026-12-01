@@ -1618,7 +1618,8 @@ PAGE = r"""<!doctype html>
     background: linear-gradient(150deg, rgba(124,92,255,.30), rgba(91,140,255,.12) 60%, rgba(52,211,153,.10)); border-color: rgba(124,92,255,.45); }
   .buy-card .ic { position: absolute; top: 12px; right: 12px; font-size: 22px; }
   .buy-card > span { display: block; font-size: 11.5px; color: var(--hint); text-transform: uppercase; letter-spacing: .05em; padding-right: 26px; min-height: 28px; }
-  .buy-card > b { font-size: 19px; margin: 6px 0 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .buy-card { min-width: 0; }
+  .buy-card > b { font-size: clamp(15px, 4.6vw, 19px); margin: 6px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .buy-card > i { display: block; font-style: normal; font-size: 12px; color: var(--hint); margin-top: 2px; }
   .stat.month-card { background: linear-gradient(150deg, rgba(52,211,153,.26), rgba(91,140,255,.10) 65%); border-color: rgba(52,211,153,.45); cursor: pointer; }
   .month-card .mc-more { font-size: 12px; color: #c4b5fd; margin-top: 6px; font-weight: 600; }
@@ -2675,7 +2676,7 @@ PAGE = r"""<!doctype html>
         <div style="flex:1;min-width:0"><div class="su-kicker" data-t="su_kicker"></div><b class="su-title" data-t="su_title"></b></div></div>
       <div class="su-perks"><span data-t="su_p1"></span><span data-t="su_p2"></span><span data-t="su_p3"></span></div>
       <div class="su-cta" data-t="su_cta"></div></button>
-    <div class="stats" style="grid-template-columns:1fr 1fr">
+    <div class="stats" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
       <div class="stat s1 soon-stat buy-card" id="cl-st-buy"><div class="ic">🛍</div><span data-t="total_buy"></span><b id="cl-buy">—</b><em data-t="soon"></em></div>
       <button class="stat s2 buy-card month-card hidden" id="cl-st-month"><div class="ic">📅</div><span data-t="this_month"></span><b id="cl-month">—</b>
         <i id="cl-month-cnt"></i><div class="mc-more" data-t="other_months"></div></button>
@@ -4695,10 +4696,12 @@ function rcView(x, canDel) {
 }
 
 /* ---------- покупки по месяцам (клиент) ---------- */
+const BM_PAST = false;  // «Другие месяцы» (прошлые месяцы) — пока выключено по просьбе владельца, только «Этот месяц»
 let bmData = null, bmMonth = null, bmKey = null, bmAll = false, bmOpen = false;
 const bmSign = x => x.type === "RETURN" ? -Math.abs(x.total) : x.total;
 const curYm = () => { const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0"); };
 $("cl-st-month").onclick = () => {
+  if (!BM_PAST) return;
   bmOpen = !bmOpen; bmMonth = curYm(); bmAll = false;
   $("cl-bm").classList.toggle("hidden", !bmOpen);
   $("cl-st-month").classList.toggle("open", bmOpen);
@@ -4726,6 +4729,8 @@ function renderBuyMonth(money) {
   $("cl-month").textContent = money(mine.reduce((a, x) => a + bmSign(x), 0));
   $("cl-month-cnt").textContent = mine.length ? ct("bm_cnt").replace("{n}", mine.filter(x => x.type !== "RETURN").length) : ct("bm_none");
   $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
+  $("cl-st-month").querySelector(".mc-more").classList.toggle("hidden", !BM_PAST);
+  $("cl-st-month").style.cursor = BM_PAST ? "" : "default";
   if (!bmMonth) bmMonth = cur;
   const [y, m] = bmMonth.split("-").map(Number);
   $("bm-title").textContent = ct("bm_months")[m - 1] + " " + y;
