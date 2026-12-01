@@ -62,4 +62,40 @@
 
 ## RADI TEAM (бот сотрудников)
 
-Раздел будет дополнен (следующий шаг).
+Токен `BOT_TOKEN`. Код — `bot.py` (`main()`), логика — `core.py`, тексты сотрудника — `staff_text.py` (uz / ru, `st.s(lang, key)`).
+Сотрудник работает в основном в **кабинете** (мини-приложение): клавиатура бота — «🏠 Личный кабинет» и «Язык».
+Руководитель — тоже в кабинете (вкладки Главная / Проекты / Команда / Клиенты). Руководители — `config.ADMINS`.
+
+- **Сотрудники:** `config.EMPLOYEES` (id → имя, должность, график `shift`, дни, `hours_before`); `core.employee(uid)`
+  (+ переопределения из базы: график `emp_shift` / `emp_week`, должность `emp_role`). Новый сотрудник — строка в `EMPLOYEES`.
+- **Должности:** `core.set_role`, `role_choices`, `edit_roles` (список в `flag_json("role_choices")`); кабинет → карточка
+  сотрудника → «💼 Должность». Сейчас: Менеджер по продажам, Старший менеджер (пока как менеджер), Упаковщик, Блогер, Фотограф.
+- **Графики и окна:** `config.SHIFTS`, `WINDOW_MINUTES`, `GRACE_MINUTES`; `core.window`, `in_window`, `shift_start/end`, `set_week`.
+- **Приход / уход:** `core.check_in`, `check_out`, `admin_checkout` (руководитель закрывает смену за сотрудника); кабинет —
+  кнопка `#btn-mark`, `/api/checkin`, `/api/checkout`. Уведомления руководителю — `notify_admins`.
+- **Видео-подтверждение прихода** (`PROOF_REQUIRED`): кружок в чате (`got_video_note`, `core.take_proof`) или видео в кабинете
+  (`openRecorder`, `/api/proof_video`) с кодом; сообщение «📹 … приход отмечен».
+- **Геолокация при приходе/уходе** — сама, сотрудник ничего не шлёт: `getGeo()` в кабинете (Telegram LocationManager / браузер),
+  `core.save_geo`, `geo_line` (таблица `mark_geo`); точка магазина — руководитель шлёт боту локацию (`shop_location`, `/shop_geo_clear`).
+- **Напоминания о смене:** `core.shift_reminders`. Часы и звания (10 000 ч, Солдат → Генерал): `config.GOAL_HOURS`, `RANKS`.
+- **Штрафы:** за опоздание — 50 000 за каждый час отдельным штрафом (`_late_fine`, `LATE_FINE_PER_HOUR`); отмена за день —
+  `cancel_late_fines`, `NO_LATE_FINE_DAYS`; ручные — `add_penalty`, «Оплачено» — `pay_penalty`; группы штрафов сотрудников —
+  `PENALTY_CHATS` (тема «Shtraf/Bonus», `/shtraf`).
+- **Задачи:** `core.add_task`, повторяющиеся `add_recurring` / `spawn_recurring`, проверка руководителем `review_task`;
+  `TASK_ASSIGNERS` — сотрудники, которые ставят задачи всем. Личные **проекты** руководителя — `projects.py`
+  («Мой день», «🔁 Каждый день», утренний список `PROJECTS_DIGEST_TIME`).
+- **Касса / KPI / Foyda:** `kpi.py` (виды продаж с %, продажи → «Ожидаемый доход» → «Оплачено» → `core.add_earning`).
+- **Упаковка** (`packing.py`, должность «Упаковщик»): выдал по 150 / по 75 (`PACK_RATES`) → «🚚 Доставлено» (руководитель) →
+  «📬 Получено» (упаковщик) → упаковано + брак с фото → «Отдал доставщику» (время) → проверка → оплата в KPI.
+- **BILLZ ↔ сотрудники:** `sellers.py` (связка продавцов BILLZ с сотрудниками); обратная связь после покупки — `followup.py`
+  (тест / включено, задача продавцу на следующий день).
+- **Продажи из чата в BILLZ:** `savdo.py` + `bot.py` (`savdo_message`, `savdo_button`, `/savdo`). Тема `SALE_CHAT_ID`/`SALE_THREAD_ID`,
+  только магазин `SALE_SHOP`, только `SALE_ONLY_PAY` (Uzum Nasiya), товар `SALE_PRODUCT_BARCODE`, бонус `SALE_BONUS_PCT` (если
+  «bonus omagan»), подтверждает только `SALE_CONFIRMERS`; «dumi bor» и другие оплаты — ответ «Hojayin sizsiz Eplomayman!!».
+- **Контроль переписок** (Telegram Business, рабочие аккаунты): `bizwatch.py` — удалённые / изменённые сообщения → группа
+  «Bot control» (`BIZ_NOTIFY_CHAT`, темы по аккаунтам `BIZ_NOTIFY_ROUTES`). Бот ничего не удаляет и в бизнес-чатах молчит.
+- **CRM в кабинете** (переписки рабочих аккаунтов, ответы, голосовые, кружки, заметки, задачи): `crm.py`, `/api/crm/*`.
+  RADI Chat / Messenger (отдельное приложение) — `msgr.py`, `tgnumbers.py`, `docs/RADI_MESSENGER.md`.
+- **Фотограф → группы Silver / Bronza** с ценами: `relay.py` (`RELAY_*`).
+- **ERP / свой учёт продаж и баллов:** `shop.py`. **Инвестиции** сотрудников: `invest.py` (`INVEST_ENABLED=False`).
+- **Приложение RADI Team** (Android `android/`, iOS `ios/`) — вход через бот: `appauth.py`.
