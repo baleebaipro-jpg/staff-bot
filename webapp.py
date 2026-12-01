@@ -1168,6 +1168,11 @@ def api_earning(uid, data):
     """Заработок сотрудника: добавить (action=add) или удалить (action=delete) запись."""
     if data.get("action") == "delete":
         ok, msg = core.delete_earning(int(data.get("id") or 0))
+    elif data.get("action") == "report":  # отчёт «ISH NATIJALARI»: предпросмотр с днями / отправка
+        u = int(data.get("user_id") or 0)
+        if not data.get("send"):
+            return jsonify(ok=True, report=core.month_report(u, data.get("days")))
+        ok, msg = core.send_month_report(u, data.get("days"))
     elif data.get("action") == "slot":
         ok, msg = core.set_earn_slot(int(data.get("user_id") or 0), data.get("slot"))
     else:
@@ -4371,7 +4376,33 @@ function renderEarnAdmin() {
 }
 const EARN_MODES = [["1", "1–30/31", "весь месяц"], ["11", "11–10", "с 11 по 10 число"],
                     ["10,26", "2 этапа", "10–25 · 26–9"], ["1,11,21", "3 этапа", "1–10 · 11–20 · 21–31"]];
-let earnOpen = null, earnKind = "", earnModeOpen = false;
+let earnOpen = null, earnKind = "", earnModeOpen = false, earnRepOpen = false;
+/* Ежемесячный отчёт «ISH NATIJALARI» за прошлый месяц сотрудника: предпросмотр + «Отправить» (личка + группа Atchet) */
+const tgHtml = t => esc(t).replace(/&lt;(\/?b)&gt;/g, "<$1>");
+function earnReportBox(x) {
+  const r = x.report; if (!r) return "";
+  return `<details class="emode" id="ea-rep" style="margin-top:12px" ${earnRepOpen ? "open" : ""}><summary><span class="es-ic">📊</span>
+      <span style="flex:1;min-width:0">Отчёт за прошлый месяц<div class="hint" style="font-size:12px">${esc(r.title)}${r.sent ? ` · ✅ отправлен ${esc(r.sent)}` : ""}</div></span>
+      <span class="es-arr">▾</span></summary>
+    <div style="padding-top:10px">
+      <label class="hint" style="font-size:12.5px">Ish kunlari (рабочие дни)${r.auto_days ? ` — по отметкам: ${r.auto_days}` : " — отметок нет, считаю все дни"}
+        <input id="ea-rdays" inputmode="numeric" maxlength="3" value="${r.days}"></label>
+      <div id="ea-rtext" style="white-space:pre-wrap;font-size:13.5px;line-height:1.45;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:12px;margin:8px 0 10px">${tgHtml(r.text)}</div>
+      <button class="btn btn-main" style="width:100%" id="ea-rsend" ${r.total ? "" : "disabled"}>📤 ${r.sent ? "Отправить ещё раз" : "Отправить"} — в личку${r.group ? " + группа Atchet" : ""}</button>
+      ${r.total ? "" : '<div class="hint" style="font-size:12.5px;margin-top:6px">За прошлый месяц нет записей — сначала добавьте прибыль.</div>'}
+    </div></details>`;
+}
+function bindReport(uid) {
+  const box = $("ea-rep"); if (!box) return;
+  box.ontoggle = () => { earnRepOpen = box.open; };
+  let tm;
+  $("ea-rdays").oninput = () => { clearTimeout(tm); tm = setTimeout(() =>
+    api("/api/earning", {action: "report", user_id: uid, days: $("ea-rdays").value.replace(/\D/g, "")})
+      .then(r => { if (r.report) $("ea-rtext").innerHTML = tgHtml(r.report.text); }), 400); };
+  $("ea-rsend").onclick = () => tg.showConfirm("Отправить отчёт сотруднику?", ok => ok &&
+    action("/api/earning", {action: "report", send: 1, user_id: uid, days: $("ea-rdays").value.replace(/\D/g, "")})
+      .then(() => earnSheet(uid, true)));
+}
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
   earnOpen = uid;
@@ -4401,6 +4432,7 @@ function earnSheet(uid, keep) {
       <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
     <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
+    ${earnReportBox(x)}
     <details class="emode" style="margin-top:12px"><summary><span class="es-ic">🗂</span><span style="flex:1">История периодов</span><span class="es-arr">▾</span></summary>
       <div style="padding-top:6px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div></details>
     <button class="btn btn-soft" style="width:100%;margin-top:10px" id="is-cancel">Закрыть</button>`);
@@ -4420,6 +4452,7 @@ function earnSheet(uid, keep) {
   });
   document.querySelector("#inv-sheet .emode").ontoggle = ev => { earnModeOpen = ev.target.open; };
   bindStages(() => earnSheet(uid, true));
+  bindReport(uid);
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
