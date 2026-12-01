@@ -4335,9 +4335,12 @@ function earnSheet(uid, keep) {
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const bonus = earnKind === "bonus";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
-    <div class="f-lbl" style="margin-top:0">Период сотрудника</div>
-    <select id="ea-slot" style="margin-bottom:10px">${Array.from({length: 28}, (_, i) => i + 1).map(v =>
-      `<option value="${v}" ${x.slot === v ? "selected" : ""}>${v === 1 ? "с 1 по последнее число" : `с ${v} по ${v - 1} число`}</option>`).join("")}</select>
+    <div class="f-lbl" style="margin-top:0">Периоды сотрудника (с какого числа)</div>
+    <div class="hint" style="font-size:13px;margin:-2px 0 6px">Сейчас: <b>${esc(x.slot_words)}</b></div>
+    <div class="quick" id="ea-slotq" style="margin:0 0 6px">${[["1", "1–30/31"], ["11", "11–10"], ["10, 26", "10–25 · 26–9"], ["1, 11, 21", "1–10 · 11–20 · 21–31"]].map(([v, t]) =>
+      `<button data-slot="${v}" class="${x.slot.join(", ") === v ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div style="display:flex;gap:8px;margin-bottom:10px"><input id="ea-slot" style="margin:0" value="${x.slot.join(", ")}" placeholder="Числа начала: 1 или 10, 26">
+      <button class="btn btn-soft btn-sm" id="ea-slot-save">Сохранить</button></div>
     <div class="inv-tiles"><div><b style="color:var(--green)">${money0(x.cur, "сум")}</b><span>${esc(x.cur_title)}</span></div>
       <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
       <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
@@ -4361,7 +4364,9 @@ function earnSheet(uid, keep) {
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
-  $("ea-slot").onchange = () => action("/api/earning", {action: "slot", user_id: uid, slot: +$("ea-slot").value}).then(() => earnSheet(uid));
+  const saveSlot = v => action("/api/earning", {action: "slot", user_id: uid, slot: v}).then(() => earnSheet(uid));
+  document.querySelectorAll("#ea-slotq [data-slot]").forEach(b => b.onclick = () => saveSlot(b.dataset.slot));
+  $("ea-slot-save").onclick = () => saveSlot($("ea-slot").value);
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");

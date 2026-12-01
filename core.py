@@ -1072,53 +1072,77 @@ def delete_earning(eid: int):
     return True, f"Запись удалена: {name(r['user_id'])}, {_sum(r['amount'])}"
 
 
-EARN_SLOTS = range(1, 29)  # «месяц» прибыли сотрудника: с N-го числа по (N−1)-е следующего месяца (1 — весь месяц)
+# Периоды прибыли сотрудника: числа, с которых начинается каждый этап месяца. [1] — весь месяц, [11] — с 11 по 10,
+# [10, 26] — 10–25 и 26–9, [1, 11, 21] — 1–10, 11–20, 21–конец. Начальные значения — config.EARN_PERIODS,
+# руководитель меняет в кабинете (карточка сотрудника → 💵 Foyda), хранится в flag_json("earn_periods").
 
 
-def earn_slot(uid: int) -> int:
-    v = (flag_json("earn_slots") or {}).get(str(uid))
-    return v if v in EARN_SLOTS else 1
+def _clean_starts(v) -> list:
+    if isinstance(v, int):
+        v = [v]
+    if isinstance(v, str):
+        v = [x for x in v.replace(";", ",").replace(" ", ",").split(",") if x]
+    try:
+        days = sorted({int(x) for x in (v or [])})
+    except (TypeError, ValueError):
+        return []
+    return days if days and all(1 <= d <= 28 for d in days) and len(days) <= 6 else []
 
 
-def slot_words(day: int) -> str:
-    return "с 1 по последнее число" if day == 1 else f"с {day} по {day - 1} число"
+def earn_slot(uid: int) -> list:
+    v = (flag_json("earn_periods") or {}).get(str(uid))
+    return _clean_starts(v) or _clean_starts(getattr(config, "EARN_PERIODS", {}).get(uid)) or [1]
 
 
-def set_earn_slot(uid: int, day):
+def slot_words(starts) -> str:
+    starts = _clean_starts(starts) or [1]
+    if starts == [1]:
+        return "с 1 по последнее число"
+    parts = []
+    for i, s in enumerate(starts):
+        nxt = starts[(i + 1) % len(starts)]
+        end = "конец" if nxt == 1 else str(nxt - 1)
+        parts.append(f"{s}–{end}")
+    return ("с " + parts[0].replace("–", " по ")) if len(parts) == 1 else ", ".join(parts)
+
+
+def set_earn_slot(uid: int, starts):
     if not employee(uid):
         return False, "Сотрудник не найден."
-    try:
-        day = int(day)
-    except (TypeError, ValueError):
-        day = 0
-    if day not in EARN_SLOTS:
-        return False, "Выберите число от 1 до 28."
-    m = flag_json("earn_slots") or {}
-    m[str(uid)] = day
-    flag_json("earn_slots", m)
-    return True, f"{name(uid)}: период — {slot_words(day)}"
+    days = _clean_starts(starts)
+    if not days:
+        return False, "Напишите числа начала периодов от 1 до 28, например: 1  или  10, 26  или  1, 11, 21."
+    m = flag_json("earn_periods") or {}
+    m[str(uid)] = days
+    flag_json("earn_periods", m)
+    return True, f"{name(uid)}: периоды — {slot_words(days)}"
 
 
 def _next_month(d):
     return d.replace(year=d.year + d.month // 12, month=d.month % 12 + 1)
 
 
-def slot_range(start: int, d=None):
+def slot_range(starts, d=None):
     """Период сотрудника, в который попадает день d: (первый день, последний день)."""
+    starts = _clean_starts(starts) or [1]
     d = d or now().date()
     if hasattr(d, "date"):
         d = d.date()
-    if d.day >= start:
-        d1 = d.replace(day=start)
+    before = [s for s in starts if s <= d.day]
+    if before:
+        d1 = d.replace(day=before[-1])
     else:
-        d1 = (d.replace(day=1) - timedelta(days=1)).replace(day=start)
-    return d1, _next_month(d1) - timedelta(days=1)
+        d1 = (d.replace(day=1) - timedelta(days=1)).replace(day=starts[-1])
+    later = [s for s in starts if s > d1.day]
+    d2 = d1.replace(day=later[0]) if later else _next_month(d1).replace(day=starts[0])
+    return d1, d2 - timedelta(days=1)
 
 
-def slot_title(start: int, d1, lang=None) -> str:
-    if start == 1:
+def slot_title(starts, d1, lang=None) -> str:
+    starts = _clean_starts(starts) or [1]
+    if starts == [1]:
         return _month_title(d1.strftime("%Y-%m"), lang)
-    d1, d2 = slot_range(start, d1)
+    d1, d2 = slot_range(starts, d1)
     return _period_title(d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d"), lang)
 
 
