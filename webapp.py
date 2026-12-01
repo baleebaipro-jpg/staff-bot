@@ -1773,6 +1773,25 @@ PAGE = r"""<!doctype html>
   .inv-tiles > div { background: var(--card2); border-radius: 14px; padding: 10px 6px; text-align: center; min-width: 0; }
   .inv-tiles b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .inv-tiles span { color: var(--hint); font-size: 11.5px; }
+  input[type=date] { min-width: 0; max-width: 100%; display: block; }
+  .estages { display: grid; gap: 8px; margin-bottom: 10px; }
+  .estage { min-width: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--card2); color: inherit; font: inherit;
+            padding: 10px 6px; text-align: center; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+  .estage b { font-size: 16px; color: var(--green); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .estage .es-d { font-size: 12.5px; font-weight: 600; }
+  .estage .es-t { font-size: 11px; color: var(--hint); }
+  .estage.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.2); box-shadow: 0 0 0 1px rgba(167,139,250,.35); }
+  .estage.future { opacity: .55; }
+  .estage-box { border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 6px; background: rgba(255,255,255,.03); }
+  .emode { border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px; margin-bottom: 10px; background: rgba(255,255,255,.03); }
+  .emode > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+  .emode > summary::-webkit-details-marker { display: none; }
+  .emode .es-arr { transition: transform .2s; color: var(--hint); }
+  .emode[open] .es-arr { transform: rotate(180deg); }
+  .emode-btn { border: 1px solid var(--line); border-radius: 14px; background: var(--card2); color: inherit; font: inherit; padding: 10px;
+               text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .emode-btn span { font-size: 12px; color: var(--hint); }
+  .emode-btn.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.22); }
   .inv { padding: 11px 0; border-top: 1px solid var(--line); }
   .inv-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .inv-top b { font-variant-numeric: tabular-nums; }
@@ -2409,7 +2428,8 @@ PAGE = r"""<!doctype html>
   <div id="view-earn" class="hidden">
     <div class="page-title" data-sx="earn_page"></div>
     <div class="page-sub" data-sx="earn_sub"></div>
-    <div class="inv-tiles" id="earn-tiles"></div>
+    <div class="card" id="earn-stages"></div>
+    <div class="inv-tiles" style="grid-template-columns:1fr 1fr" id="earn-tiles"></div>
     <div class="card"><div id="earn-list"></div></div>
   </div>
 
@@ -4288,30 +4308,51 @@ poCount();
 /* ---------- заработок ---------- */
 const money0 = (n, cur) => Math.round(n || 0).toLocaleString("ru-RU") + " " + cur;
 /* Foyda по периодам сотрудника (с N по N−1): общий заработок = прибыль от продаж + бонусы этого периода */
+function earnParts(m, cur, t, admin) {
+  return `<div class="pmeta" style="justify-content:space-between;margin:4px 0"><span>• 💰 ${t.sales}</span><b>${money0(m.sales, cur)}</b></div>
+    <div class="pmeta" style="justify-content:space-between;margin:4px 0 8px"><span>• 🎁 ${t.bonus}</span><b>${money0(m.bonus, cur)}</b></div>
+    ${m.parts.map(p => `<div class="pmeta" style="justify-content:space-between;align-items:center;gap:6px;margin:4px 0;font-size:12.5px">
+      <span style="flex:1;min-width:0">${p.bonus ? "🎁" : "💰"} ${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}</span>
+      <span style="white-space:nowrap">+${money0(p.amount, cur)}</span>
+      ${admin ? `<button class="btn btn-soft btn-sm" style="padding:2px 8px" data-delearn="${p.id}">✕</button>` : ""}</div>`).join("")}`;
+}
 function earnSlots(months, cur, t, admin) {
-  return months.length ? months.map((m, i) => `<details class="emonth" ${i === 0 ? "open" : ""}><summary class="pen" style="cursor:pointer;list-style:none">
+  return months.length ? months.map(m => `<details class="emonth"><summary class="pen" style="cursor:pointer;list-style:none">
       <div class="tt"><b>${esc(m.title)}</b><div class="hint" style="font-size:12.5px">${t.total}</div></div>
       <b style="color:var(--green);white-space:nowrap">${money0(m.amount, cur)}</b></summary>
-      <div style="padding:0 0 8px 12px;border-left:2px solid var(--line);margin-left:4px">
-        <div class="pmeta" style="justify-content:space-between;margin:4px 0"><span>• 💰 ${t.sales}</span><b>${money0(m.sales, cur)}</b></div>
-        <div class="pmeta" style="justify-content:space-between;margin:4px 0 8px"><span>• 🎁 ${t.bonus}</span><b>${money0(m.bonus, cur)}</b></div>
-        ${m.parts.map(p => `<div class="pmeta" style="justify-content:space-between;align-items:center;gap:6px;margin:4px 0;font-size:12.5px">
-          <span style="flex:1;min-width:0">${p.bonus ? "🎁" : "💰"} ${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}</span>
-          <span style="white-space:nowrap">+${money0(p.amount, cur)}</span>
-          ${admin ? `<button class="btn btn-soft btn-sm" style="padding:2px 8px" data-delearn="${p.id}">✕</button>` : ""}</div>`).join("")}
-      </div></details>`).join("") : "";
+      <div style="padding:0 0 8px 12px;border-left:2px solid var(--line);margin-left:4px">${earnParts(m, cur, t, admin)}</div></details>`).join("") : "";
+}
+/* Этапы текущего месяца сотрудника: 1 ячейка — сплошной месяц, 2 — два этапа, 3 — три. Нажатие — подробности этапа. */
+const earnStageSel = {};
+function earnStages(e, cur, t, key, admin) {
+  const c = e.cycle || [];
+  if (!c.length) return "";
+  const sel = c.find(x => x.month === earnStageSel[key]) || c.find(x => x.current) || c[0];
+  return `<div class="estages" style="grid-template-columns:repeat(${c.length},minmax(0,1fr))">${c.map(x => `
+      <button class="estage ${x === sel ? "on" : ""} ${x.future ? "future" : ""}" data-stage="${x.month}" data-skey="${key}">
+        <span class="es-d">${esc(x.short)}</span>
+        <b>${money0(x.amount, "")}</b>
+        <span class="es-t">${x.current ? "● " + t.now : x.future ? t.soon : "&nbsp;"}</span></button>`).join("")}</div>
+    <div class="estage-box"><div class="pen" style="border:0;padding-top:0"><div class="tt"><b>${esc(sel.title)}</b>
+      <div class="hint" style="font-size:12.5px">${t.total}</div></div>
+      <b style="color:var(--green);white-space:nowrap">${money0(sel.amount, cur)}</b></div>${earnParts(sel, cur, t, admin)}</div>`;
+}
+function bindStages(redraw) {
+  document.querySelectorAll("[data-stage]").forEach(b => b.onclick = () => { earnStageSel[b.dataset.skey] = b.dataset.stage; redraw(); });
 }
 const EARN_T = {
-  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы"},
-  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar"},
+  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы", now: "сейчас", soon: "впереди", history: "История периодов"},
+  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar", now: "hozir", soon: "oldinda", history: "Davrlar tarixi"},
 };
 function renderEarn() {
   const e = data.earnings, cur = sx("cur"), T = EARN_T[meLang()];
   $("earn-folder-sub").textContent = sx("earn_folder", {s: money0(e.total, cur)});
-  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.cur, cur)}</b><span>${esc(e.cur_title)}</span></div>
-    <div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
+  $("earn-stages").innerHTML = earnStages(e, cur, T, "me", false);
+  $("earn-tiles").innerHTML = `<div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
     <div><b>${money0(e.year, cur)}</b><span>${sx("earn_year")}</span></div>`;
-  $("earn-list").innerHTML = earnSlots(e.months, cur, T, false) || `<div class="empty">${sx("earn_empty")}</div>`;
+  $("earn-list").innerHTML = e.months.length ? `<div class="f-lbl" style="margin-top:0">${T.history}</div>` + earnSlots(e.months, cur, T, false)
+    : `<div class="empty">${sx("earn_empty")}</div>`;
+  bindStages(renderEarn);
 }
 function renderEarnAdmin() {
   const t = data.earnings_team, total = t.reduce((a, x) => a + x.total, 0);
@@ -4326,7 +4367,7 @@ function renderEarnAdmin() {
 }
 const EARN_MODES = [["1", "1–30/31", "весь месяц"], ["11", "11–10", "с 11 по 10 число"],
                     ["10,26", "2 этапа", "10–25 · 26–9"], ["1,11,21", "3 этапа", "1–10 · 11–20 · 21–31"]];
-let earnOpen = null, earnKind = "";
+let earnOpen = null, earnKind = "", earnModeOpen = false;
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
   earnOpen = uid;
@@ -4337,24 +4378,25 @@ function earnSheet(uid, keep) {
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const bonus = earnKind === "bonus";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
-    <div class="f-lbl" style="margin-top:0">Режим периода</div>
-    <div id="ea-modes" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">${EARN_MODES.map(([v, t, d]) => {
-      const on = x.slot.join(",") === v;
-      return `<button class="card" data-slot="${v}" style="margin:0;padding:10px;text-align:left;cursor:pointer;color:inherit;font:inherit;${on ? "border-color:rgba(167,139,250,.9);background:rgba(139,92,246,.22)" : ""}">
-        <b style="font-size:14px">${on ? "✅ " : ""}${t}</b><div class="hint" style="font-size:12px">${d}</div></button>`; }).join("")}</div>
-    <div class="inv-tiles"><div><b style="color:var(--green)">${money0(x.cur, "сум")}</b><span>${esc(x.cur_title)}</span></div>
-      <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
+    <details class="emode" ${earnModeOpen ? "open" : ""}><summary>
+      <span class="es-ic">📅</span><span style="flex:1;min-width:0">Режим: <b>${esc(x.mode)}</b></span><span class="es-arr">▾</span></summary>
+      <div id="ea-modes" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 0 2px">${EARN_MODES.map(([v, t, d]) => {
+        const on = x.slot.join(",") === v;
+        return `<button class="emode-btn ${on ? "on" : ""}" data-slot="${v}"><b>${on ? "✅ " : ""}${t}</b><span>${d}</span></button>`; }).join("")}</div></details>
+    ${earnStages(x, "сум", EARN_T.ru, "a" + uid, true)}
+    <div class="inv-tiles" style="grid-template-columns:1fr 1fr;margin-top:10px"><div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div>
       <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
     <div class="seg" style="margin:0 0 10px" id="ea-kind"><button data-kind="" class="${bonus ? "" : "on"}">💰 Прибыль от продаж</button>
       <button data-kind="bonus" class="${bonus ? "on" : ""}">🎁 Бонус</button></div>
     <input id="ea-amount" inputmode="numeric" placeholder="${bonus ? "Сумма бонуса, сум" : "Прибыль за период, сум"}" maxlength="15">
     ${bonus ? `<label class="hint" style="font-size:12.5px">дата бонуса<input type="date" id="ea-day" value="${today}"></label>`
-      : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
-      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
+      : `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px">
+      <label class="hint" style="font-size:12.5px;min-width:0">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
+      <label class="hint" style="font-size:12.5px;min-width:0">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
     <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
-    <div style="margin-top:12px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div>
+    <details class="emode" style="margin-top:12px"><summary><span class="es-ic">🗂</span><span style="flex:1">История периодов</span><span class="es-arr">▾</span></summary>
+      <div style="padding-top:6px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div></details>
     <button class="btn btn-soft" style="width:100%;margin-top:10px" id="is-cancel">Закрыть</button>`);
   if (keep) { $("ea-amount").value = prev.a || ""; $("ea-note").value = prev.n || "";
               if (prev.f && $("ea-from")) $("ea-from").value = prev.f; if (prev.t && $("ea-to")) $("ea-to").value = prev.t;
@@ -4367,8 +4409,11 @@ function earnSheet(uid, keep) {
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
   document.querySelectorAll("#ea-modes [data-slot]").forEach(b => b.onclick = () => {
     if (b.dataset.slot === x.slot.join(",")) return;
+    earnModeOpen = false;
     action("/api/earning", {action: "slot", user_id: uid, slot: b.dataset.slot}).then(() => earnSheet(uid));
   });
+  document.querySelector("#inv-sheet .emode").ontoggle = ev => { earnModeOpen = ev.target.open; };
+  bindStages(() => earnSheet(uid, true));
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
