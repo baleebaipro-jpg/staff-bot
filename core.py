@@ -1200,6 +1200,28 @@ def _short_period(a, b, lang=None) -> str:
     return f"{a.day} {n[a.month - 1]} – {b.day} {n[b.month - 1]}"
 
 
+def _cycle(start: list, d, by_key: dict, lang=None) -> list:
+    """Этапы месяца сотрудника, в который попадает день d (каждый — с суммами из by_key)."""
+    anchor = slot_range(start, d)[0].replace(day=1)
+    today = now().date()
+    out = []
+    for st_day in start:
+        a1, a2 = slot_range(start, anchor.replace(day=st_day))
+        m = by_key.get(a1.strftime("%Y-%m-%d"), {})
+        out.append({"month": a1.strftime("%Y-%m-%d"), "short": _short_period(a1, a2, lang),
+                    "title": slot_title(start, a1, lang), "amount": m.get("amount", 0), "sales": m.get("sales", 0),
+                    "bonus": m.get("bonus", 0), "parts": m.get("parts", []),
+                    "current": a1 <= today <= a2, "future": a1 > today})
+    return out
+
+
+def _cycle_title(start: list, cycle: list, lang=None) -> str:
+    if start[0] == 1:
+        return _month_title(cycle[0]["month"][:7], lang)
+    end = slot_range(start, datetime.strptime(cycle[-1]["month"], "%Y-%m-%d").date())[1]
+    return _period_title(cycle[0]["month"], end.strftime("%Y-%m-%d"), lang)
+
+
 def earnings_of(uid: int, lang: str = None) -> dict:
     """Заработок сотрудника: всего, за этот год, за текущий период (с N по N−1) и по периодам (новые сверху)."""
     year = now().strftime("%Y")
@@ -1211,24 +1233,15 @@ def earnings_of(uid: int, lang: str = None) -> dict:
     c1, c2 = slot_range(start)
     cur = next((m for m in months if m["month"] == c1.strftime("%Y-%m-%d")), {})
     # этапы текущего цикла (месяца сотрудника): 1 ячейка — сплошной месяц, 2 — два этапа, 3 — три
-    anchor = c1.replace(day=1)
     by_key = {m["month"]: m for m in months}
-    today = now().date()
-    cycle = []
-    for st_day in start:
-        a1, a2 = slot_range(start, anchor.replace(day=st_day))
-        m = by_key.get(a1.strftime("%Y-%m-%d"), {})
-        cycle.append({"month": a1.strftime("%Y-%m-%d"), "short": _short_period(a1, a2, lang),
-                      "title": slot_title(start, a1, lang), "amount": m.get("amount", 0), "sales": m.get("sales", 0),
-                      "bonus": m.get("bonus", 0), "parts": m.get("parts", []),
-                      "current": a1 <= today <= a2, "future": a1 > today})
+    cycle = _cycle(start, c1, by_key, lang)
+    prev = _cycle(start, datetime.strptime(cycle[0]["month"], "%Y-%m-%d").date() - timedelta(days=1), by_key, lang)
     return {"total": sum(r["amount"] for r in rows),
             "year": sum(r["amount"] for r in rows if _row_day(r).startswith(year)),
             "count": len(rows), "cycle": cycle,
-            "month_sum": sum(x["amount"] for x in cycle),
-            "month_title": (_month_title(cycle[0]["month"][:7], lang) if start[0] == 1 else
-                            _period_title(cycle[0]["month"], slot_range(start, datetime.strptime(
-                                cycle[-1]["month"], "%Y-%m-%d").date())[1].strftime("%Y-%m-%d"), lang)),
+            "month_sum": sum(x["amount"] for x in cycle), "month_title": _cycle_title(start, cycle, lang),
+            "prev_sum": sum(x["amount"] for x in prev), "prev_title": _cycle_title(start, prev, lang),
+            "prev_sales": sum(x["sales"] for x in prev), "prev_bonus": sum(x["bonus"] for x in prev),
             "mode": next((t for k, t in EARN_MODES if k == start), slot_words(start)),
             "last": months[0]["title"] if months else "",
             "months": months,

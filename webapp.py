@@ -1774,6 +1774,9 @@ PAGE = r"""<!doctype html>
   .inv-tiles b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .inv-tiles span { color: var(--hint); font-size: 11.5px; }
   input[type=date] { min-width: 0; max-width: 100%; width: 100%; display: block; -webkit-appearance: none; appearance: none; box-sizing: border-box; }
+  .edates { display: flex; gap: 8px; width: 100%; }
+  .edates > label { flex: 1 1 0; min-width: 0; width: 0; overflow: hidden; }
+  .edates input { font-size: 14px; padding-left: 8px; padding-right: 8px; }
   .estages { display: grid; gap: 8px; margin-bottom: 10px; }
   .estage { min-width: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--card2); color: inherit; font: inherit;
             padding: 10px 6px; text-align: center; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
@@ -2429,7 +2432,7 @@ PAGE = r"""<!doctype html>
     <div class="page-title" data-sx="earn_page"></div>
     <div class="page-sub" data-sx="earn_sub"></div>
     <div class="card" id="earn-stages"></div>
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr" id="earn-tiles"></div>
+    <div class="inv-tiles" id="earn-tiles"></div>
     <div class="card"><div id="earn-list"></div></div>
   </div>
 
@@ -4341,15 +4344,16 @@ function bindStages(redraw) {
   document.querySelectorAll("[data-stage]").forEach(b => b.onclick = () => { earnStageSel[b.dataset.skey] = b.dataset.stage; redraw(); });
 }
 const EARN_T = {
-  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы", now: "сейчас", soon: "впереди", history: "История периодов", month: "за месяц"},
-  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar", now: "hozir", soon: "oldinda", history: "Davrlar tarixi", month: "oy uchun"},
+  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы", now: "сейчас", soon: "впереди", history: "История периодов", month: "этот месяц", prev: "прошлый месяц"},
+  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar", now: "hozir", soon: "oldinda", history: "Davrlar tarixi", month: "shu oy", prev: "o'tgan oy"},
 };
 function renderEarn() {
   const e = data.earnings, cur = sx("cur"), T = EARN_T[meLang()];
   $("earn-folder-sub").textContent = sx("earn_folder", {s: money0(e.total, cur)});
   $("earn-stages").innerHTML = earnStages(e, cur, T, "me", false);
-  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.month_sum, cur)}</b><span>${T.month} · ${esc(e.month_title)}</span></div>
-    <div><b>${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>`;
+  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.month_sum, "")}</b><span>${T.month}<br>${esc(e.month_title)}</span></div>
+    <div><b>${money0(e.prev_sum, "")}</b><span>${T.prev}<br>${esc(e.prev_title)}</span></div>
+    <div><b>${money0(e.total, "")}</b><span>${sx("earn_total")}</span></div>`;
   $("earn-list").innerHTML = e.months.length ? `<div class="f-lbl" style="margin-top:0">${T.history}</div>` + earnSlots(e.months, cur, T, false)
     : `<div class="empty">${sx("earn_empty")}</div>`;
   bindStages(renderEarn);
@@ -4384,16 +4388,17 @@ function earnSheet(uid, keep) {
         const on = x.slot.join(",") === v;
         return `<button class="emode-btn ${on ? "on" : ""}" data-slot="${v}"><b>${on ? "✅ " : ""}${t}</b><span>${d}</span></button>`; }).join("")}</div></details>
     ${earnStages(x, "сум", EARN_T.ru, "a" + uid, true)}
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr;margin-top:10px">
-      <div><b style="color:var(--green)">${money0(x.month_sum, "сум")}</b><span>за месяц · ${esc(x.month_title)}</span></div>
-      <div><b>${money0(x.total, "сум")}</b><span>за всё время</span></div></div>
+    <div class="inv-tiles" style="margin-top:10px">
+      <div><b style="color:var(--green)">${money0(x.month_sum, "")}</b><span>этот месяц<br>${esc(x.month_title)}</span></div>
+      <div><b>${money0(x.prev_sum, "")}</b><span>прошлый месяц<br>${esc(x.prev_title)}</span></div>
+      <div><b>${money0(x.total, "")}</b><span>за всё время</span></div></div>
     <div class="seg" style="margin:0 0 10px" id="ea-kind"><button data-kind="" class="${bonus ? "" : "on"}">💰 Прибыль от продаж</button>
       <button data-kind="bonus" class="${bonus ? "on" : ""}">🎁 Бонус</button></div>
     <input id="ea-amount" inputmode="numeric" placeholder="${bonus ? "Сумма бонуса, сум" : "Прибыль за период, сум"}" maxlength="15">
     ${bonus ? `<label class="hint" style="font-size:12.5px">дата бонуса<input type="date" id="ea-day" value="${today}"></label>`
-      : `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px">
-      <label class="hint" style="font-size:12.5px;min-width:0">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
-      <label class="hint" style="font-size:12.5px;min-width:0">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
+      : `<div class="edates">
+      <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
+      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
     <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
     <details class="emode" style="margin-top:12px"><summary><span class="es-ic">🗂</span><span style="flex:1">История периодов</span><span class="es-arr">▾</span></summary>
