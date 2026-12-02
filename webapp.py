@@ -531,6 +531,7 @@ def api_me(uid, data):
         res["tasks"] = core.tasks(uid)
         res["history"] = core.history(uid)
         res["earnings"] = core.earnings_of(uid, core.staff_lang(uid))
+        res["my_team"] = _team_tree(uid)
         if can_assign(uid) and not core.is_admin(uid):  # может ставить задачи всем
             res["assign_team"] = [{"id": e, "name": core.name(e)} for e in config.EMPLOYEES if e != uid]
         res["kpi_me"] = kpi.summary_for_employee(uid)  # без выручки
@@ -594,6 +595,7 @@ def api_me(uid, data):
         res["shifts"] = {k: v["title"] for k, v in core.SHIFTS.items()}
         res["shifts"][core.OFF] = "Выходной"
         res["team"] = core.team()
+        res["team_leads"] = {str(k): v for k, v in core.team_leads().items()}
         bl = sellers.links()
         for e in res["team"]:
             e["ava_v"] = ava_version(e["id"])
@@ -1160,6 +1162,32 @@ def api_emp_role(uid, data):
         return jsonify(ok=ok, msg=msg)
     ok, msg = core.set_role(int(data.get("user_id") or 0), str(data.get("role") or ""))
     return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/team_set")
+@need_user(admin=True)
+def api_team_set(uid, data):
+    """CEO: состав команды лидера (отмеченные сотрудники)."""
+    ok, msg = core.set_team(int(data.get("leader") or 0), data.get("members") or [])
+    return jsonify(ok=ok, msg=msg)
+
+
+def _team_tree(uid: int) -> dict:
+    """Лидер и команда сотрудника — с аватарками и статусом «на месте» на сегодня."""
+    t = core.my_team(uid)
+    if t["members"]:
+        st_by = {e["id"]: e for e in core.team()}
+
+        def deco(n):
+            e = st_by.get(n["id"], {})
+            n.update(ava_v=ava_version(n["id"]), icon=e.get("icon", ""), status=e.get("status", ""))
+            for k in n["team"]:
+                deco(k)
+        for n in t["members"]:
+            deco(n)
+    if t["lead"]:
+        t["lead"]["ava_v"] = ava_version(t["lead"]["id"])
+    return t
 
 
 @app.post("/api/earning")
@@ -1780,6 +1808,16 @@ PAGE = r"""<!doctype html>
   .inv-tiles b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .inv-tiles span { color: var(--hint); font-size: 11.5px; }
   input[type=date] { min-width: 0; max-width: 100%; width: 100%; display: block; -webkit-appearance: none; appearance: none; box-sizing: border-box; }
+  .ava.ava-xs { width: 36px; height: 36px; padding: 2px; box-shadow: none; flex: none; }
+  .ava.ava-xs > div, .ava.ava-xs > img { font-size: 13px; border-width: 1.5px; }
+  .tm-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .tm-row:first-child { border-top: 0; }
+  .tm-pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; margin-bottom: 6px; border-radius: 14px;
+             border: 1px solid var(--line); background: var(--card2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .tm-pick.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.2); }
+  .tm-pick[disabled] { opacity: .4; cursor: default; }
+  .tm-pick .ck { width: 22px; height: 22px; border-radius: 7px; border: 1.5px solid var(--hint); flex: none; display: grid; place-items: center; font-size: 13px; }
+  .tm-pick.on .ck { background: #8b5cf6; border-color: #8b5cf6; }
   .edates { display: flex; gap: 8px; width: 100%; }
   .edates > label { flex: 1 1 0; min-width: 0; width: 0; overflow: hidden; }
   .edates input { font-size: 14px; padding-left: 8px; padding-right: 8px; }
@@ -2303,6 +2341,7 @@ PAGE = r"""<!doctype html>
     <div class="hint" id="g-to"></div>
     <div class="bar-row"><div class="bar"><div id="g-bar" style="width:0"></div></div><div class="pct" id="g-pct"></div></div>
 
+    <div class="card hidden" id="my-team"></div>
     <div class="stats">
       <div class="stat s1"><div class="ic">📅</div><b id="s-month"></b><span data-sx="per_month"></span></div>
       <div class="stat s2"><div class="ic">🔥</div><b id="s-streak"></b><span data-sx="in_row"></span></div>
@@ -3206,6 +3245,7 @@ const SX = {
        goal_done: "Цель {h} часов достигнута", soon: "Раздел скоро появится", soon_pill: "Скоро ⏳",
        invest_soon: "💰 Раздел «Инвестиции» скоро появится ⏳", lang_btn: "🌐 O'zbekchaga o'tish", photo: "Загружаю фото…",
        earn_title: "Foydam", earn_page: "Foydam", earn_sub: "Ваша прибыль в компании",
+       team_my: "👥 Моя команда", team_lead: "Мой лидер", team_ppl: "чел.", team_in: "в команде",
        earn_by_month: "По месяцам", earn_total: "за всё время", earn_year: "в этом году", earn_empty: "Пока нет записей",
        earn_folder: "За всё время: {s}", cur: "сум"},
   uz: {h: "soat", rc_title: "Yetkazib berish kvitansiyalari", rc_sub: "Kvitansiya rasmi → mijozga XUPING Bonus botida", rc_add: "📦 Kvitansiya qo'shish", rc_q: "🔍 Mijoz: raqam yoki ism", rc_photo: "📷 Kvitansiya rasmi", rc_note: "Izoh (ixtiyoriy): trek-raqam, yetkazib berish xizmati…", rc_send: "Mijozga yuborish", rc_recent: "Oxirgi kvitansiyalar", rc_pick: "Mijozni tanlang", rc_need_photo: "Kvitansiya rasmini biriktiring", rc_bot: "botda", rc_nobot: "botda yo'q — ro'yxatdan o'tgach ko'radi", rc_del: "🗑 O'chirish", rc_del_q: "Kvitansiyani o'chirasizmi?", rc_none: "Hozircha kvitansiyalar yo'q", rc_nf: "Hech kim topilmadi", rc_change: "o'zgartirish", rc_close: "Yopish uchun bosing", rc_staff_only: "Xodimlar uchun · mijozlar bu tugmani ko'rmaydi", per_month: "shu oyda", in_row: "ketma-ket", cur_rank: "joriy unvon", invest: "Investitsiyalar",
@@ -3225,6 +3265,7 @@ const SX = {
        goal_done: "{h} soatlik maqsadga erishildi", soon: "Bo'lim tez orada ochiladi", soon_pill: "Tez orada ⏳",
        invest_soon: "💰 «Investitsiyalar» bo'limi tez orada ochiladi ⏳", lang_btn: "🌐 Перейти на русский", photo: "Rasm yuklanmoqda…",
        earn_title: "Foydam", earn_page: "Foydam", earn_sub: "Kompaniyada olgan foydangiz",
+       team_my: "👥 Mening jamoam", team_lead: "Mening liderim", team_ppl: "kishi", team_in: "jamoada",
        earn_by_month: "Oylar bo'yicha", earn_total: "butun vaqt davomida", earn_year: "shu yili", earn_empty: "Hozircha yozuvlar yo'q",
        earn_folder: "Jami: {s}", cur: "so'm"},
 };
@@ -3245,8 +3286,26 @@ function visitRow(h, full) {
     <div class="dur">${h.worked}</div></div>`;
 }
 
+/* Команды: лидер → старшие → менеджеры (распределяет CEO в карточке сотрудника) */
+function teamRows(list, depth = 0) {
+  return list.map(n => `<div class="tm-row" style="margin-left:${depth * 16}px">
+      <div class="ava ava-xs">${avatar(n.id, n.name, n.ava_v)}</div>
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${esc(n.name)}</b>
+        <div class="hint" style="font-size:12px">${esc(n.role)}${n.size ? ` · ${sx("team_in")}: ${n.size}` : ""}</div></div>
+      ${n.icon ? `<span title="${esc(n.status || "")}">${n.icon}</span>` : ""}</div>${n.team && n.team.length ? teamRows(n.team, depth + 1) : ""}`).join("");
+}
+function renderMyTeam() {
+  const t = data.my_team, el = $("my-team"); if (!el) return;
+  if (!t || (!t.lead && !t.members.length)) { el.classList.add("hidden"); return; }
+  const total = t.members.reduce((a, n) => a + 1 + n.size, 0);
+  el.classList.remove("hidden");
+  el.innerHTML = (t.lead ? `<div class="tm-row" style="padding-top:0"><div class="ava ava-xs">${avatar(t.lead.id, t.lead.name, t.lead.ava_v)}</div>
+      <div style="flex:1;min-width:0"><div class="hint" style="font-size:12px">⭐ ${sx("team_lead")}</div><b style="font-size:14px">${esc(t.lead.name)}</b></div></div>` : "")
+    + (t.members.length ? `<div class="head" style="margin-top:${t.lead ? 8 : 0}px"><h3>${sx("team_my")}</h3><span class="hint" style="font-size:13px">${total} ${sx("team_ppl")}</span></div>${teamRows(t.members)}` : "");
+}
 function renderMe() {
   const p = data.profile;
+  renderMyTeam();
   document.querySelectorAll("[data-sx]").forEach(el => el.textContent = sx(el.dataset.sx));
   langSwitch("me-langsw", [["uz", "🇺🇿 UZ"], ["ru", "🇷🇺 RU"]], meLang(), l => action("/api/staff_lang", {lang: l}));
   const [lvl, idx, L] = levelOf(p.total_hours, p.goal);
@@ -3472,7 +3531,7 @@ function kpiSettings(e) {
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
 }
 /* Должность сотрудника */
-const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
+const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Лидер менеджер": "👑", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
 const roleIc = r => ROLE_IC[r] || "👤";
 function roleSheet(e) {
   const ch = data.role_choices || [], cnt = r => data.team.filter(x => x.role === r).length;
@@ -3494,6 +3553,41 @@ function roleSheet(e) {
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = () => { const role = $("role-in").value.trim() || pick; if (!role) return toast("Выберите должность");
     invSheetClose(); action("/api/emp_role", {user_id: e.id, role}); };
+}
+/* 👥 Команда в карточке сотрудника (CEO): его лидер, его команда, «Изменить состав» */
+function teamTreeAdmin(uid, depth = 0) {
+  const leads = data.team_leads || {}, byId = Object.fromEntries(data.team.map(x => [x.id, x]));
+  return data.team.filter(x => leads[x.id] === uid).map(x => `<div class="tm-row" style="margin-left:${depth * 16}px;cursor:pointer" data-emp="${x.id}">
+      <div class="ava ava-xs">${avatar(x.id, x.name, x.ava_v)}</div>
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${esc(x.name)}</b><div class="hint" style="font-size:12px">${roleIc(x.role)} ${esc(x.role)}</div></div>
+      <span>${x.icon || ""}</span></div>${depth < 3 ? teamTreeAdmin(x.id, depth + 1) : ""}`).join("");
+}
+function teamCardAdmin(e) {
+  const leads = data.team_leads || {}, lead = data.team.find(x => x.id === leads[e.id]);
+  const n = data.team.filter(x => leads[x.id] === e.id).length;
+  return `<div class="card"><div class="head"><h3>👥 Команда${n ? ` <span class="hint" style="font-size:13px">· ${n}</span>` : ""}</h3>
+      <button class="link" id="ec-team">✏️ Состав</button></div>
+    <div class="hint" style="font-size:13px;margin:-4px 0 6px">⭐ Лидер: ${lead ? `<button class="link" style="font-size:13px;padding:0" data-emp="${lead.id}">${esc(lead.name)}</button>` : "нет"}</div>
+    ${teamTreeAdmin(e.id) || '<div class="hint" style="font-size:13px">В команде пока никого — нажмите «✏️ Состав»</div>'}</div>`;
+}
+function teamSheet(e) {
+  const leads = data.team_leads || {};
+  const up = new Set(); let u = e.id; while (u && !up.has(u)) { up.add(u); u = leads[u]; }  // свой лидер и выше — нельзя
+  const pick = new Set(data.team.filter(x => leads[x.id] === e.id).map(x => x.id));
+  const others = data.team.filter(x => x.id !== e.id).sort((a, b) => (pick.has(b.id) - pick.has(a.id)) || a.name.localeCompare(b.name));
+  const rows = () => others.map(x => { const cur = data.team.find(y => y.id === leads[x.id]); const dis = up.has(x.id);
+    return `<button class="tm-pick ${pick.has(x.id) ? "on" : ""}" data-tp="${x.id}" ${dis ? "disabled" : ""}><span class="ck">${pick.has(x.id) ? "✓" : ""}</span>
+      <div class="ava ava-xs">${avatar(x.id, x.name, x.ava_v)}</div>
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${esc(x.name)}</b><div class="hint" style="font-size:12px">${roleIc(x.role)} ${esc(x.role)}${
+        dis ? " · лидер выше" : cur && cur.id !== e.id ? ` · сейчас у ${esc(cur.name)}` : ""}</div></div></button>`; }).join("");
+  invSheet(`<h3>👥 Команда — ${esc(e.name)}</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Отметьте, кто в его команде. Если человек был у другого лидера — перейдёт сюда.</div>
+    <div id="tp-list">${rows()}</div>${sheetBtns("Сохранить")}`);
+  const bind = () => document.querySelectorAll("#tp-list [data-tp]").forEach(b => b.onclick = () => {
+    const id = +b.dataset.tp; pick.has(id) ? pick.delete(id) : pick.add(id); $("tp-list").innerHTML = rows(); bind(); });
+  bind();
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { invSheetClose(); action("/api/team_set", {leader: e.id, members: [...pick]}); };
 }
 /* Упаковка (ТЗ): выдал (по 150 / по 75) → доставлено → упаковал + брак с фото → отдал доставщику → проверка → оплата */
 const PACK_ST = {given: "🚚 в пути к сотруднику", couriered: "📬 доставлено — ждём «Получено»", delivered: "⏳ упаковывает", reported: "📥 сдано — проверьте", diff: "⚠️ есть разница", ok: "✅ проверено, начислено"};
@@ -3691,6 +3785,7 @@ function renderEmp() {
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button></div>
     <div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>
+    ${teamCardAdmin(e)}
     ${packCardAdmin(e)}
     ${kpiCardAdmin(e)}
     ${dmCard("staff", e.id, "")}
@@ -3721,6 +3816,8 @@ function renderEmp() {
   bindKpiAdmin(e);
   bindPackAdmin(e);
   $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
+  $("ec-team").onclick = () => teamSheet(e);
+  document.querySelectorAll("#emp-body [data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; renderEmp(); window.scrollTo(0, 0); });
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
   bindDm("staff");
   if ($("ec-out")) $("ec-out").onclick = () => {
