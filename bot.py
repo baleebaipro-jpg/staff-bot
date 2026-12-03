@@ -887,6 +887,36 @@ async def grouplink_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                        link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
+async def groupadmin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/groupadmin <ID группы или часть названия> [Telegram ID] — сделать человека админом группы (по умолчанию — себя).
+    Человек сначала должен вернуться в группу (/grouplink). Бот даёт только те права, которые есть у него самого."""
+    m = update.effective_message
+    if not m or not core.is_admin(update.effective_user.id) or update.effective_chat.type != "private":
+        return
+    args = context.args or []
+    if not args:
+        return await m.reply_text("Формат: /groupadmin <ID группы> [Telegram ID человека]\n"
+                                  "Без Telegram ID — сделаю админом вас. Человек должен уже быть в группе.")
+    chats = core.flag_json("known_chats") or {}
+    q, who = args[0], (args[1] if len(args) > 1 else str(update.effective_user.id))
+    cid = q if q.lstrip("-").isdigit() else next((c for c, t in chats.items() if q.lower() in (t or "").lower()), None)
+    if not cid or not who.isdigit():
+        return await m.reply_text("Не понял ID группы или человека. Пример: /groupadmin -100123456789 7573373659")
+    try:
+        me = await context.bot.get_chat_member(int(cid), context.bot.id)
+        rights = {k: bool(getattr(me, k, False)) for k in (
+            "can_manage_chat", "can_delete_messages", "can_manage_video_chats", "can_restrict_members", "can_promote_members",
+            "can_change_info", "can_invite_users", "can_pin_messages", "can_manage_topics", "can_post_stories",
+            "can_edit_stories", "can_delete_stories")}
+        if not rights.get("can_promote_members"):
+            return await m.reply_text("⚠️ У меня нет права «Добавлять администраторов» в этой группе — назначить не могу.")
+        await context.bot.promote_chat_member(int(cid), int(who), **rights)
+        chat = await context.bot.get_chat(int(cid))
+    except TelegramError as e:
+        return await m.reply_text(f"⚠️ Не получилось: {e}\nЧеловек должен сначала вернуться в группу (/grouplink).")
+    await m.reply_text(f"✅ {who} — теперь админ в «{chat.title}» (с теми правами, что есть у меня).")
+
+
 async def bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Когда бота добавляют в группу или канал — сообщить руководителям ID чата."""
     m = update.my_chat_member
@@ -1681,6 +1711,7 @@ def main() -> None:
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("invite", invite_cmd))
     app.add_handler(CommandHandler("grouplink", grouplink_cmd))
+    app.add_handler(CommandHandler("groupadmin", groupadmin_cmd))
     app.add_handler(TypeHandler(Update, note_chat), group=-49)  # запоминать группы, где есть бот
     app.add_handler(CommandHandler("shop_geo_clear", shop_geo_clear))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.LOCATION, shop_location))
