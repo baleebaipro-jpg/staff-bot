@@ -866,11 +866,13 @@ async def grouplink_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not m or not core.is_admin(update.effective_user.id) or update.effective_chat.type != "private":
         return
     chats = core.flag_json("known_chats") or {}
-    q = " ".join(context.args or []).strip()
+    args = context.args or []
+    to = args[-1] if len(args) > 1 and args[-1].isdigit() and not args[-1].startswith("-") else ""  # кому отправить ссылку
+    q = " ".join(args[:-1] if to else args).strip()
     if not q:
         lines = [f"• {t or '—'} — {cid}" for cid, t in chats.items()]
         return await m.reply_text(("Группы, где я есть (которые я видел):\n" + "\n".join(lines) if lines else
-                                   "Пока не знаю групп.") + "\n\nСсылка-приглашение: /grouplink <ID группы>\n"
+                                   "Пока не знаю групп.") + "\n\nСсылка-приглашение: /grouplink <ID группы>\nСразу человеку: /grouplink <ID группы> <его Telegram ID>\n"
                                   "ID есть в моём сообщении «🔔 Меня добавили: …» в этом чате.")
     cid = q if q.lstrip("-").isdigit() else next((c for c, t in chats.items() if q.lower() in (t or "").lower()), None)
     if not cid:
@@ -882,6 +884,13 @@ async def grouplink_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except TelegramError as e:
         return await m.reply_text(f"⚠️ Не получилось: {e}\nНужно, чтобы я был админом группы с правом «Приглашать по ссылке».")
     _remember_chat(chat)
+    if to:  # приглашение сразу человеку в личку (если он хоть раз писал боту)
+        try:
+            await context.bot.send_message(int(to), f"🔗 Вас приглашают в группу «{chat.title}»:\n{link.invite_link}")
+            return await m.reply_text(f"✅ Приглашение в «{chat.title}» отправлено {to} в личку.\nСсылка: {link.invite_link}",
+                                      link_preview_options=LinkPreviewOptions(is_disabled=True))
+        except TelegramError:
+            await m.reply_text(f"⚠️ Не смог написать {to}: он ни разу не запускал этого бота. Перешлите ссылку ему сами 👇")
     await m.reply_text(f"🔗 Ссылка в «{chat.title}» (24 ч, до 10 человек):\n{link.invite_link}\n\n"
                        "Вернитесь по ней и перешлите её тем, кого удалили. После этого можно отозвать: создайте новую.",
                        link_preview_options=LinkPreviewOptions(is_disabled=True))
