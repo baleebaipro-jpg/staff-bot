@@ -845,6 +845,87 @@ async def fine_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, f"🔴 Штраф выписан: {core.name(target)}")
 
 
+def _remember_chat(chat) -> None:
+    """Группы и каналы, где есть бот (для /grouplink — вернуть людей в группу по ссылке)."""
+    if not chat or chat.type not in ("group", "supergroup", "channel"):
+        return
+    known_ = core.flag_json("known_chats") or {}
+    if known_.get(str(chat.id)) != (chat.title or ""):
+        known_[str(chat.id)] = chat.title or ""
+        core.flag_json("known_chats", known_)
+
+
+async def note_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    _remember_chat(update.effective_chat)
+
+
+async def grouplink_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/grouplink — список групп, где есть бот; /grouplink <ID или часть названия> — ссылка-приглашение
+    (если из группы случайно удалили всех людей). Бот должен быть админом с правом «Приглашать по ссылке»."""
+    m = update.effective_message
+    if not m or not core.is_admin(update.effective_user.id) or update.effective_chat.type != "private":
+        return
+    chats = core.flag_json("known_chats") or {}
+    args = context.args or []
+    to = args[-1] if len(args) > 1 and args[-1].isdigit() and not args[-1].startswith("-") else ""  # кому отправить ссылку
+    q = " ".join(args[:-1] if to else args).strip()
+    if not q:
+        lines = [f"• {t or '—'} — {cid}" for cid, t in chats.items()]
+        return await m.reply_text(("Группы, где я есть (которые я видел):\n" + "\n".join(lines) if lines else
+                                   "Пока не знаю групп.") + "\n\nСсылка-приглашение: /grouplink <ID группы>\nСразу человеку: /grouplink <ID группы> <его Telegram ID>\n"
+                                  "ID есть в моём сообщении «🔔 Меня добавили: …» в этом чате.")
+    cid = q if q.lstrip("-").isdigit() else next((c for c, t in chats.items() if q.lower() in (t or "").lower()), None)
+    if not cid:
+        return await m.reply_text("Не нашёл такую группу. Пришлите ID: /grouplink -100…")
+    try:
+        chat = await context.bot.get_chat(int(cid))
+        link = await context.bot.create_chat_invite_link(int(cid), name="return admins", member_limit=10,
+                                                          expire_date=datetime.now(timezone.utc) + timedelta(hours=24))
+    except TelegramError as e:
+        return await m.reply_text(f"⚠️ Не получилось: {e}\nНужно, чтобы я был админом группы с правом «Приглашать по ссылке».")
+    _remember_chat(chat)
+    if to:  # приглашение сразу человеку в личку (если он хоть раз писал боту)
+        try:
+            await context.bot.send_message(int(to), f"🔗 Вас приглашают в группу «{chat.title}»:\n{link.invite_link}")
+            return await m.reply_text(f"✅ Приглашение в «{chat.title}» отправлено {to} в личку.\nСсылка: {link.invite_link}",
+                                      link_preview_options=LinkPreviewOptions(is_disabled=True))
+        except TelegramError:
+            await m.reply_text(f"⚠️ Не смог написать {to}: он ни разу не запускал этого бота. Перешлите ссылку ему сами 👇")
+    await m.reply_text(f"🔗 Ссылка в «{chat.title}» (24 ч, до 10 человек):\n{link.invite_link}\n\n"
+                       "Вернитесь по ней и перешлите её тем, кого удалили. После этого можно отозвать: создайте новую.",
+                       link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+
+async def groupadmin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/groupadmin <ID группы или часть названия> [Telegram ID] — сделать человека админом группы (по умолчанию — себя).
+    Человек сначала должен вернуться в группу (/grouplink). Бот даёт только те права, которые есть у него самого."""
+    m = update.effective_message
+    if not m or not core.is_admin(update.effective_user.id) or update.effective_chat.type != "private":
+        return
+    args = context.args or []
+    if not args:
+        return await m.reply_text("Формат: /groupadmin <ID группы> [Telegram ID человека]\n"
+                                  "Без Telegram ID — сделаю админом вас. Человек должен уже быть в группе.")
+    chats = core.flag_json("known_chats") or {}
+    q, who = args[0], (args[1] if len(args) > 1 else str(update.effective_user.id))
+    cid = q if q.lstrip("-").isdigit() else next((c for c, t in chats.items() if q.lower() in (t or "").lower()), None)
+    if not cid or not who.isdigit():
+        return await m.reply_text("Не понял ID группы или человека. Пример: /groupadmin -100123456789 7573373659")
+    try:
+        me = await context.bot.get_chat_member(int(cid), context.bot.id)
+        rights = {k: bool(getattr(me, k, False)) for k in (
+            "can_manage_chat", "can_delete_messages", "can_manage_video_chats", "can_restrict_members", "can_promote_members",
+            "can_change_info", "can_invite_users", "can_pin_messages", "can_manage_topics", "can_post_stories",
+            "can_edit_stories", "can_delete_stories")}
+        if not rights.get("can_promote_members"):
+            return await m.reply_text("⚠️ У меня нет права «Добавлять администраторов» в этой группе — назначить не могу.")
+        await context.bot.promote_chat_member(int(cid), int(who), **rights)
+        chat = await context.bot.get_chat(int(cid))
+    except TelegramError as e:
+        return await m.reply_text(f"⚠️ Не получилось: {e}\nЧеловек должен сначала вернуться в группу (/grouplink).")
+    await m.reply_text(f"✅ {who} — теперь админ в «{chat.title}» (с теми правами, что есть у меня).")
+
+
 async def bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Когда бота добавляют в группу или канал — сообщить руководителям ID чата."""
     m = update.my_chat_member
@@ -856,6 +937,7 @@ async def bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     kind = {"channel": "канал", "group": "группа", "supergroup": "группа"}.get(chat.type, chat.type)
     role = "администратор ✅" if m.new_chat_member.status == "administrator" else "участник (сделайте админом!)"
     text = f"🔔 Меня добавили: {chat.title}\nТип: {kind}\nРоль: {role}\nID: {chat.id}"
+    _remember_chat(chat)
     for a in config.ADMINS:
         try:
             await context.bot.send_message(a, text)
@@ -1637,6 +1719,9 @@ def main() -> None:
     app.add_handler(CommandHandler(["savdo", "savdo_tovar"], savdo_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("invite", invite_cmd))
+    app.add_handler(CommandHandler("grouplink", grouplink_cmd))
+    app.add_handler(CommandHandler("groupadmin", groupadmin_cmd))
+    app.add_handler(TypeHandler(Update, note_chat), group=-49)  # запоминать группы, где есть бот
     app.add_handler(CommandHandler("shop_geo_clear", shop_geo_clear))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.LOCATION, shop_location))
     app.add_handler(CallbackQueryHandler(savdo_button, pattern=r"^sv:(ok|no|re):\d+$"))

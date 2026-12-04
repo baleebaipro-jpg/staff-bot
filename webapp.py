@@ -23,6 +23,7 @@ import kpi
 import sellers
 import followup
 import crm
+import autoreply
 import msgr
 import tgnumbers
 import posts
@@ -1082,6 +1083,28 @@ def api_crm_templates(uid, data):
     else:
         ok, msg = True, ""
     return jsonify(ok=ok, msg=msg, items=crm.templates())
+
+
+@app.post("/api/crm/autoreplies")
+@need_user(admin=True)
+def api_crm_autoreplies(uid, data):
+    """Автоответы по словам: action = save / toggle / delete / onoff / test (иначе — список)."""
+    a, rid = data.get("action"), int(data.get("id") or 0)
+    ok, msg, extra = True, "", {}
+    if a == "save":
+        ok, msg = autoreply.save(rid, str(data.get("words") or ""), str(data.get("text") or ""),
+                                 list(data.get("accounts") or []), bool(data.get("enabled", True)))
+    elif a == "toggle":
+        ok, msg = autoreply.toggle(rid, bool(data.get("enabled")))
+    elif a == "delete":
+        ok, msg = autoreply.delete(rid)
+    elif a == "onoff":
+        autoreply.set_on(bool(data.get("on")))
+        msg = "Автоответы включены ✅" if data.get("on") else "Автоответы выключены"
+    elif a == "test":
+        extra = autoreply.test(str(data.get("text") or ""))
+    return jsonify(ok=ok, msg=msg, items=autoreply.rules(), accounts=autoreply.accounts(), on=autoreply.is_on(),
+                   error=autoreply.last_error(), **extra)
 
 
 @app.get("/crm/ava/<int:chat>")
@@ -2495,6 +2518,7 @@ PAGE = r"""<!doctype html>
   <div id="view-crm" class="hidden">
     <div class="page-title">💬 Чаты · CRM</div>
     <div class="page-sub">Переписки рабочих Telegram-аккаунтов: удалённые и изменённые сообщения сохраняются.</div>
+    <button class="btn btn-soft" id="crm-auto" style="width:100%;margin-bottom:10px">🤖 Автоответы</button>
     <select id="crm-acc" class="hidden" style="margin-bottom:10px"></select>
     <input id="crm-q" placeholder="🔎 Поиск: имя, @username или текст" style="margin-bottom:10px">
     <div class="quick" id="crm-only" style="margin:0 0 12px"><button data-o="" class="on">Все</button><button data-o="waiting">⏳ Ждут ответа</button>
@@ -6030,7 +6054,7 @@ async function loadCrmChat(silent) {
   $("crm-feed").innerHTML = r.items.map(m => {
     const d = m.at.slice(0, 10), sep = d !== day ? `<div class="crm-day">${d.split("-").reverse().join(".")}</div>` : ""; day = d;
     return sep + `<div class="crm-msg ${m.out ? "out" : ""} ${m.deleted ? "del" : ""}">
-      <div class="who">${m.out ? "🧑‍💼 " + esc(m.from || "Менеджер") + (m.via ? ` <span style="color:var(--muted);font-weight:500">· из CRM: ${esc(m.via)}</span>` : "") : "👤 Клиент"}</div>${crmBody(m)}
+      <div class="who">${m.out ? "🧑‍💼 " + esc(m.from || "Менеджер") + (m.via ? ` <span style="color:var(--muted);font-weight:500">· ${m.via.startsWith("🤖") ? "" : "из CRM: "}${esc(m.via)}</span>` : "") : "👤 Клиент"}</div>${crmBody(m)}
       ${m.edits.map(e => `<div class="old">✏️ было: ${esc(e.old || "—")}</div>`).join("")}
       <div class="meta">${m.edited ? "✏️ изменено · " : ""}${m.at.slice(11, 16)}${m.deleted ? ` · <b style="color:var(--red)">🗑 удалено ${m.deleted.slice(8, 10)}.${m.deleted.slice(5, 7)} ${m.deleted.slice(11, 16)}</b>` : ""}</div></div>`;
   }).join("") || `<div class="empty">Сообщений нет</div>`;
@@ -6153,6 +6177,80 @@ function crmTplEdit(t) {
     if (ok) { await crmLoadTpls({action: "delete", id: t.id}); crmTplSheet(true); } });
 }
 $("crm-tpl").onclick = () => crmTplSheet(false);
+/* 🤖 Автоответы: слова → ответ, бот отвечает клиенту сам (autoreply.py) */
+let arData = null;
+async function arLoad(body = {}) {
+  try { arData = await api("/api/crm/autoreplies", body); if (arData.msg) toast(arData.msg); } catch (e) { toast(e.message); }
+  return arData || {items: [], accounts: [], on: true, error: ""};
+}
+function arAccNames(r, d) {
+  if (!r.accounts.length) return "все аккаунты";
+  return r.accounts.map(id => (d.accounts.find(a => a.user_id === id) || {name: id}).name).join(", ");
+}
+async function arSheet(body) {
+  const d = await arLoad(body);
+  invSheet(`<h3>🤖 Автоответы</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Клиент пишет на рабочий аккаунт — если в сообщении есть слово из правила,
+      бот отвечает от имени аккаунта как живой человек: пару секунд «читает», ставит «прочитано», «печатает…» и отправляет. Ничего не подошло — бот молчит, отвечает менеджер.
+      Одному клиенту одно правило — не чаще раза в 6 ч; если менеджер сам писал клиенту последние 15 мин — бот не вмешивается.</div>
+    <div class="kpi-row"><div class="tt"><b>${d.on ? "🟢 Включены" : "🔴 Выключены"}</b></div>
+      <button class="btn btn-soft" id="ar-onoff" style="padding:6px 12px">${d.on ? "Выключить все" : "Включить"}</button></div>
+    ${d.error ? `<div class="hint" style="font-size:12.5px;color:var(--red);margin:6px 0">⚠️ Последняя ошибка: ${esc(d.error)}</div>` : ""}
+    ${d.items.length ? d.items.map(r => `<div class="kpi-row" style="cursor:pointer;${r.enabled ? "" : "opacity:.5"}" data-ar="${r.id}"><div class="tt">
+        <b>🔑 ${esc(r.words)}</b>
+        <div class="hint" style="font-size:12.5px;white-space:pre-wrap">${esc(r.text.slice(0, 160))}</div>
+        <div class="hint" style="font-size:11.5px">📱 ${esc(arAccNames(r, d))} · ответил: ${r.hits}${r.enabled ? "" : " · выключен"}</div></div>
+        <span>✏️</span></div>`).join("")
+      : `<div class="empty">Правил пока нет. Нажмите «＋ Автоответ».</div>`}
+    <button class="btn btn-main" style="width:100%;margin-top:12px" id="ar-new">＋ Автоответ</button>
+    <button class="btn btn-soft" style="width:100%;margin-top:8px" id="ar-test">🧪 Проверить сообщение</button>
+    <button class="btn btn-soft" style="width:100%;margin-top:8px" id="ar-close">Закрыть</button>`);
+  $("ar-close").onclick = invSheetClose;
+  $("ar-onoff").onclick = () => arSheet({action: "onoff", on: !d.on});
+  $("ar-new").onclick = () => arEdit(null);
+  $("ar-test").onclick = arTest;
+  document.querySelectorAll("[data-ar]").forEach(el => el.onclick = () => arEdit(d.items.find(x => x.id === +el.dataset.ar)));
+}
+function arEdit(r) {
+  const d = arData, sel = new Set(r ? r.accounts : []);
+  invSheet(`<h3>${r ? "✏️ Автоответ" : "＋ Автоответ"}</h3>
+    <div class="hint" style="font-size:12.5px;margin:0 0 4px">Слова через запятую (узб. и рус.). Достаточно части слова: «narx» найдёт и «narxi», и «narxlari».</div>
+    <textarea id="ar-words" rows="2" maxlength="500" placeholder="narx, нарх, цена, сколько стоит">${r ? esc(r.words) : ""}</textarea>
+    <div class="hint" style="font-size:12.5px;margin:6px 0 4px">Ответ клиенту. {имя} — подставится имя клиента.</div>
+    <textarea id="ar-text" rows="6" maxlength="4000" placeholder="Assalomu alaykum, {имя}! Narxlar: ...">${r ? esc(r.text) : ""}</textarea>
+    <div class="hint" style="font-size:12.5px;margin:6px 0 4px">Для каких аккаунтов (ничего не отмечено — для всех):</div>
+    ${d.accounts.length ? d.accounts.map(a => `<label class="kpi-row" style="cursor:pointer"><div class="tt">${a.enabled ? "🟢" : "🔴"} ${esc(a.name)}</div>
+      <input type="checkbox" data-aracc="${a.user_id}" ${sel.has(a.user_id) ? "checked" : ""} style="width:auto;margin:0"></label>`).join("")
+      : `<div class="hint">Рабочие аккаунты не подключены.</div>`}
+    <label class="kpi-row" style="cursor:pointer"><div class="tt"><b>Включён</b></div>
+      <input type="checkbox" id="ar-en" ${!r || r.enabled ? "checked" : ""} style="width:auto;margin:0"></label>
+    ${sheetBtns("Сохранить")}
+    ${r ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="ar-del">Удалить</button>` : ""}`);
+  $("is-cancel").onclick = () => arSheet();
+  $("is-ok").onclick = async () => {
+    const accounts = [...document.querySelectorAll("[data-aracc]")].filter(x => x.checked).map(x => +x.dataset.aracc);
+    const res = await arLoad({action: "save", id: r ? r.id : 0, words: $("ar-words").value, text: $("ar-text").value,
+                              accounts, enabled: $("ar-en").checked});
+    if (res.ok) arSheet();
+  };
+  if (r) $("ar-del").onclick = () => tg.showConfirm("Удалить автоответ?", ok => { if (ok) arSheet({action: "delete", id: r.id}); });
+}
+function arTest() {
+  invSheet(`<h3>🧪 Проверить сообщение</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Напишите, как написал бы клиент — покажу, что ответит бот. Клиентам ничего не уходит.</div>
+    <textarea id="ar-q" rows="3" placeholder="Assalomu alaykum, narxi qancha?"></textarea>
+    <div id="ar-res" style="margin-top:8px"></div>
+    ${sheetBtns("Проверить")}`);
+  $("is-cancel").onclick = () => arSheet();
+  $("is-ok").onclick = async () => {
+    const d = await arLoad({action: "test", text: $("ar-q").value});
+    $("ar-res").innerHTML = d.rule ? `<div class="card" style="padding:10px 12px"><div class="hint" style="font-size:12px">Сработает правило: 🔑 ${esc(d.rule.words)}</div>
+      <div style="white-space:pre-wrap;margin-top:4px">${esc(d.rule.text)}</div></div>`
+      : `<div class="empty">Ни одно правило не подошло — бот промолчит, ответит менеджер.</div>`;
+  };
+}
+$("crm-auto").onclick = () => arSheet();
+
 $("crm-back").onclick = () => show("crm");
 /* Заметки и задачи по клиенту */
 let crmInf = {notes: [], tasks: []};
