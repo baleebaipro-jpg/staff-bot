@@ -120,16 +120,25 @@ def pay(uid: int, sid: int = 0):
     if not rows:
         return False, "Нечего выплачивать."
     total = sum(r["kpi"] for r in rows)
-    d1, d2 = rows[0]["day"], rows[-1]["day"]
-    note = (f"KPI: {rows[0]['type_name']} {_money(rows[0]['amount'])} × {_pct_txt(rows[0]['pct'])}%" if len(rows) == 1
-            else f"KPI: продажи {len(rows)} дн.")
-    ok, msg = core.add_earning(uid, total, d2[:7], note, d1, d2)
-    if not ok:
-        return False, msg
+    # по периодам сотрудника (1–30/31, 11–10, этапы): каждая выплата целиком внутри своего периода
+    start = core.earn_slot(uid)
+    groups = {}
+    for r in rows:
+        k = core.slot_range(start, datetime.strptime(r["day"], "%Y-%m-%d").date())[0]
+        groups.setdefault(k, []).append(r)
     t = core.now().strftime(core.FMT)
+    for k in sorted(groups):
+        g = groups[k]
+        d1, d2 = g[0]["day"], g[-1]["day"]
+        note = (f"KPI: {g[0]['type_name']} {_money(g[0]['amount'])} × {_pct_txt(g[0]['pct'])}%" if len(g) == 1
+                else f"KPI: продажи {len(g)} дн.")
+        ok, msg = core.add_earning(uid, sum(r["kpi"] for r in g), d2[:7], note, d1, d2)
+        if not ok:
+            return False, msg
+        with core.db() as c:
+            eid = c.execute("SELECT MAX(id) FROM earnings WHERE user_id=?", (uid,)).fetchone()[0]
+            c.executemany("UPDATE kpi_sales SET paid_at=?, earning_id=? WHERE id=?", [(t, eid, r["id"]) for r in g])
     with core.db() as c:
-        eid = c.execute("SELECT MAX(id) FROM earnings WHERE user_id=?", (uid,)).fetchone()[0]
-        c.executemany("UPDATE kpi_sales SET paid_at=?, earning_id=? WHERE id=?", [(t, eid, r["id"]) for r in rows])
         L = core.staff_lang(uid)
         core.notify(c, uid, st.s(L, "kpi_paid_msg", k=_money(total)))
     return True, f"KPI выплачен: {_money(total)} сум → в «Foyda»"

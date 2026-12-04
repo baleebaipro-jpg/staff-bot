@@ -96,7 +96,7 @@ def employee(uid: int):
     return e
 
 
-ROLE_CHOICES = ["Менеджер по продажам", "Старший менеджер", "Упаковщик", "Блогер", "Фотограф"]
+ROLE_CHOICES = ["Менеджер по продажам", "Старший менеджер", "Лидер менеджер", "Упаковщик", "Блогер", "Фотограф"]
 OLD_ROLES = {"Сотрудник", "Менеджер", "Продавец", "Кассир", "Админ"}  # всё это — «Менеджер по продажам»
 
 
@@ -500,6 +500,7 @@ def init_db():
     import projects as _projects  # 🔁 повторяющиеся задачи в проектах
     _projects.init()
     migrate_roles()  # должности v2
+    migrate_teams()  # команды: лидер и старшие из config.TEAM_LEADS (один раз)
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -1050,6 +1051,10 @@ def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: st
         if d1 > d2:
             return False, "Дата «с» позже даты «по»."
         month = d2.strftime("%Y-%m")
+        p1, p2 = slot_range(earn_slot(uid), d1.date())
+        if d2.date() > p2:
+            return False, (f"Даты выходят за период сотрудника ({p1:%d.%m}–{p2:%d.%m}). "
+                           "Внесите прибыль отдельно за каждый период.")
     else:
         month = (month or now().strftime("%Y-%m"))[:7]
         try:
@@ -1161,6 +1166,21 @@ def _row_day(r) -> str:
     return (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
+def _row_range(r) -> tuple:
+    """Даты записи (с, по) строками; старые записи «за месяц» — весь месяц."""
+    if r["date_from"]:
+        return r["date_from"], r["date_to"] or r["date_from"]
+    first = datetime.strptime(r["month"] + "-01", "%Y-%m-%d").date()
+    return first.strftime("%Y-%m-%d"), (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _in_slot(r, start: list):
+    """Начало периода сотрудника, в который запись входит ЦЕЛИКОМ (или None, если она выходит за его границы)."""
+    a, b = _row_range(r)
+    d1, d2 = slot_range(start, datetime.strptime(a, "%Y-%m-%d").date())
+    return d1 if b <= d2.strftime("%Y-%m-%d") else None
+
+
 def _is_bonus(r) -> bool:
     if r["kind"]:
         return r["kind"] == "bonus"
@@ -1170,11 +1190,12 @@ def _is_bonus(r) -> bool:
 
 def _by_slot(rows, start: int, lang=None) -> list:
     """Итоги по периодам сотрудника (новые сверху): общий заработок = прибыль от продаж + бонусы этого периода.
-    Каждая запись целиком в одном периоде — по дате её окончания."""
+    В период входят только записи, которые ЦЕЛИКОМ внутри него (записи, выходящие за границы, — никуда)."""
     slots = {}
     for r in rows:
-        day = datetime.strptime(_row_day(r), "%Y-%m-%d").date()
-        d1 = slot_range(start, day)[0]
+        d1 = _in_slot(r, start)
+        if not d1:
+            continue
         k = d1.strftime("%Y-%m-%d")
         m = slots.setdefault(k, {"month": k, "title": slot_title(start, d1, lang), "amount": 0, "sales": 0, "bonus": 0,
                                  "parts": []})
@@ -1238,9 +1259,12 @@ def earnings_of(uid: int, lang: str = None) -> dict:
     by_key = {m["month"]: m for m in months}
     cycle = _cycle(start, c1, by_key, lang)
     prev = _cycle(start, datetime.strptime(cycle[0]["month"], "%Y-%m-%d").date() - timedelta(days=1), by_key, lang)
-    return {"total": sum(r["amount"] for r in rows),
-            "year": sum(r["amount"] for r in rows if _row_day(r).startswith(year)),
-            "count": len(rows), "cycle": cycle,
+    outside = [{"id": r["id"], "amount": r["amount"], "note": r["note"] or "", "bonus": _is_bonus(r),
+                "title": _period_title(*_row_range(r), lang)} for r in rows if not _in_slot(r, start)]
+    inside = [r for r in rows if _in_slot(r, start)]
+    return {"total": sum(r["amount"] for r in inside),
+            "year": sum(r["amount"] for r in inside if _row_day(r).startswith(year)),
+            "count": len(rows), "cycle": cycle, "outside": outside,
             "month_sum": sum(x["amount"] for x in cycle), "month_title": _cycle_title(start, cycle, lang),
             "prev_sum": sum(x["amount"] for x in prev), "prev_title": _cycle_title(start, prev, lang),
             "prev_sales": sum(x["sales"] for x in prev), "prev_bonus": sum(x["bonus"] for x in prev),
@@ -1279,7 +1303,8 @@ def _period_sums(uid: int, a, b, start: list) -> dict:
                          (uid, a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d"))).fetchone()[0]
     sales = bonus = 0
     for r in rows:
-        if a.strftime("%Y-%m-%d") <= _row_day(r) <= b.strftime("%Y-%m-%d"):
+        f, t = _row_range(r)
+        if a.strftime("%Y-%m-%d") <= f and t <= b.strftime("%Y-%m-%d"):  # только целиком внутри периода
             if _is_bonus(r):
                 bonus += r["amount"]
             else:
@@ -1444,6 +1469,79 @@ def report_reminders() -> int:
                 f"• {k}: {', '.join(v)}" for k, v in due.items()) +
                 "\n\nКабинет → Команда → сотрудник → 💵 Foyda → 📊 Отчёт")
     return len(due)
+
+
+# ---------- команды: руководитель (CEO) распределяет сотрудников по командам лидеров ----------
+# Начальные значения — config.TEAM_LEADS {сотрудник: лидер}; изменения из кабинета — flag_json("team_leads") (0 — без лидера).
+
+def team_leads() -> dict:
+    out = {int(k): int(v) for k, v in getattr(config, "TEAM_LEADS", {}).items()}
+    for k, v in (flag_json("team_leads") or {}).items():
+        out[int(k)] = int(v or 0)
+    return {k: v for k, v in out.items() if v and k in config.EMPLOYEES and v in config.EMPLOYEES and k != v}
+
+
+def _ancestors(uid: int, leads: dict) -> set:
+    seen = set()
+    while uid in leads and uid not in seen:
+        seen.add(uid)
+        uid = leads[uid]
+    return seen | {uid}
+
+
+def set_team(leader: int, members) -> tuple:
+    """Состав команды лидера: отмеченные — к нему, снятые — без лидера."""
+    if leader not in config.EMPLOYEES:
+        return False, "Сотрудник не найден."
+    try:
+        members = {int(m) for m in (members or [])}
+    except (TypeError, ValueError):
+        return False, "Неверный список."
+    leads = team_leads()
+    up = _ancestors(leader, leads)  # нельзя взять в команду своего лидера (и выше) — будет круг
+    bad = [name(m) for m in members if m in up]
+    if bad:
+        return False, f"Нельзя: {', '.join(bad)} — лидер(ы) выше по цепочке."
+    m = flag_json("team_leads") or {}
+    for uid in config.EMPLOYEES:
+        if uid in members:
+            m[str(uid)] = leader
+        elif leads.get(uid) == leader:
+            m[str(uid)] = 0
+    flag_json("team_leads", m)
+    return True, f"👥 Команда {name(leader)}: {len(members)} чел."
+
+
+def my_team(uid: int) -> dict:
+    """Лидер сотрудника и его команда (с подкомандами)."""
+    leads = team_leads()
+    kids = {}
+    for k, v in leads.items():
+        kids.setdefault(v, []).append(k)
+
+    L = staff_lang(uid)
+
+    def node(u, depth=0):
+        e = employee(u) or {}
+        sub = [node(k, depth + 1) for k in sorted(kids.get(u, []), key=name)] if depth < 3 else []
+        return {"id": u, "name": name(u), "role": st.role(e.get("role", ""), L), "team": sub,
+                "size": len(sub) + sum(x["size"] for x in sub)}
+    lead = leads.get(uid)
+    return {"lead": {"id": lead, "name": name(lead), "role": st.role((employee(lead) or {}).get("role", ""), L)}
+            if lead else None, "members": node(uid)["team"]}
+
+
+def migrate_teams() -> None:
+    """Один раз: должности «Лидер менеджер» / «Старший менеджер» для команды из config.TEAM_LEADS."""
+    if not flag_once("migrate_team_roles_2026_12"):
+        return
+    leads = {int(k): int(v) for k, v in getattr(config, "TEAM_LEADS", {}).items()}
+    for lead in set(leads.values()):
+        if lead in config.EMPLOYEES:
+            set_role(lead, "Лидер менеджер")
+    for m in leads:
+        if m in config.EMPLOYEES:
+            set_role(m, "Старший менеджер")
 
 
 def earnings_team() -> list:
