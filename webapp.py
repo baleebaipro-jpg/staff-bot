@@ -4505,7 +4505,7 @@ let earnOpen = null, earnKind = "", earnModeOpen = false;
 /* Отчёт «ISH NATIJALARI» в конце каждого этапа (и всего месяца у 2- и 3-этапных): руководитель вписывает дни и прибыль,
    бот считает средний в день и сравнение по шаблону и отправляет в личку + группу Atchet */
 const tgHtml = t => esc(t).replace(/&lt;(\/?b)&gt;/g, "<$1>");
-const RP_FIELDS = [["days", "📆 Ish kunlari (рабочие дни)", "дней"], ["sales", "💎 Asosiy daromad (прибыль от продаж)", "сум"],
+const RP_FIELDS = [["days", "📆 Ish kunlari — дни периода (сразу стоят все дни, можно поправить)", "дней"], ["sales", "💎 Asosiy daromad (прибыль от продаж)", "сум"],
                    ["bonus", "🎁 Bonus", "сум"], ["prev_total", "Прошлый период: общая прибыль", "сум"],
                    ["prev_days", "Прошлый период: рабочие дни", "дней"]];
 function reportSheet(uid, key) {
