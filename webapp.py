@@ -1861,6 +1861,9 @@ PAGE = r"""<!doctype html>
   .emode-btn { border: 1px solid var(--line); border-radius: 14px; background: var(--card2); color: inherit; font: inherit; padding: 10px;
                text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .emode-btn span { font-size: 12px; color: var(--hint); }
+  .own-row { display: flex; gap: 8px; margin-top: 8px; }
+  .own-row label { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--hint); }
+  .own-row input { margin: 4px 0 0; text-align: center; font-size: 16px; padding: 8px 4px; }
   .emode-btn.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.22); }
   .inv { padding: 11px 0; border-top: 1px solid var(--line); }
   .inv-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -4550,7 +4553,13 @@ function earnSheet(uid, keep) {
       <span class="es-ic">📅</span><span style="flex:1;min-width:0">Режим: <b>${esc(x.mode)}</b></span><span class="es-arr">▾</span></summary>
       <div id="ea-modes" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 0 2px">${EARN_MODES.map(([v, t, d]) => {
         const on = x.slot.join(",") === v;
-        return `<button class="emode-btn ${on ? "on" : ""}" data-slot="${v}"><b>${on ? "✅ " : ""}${t}</b><span>${d}</span></button>`; }).join("")}</div></details>
+        return `<button class="emode-btn ${on ? "on" : ""}" data-slot="${v}"><b>${on ? "✅ " : ""}${t}</b><span>${d}</span></button>`; }).join("")}
+        ${(() => { const own = !EARN_MODES.some(([v]) => v === x.slot.join(",")), st = x.slot.concat(["", "", ""]).slice(0, 3);
+          return `<div class="emode-btn ${own ? "on" : ""}" style="grid-column:1/-1;cursor:default">
+            <b>${own ? "✅ " : ""}✏️ Свой период</b><span>Впишите, с какого числа начинается период (или каждый этап) — «по» посчитается само</span>
+            <div class="own-row">${st.map((v, i) => `<label>${i ? `${i + 1}-й этап с` : "С"}<input id="ea-own${i}" inputmode="numeric" maxlength="2" value="${own ? v : i ? "" : x.slot[0]}" placeholder="${i ? "—" : "1"}"></label>`).join("")}</div>
+            <div class="hint" id="ea-own-txt" style="font-size:12.5px;margin:6px 0"></div>
+            <button class="btn btn-main btn-sm" style="width:100%" id="ea-own-save">Сохранить свой период</button></div>`; })()}</div></details>
     ${earnStages(x, "сум", EARN_T.ru, "a" + uid, true)}
     <div class="inv-tiles" style="margin-top:10px">
       <div><b style="color:var(--green)">${money0(x.month_sum, "")}</b><span>этот месяц<br>${esc(x.month_title)}</span></div>
@@ -4590,6 +4599,14 @@ function earnSheet(uid, keep) {
     action("/api/earning", {action: "slot", user_id: uid, slot: b.dataset.slot}).then(() => earnSheet(uid));
   });
   document.querySelector("#inv-sheet .emode").ontoggle = ev => { earnModeOpen = ev.target.open; };
+  const ownDays = () => [...new Set([0, 1, 2].map(i => +$("ea-own" + i).value.replace(/\D/g, "")).filter(d => d >= 1 && d <= 28))].sort((a, b) => a - b);
+  const ownTxt = () => { const d = ownDays(), bad = [0, 1, 2].some(i => { const v = +$("ea-own" + i).value; return $("ea-own" + i).value && (v < 1 || v > 28); });
+    $("ea-own-txt").textContent = bad ? "⚠️ Число — от 1 до 28" : !d.length ? "" : "Будет: " + d.map((a, i) => {
+      const n = d[(i + 1) % d.length], end = n === 1 ? "конец месяца" : (n - 1) + " число";
+      return d.length === 1 && a === 1 ? "с 1 по конец месяца" : `с ${a} по ${end}`; }).join(" · "); };
+  [0, 1, 2].forEach(i => $("ea-own" + i).oninput = ownTxt); ownTxt();
+  $("ea-own-save").onclick = () => { const d = ownDays(); if (!d.length) return toast("Впишите число от 1 до 28");
+    earnModeOpen = false; action("/api/earning", {action: "slot", user_id: uid, slot: d.join(",")}).then(() => earnSheet(uid)); };
   bindStages(() => earnSheet(uid, true));
   $("ea-report").onclick = () => reportSheet(uid);
   $("ea-add").onclick = () => {
