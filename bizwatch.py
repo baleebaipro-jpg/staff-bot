@@ -5,7 +5,8 @@
 - что сообщение (или вся переписка) удалено — с текстом и медиа удалённого;
 - что сообщение изменено — было / стало;
 - что бота отключили от аккаунта.
-Сам бот в этих чатах НИЧЕГО не пишет: такие обновления перехватываются раньше всех остальных обработчиков.
+Сам бот в этих чатах ничего не пишет (такие обновления перехватываются раньше всех остальных обработчиков) —
+кроме автоответов по словам, которые руководитель сам задал в CRM → «🤖 Автоответы» (autoreply.py).
 """
 import io
 import logging
@@ -238,6 +239,8 @@ async def _on_message(m, edited: bool, bot) -> None:
             msgr.on_incoming(chat.id)
         except Exception as e:  # noqa: BLE001
             print("msgr.on_incoming:", e)
+        import autoreply  # ответ по словам из CRM → «🤖 Автоответы» (если правило подошло)
+        await autoreply.handle(bot, m, row, chat_name)
     dur = next((getattr(getattr(m, k, None), "duration", None) for k in ("voice", "audio", "video", "video_note")
                 if getattr(m, k, None)), None)
     if dur:

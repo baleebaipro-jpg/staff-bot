@@ -125,7 +125,7 @@ def messages(conn: str, chat: int, before: int = 0, limit: int = 60) -> dict:
         head = c.execute("SELECT chat_name, chat_username, MAX(CASE WHEN outgoing=0 THEN sent_at END) AS last_in "
                          "FROM biz_messages WHERE conn_id=? AND chat_id=?", (conn, chat)).fetchone()
     items = [{"id": r["msg_id"], "out": bool(r["outgoing"]), "from": r["from_name"],
-              "via": core.name(r["sent_by"]) if r["sent_by"] else "", "dur": r["dur"] or 0, "kind": r["kind"] or "text",
+              "via": ("🤖 Автоответ" if r["sent_by"] == -1 else core.name(r["sent_by"])) if r["sent_by"] else "", "dur": r["dur"] or 0, "kind": r["kind"] or "text",
               "text": r["text"] or "", "at": r["sent_at"], "edited": bool(r["edited"]), "edits": edits.get(r["msg_id"], []),
               "deleted": r["deleted_at"][:16] if r["deleted_at"] else "",
               "media": (f"/crm/media/{conn}/{chat}/{r['msg_id']}?s={_sig(conn, chat, r['msg_id'])}"
