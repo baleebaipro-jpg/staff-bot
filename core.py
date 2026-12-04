@@ -481,6 +481,8 @@ def init_db():
     bizwatch.init()
     import crm  # CRM-мессенджер (просмотр переписок рабочих аккаунтов)
     crm.init()
+    import autoreply  # автоответы клиентам по словам (CRM → 🤖 Автоответы)
+    autoreply.init()
     import msgr  # RADI Chat (приложение Telegram для рабочих аккаунтов)
     msgr.init()
     import tgnumbers  # RADI Chat: рабочие номера на сервере, вход сотрудников по ключу

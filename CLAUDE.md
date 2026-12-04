@@ -112,7 +112,9 @@
   только магазин `SALE_SHOP`, только `SALE_ONLY_PAY` (Uzum Nasiya), товар `SALE_PRODUCT_BARCODE`, бонус `SALE_BONUS_PCT` (если
   «bonus omagan»), подтверждает только `SALE_CONFIRMERS`; «dumi bor» и другие оплаты — ответ «Hojayin sizsiz Eplomayman!!».
 - **Контроль переписок** (Telegram Business, рабочие аккаунты): `bizwatch.py` — удалённые / изменённые сообщения → группа
-  «Bot control» (`BIZ_NOTIFY_CHAT`, темы по аккаунтам `BIZ_NOTIFY_ROUTES`). Бот ничего не удаляет и в бизнес-чатах молчит.
+  «Bot control» (`BIZ_NOTIFY_CHAT`, темы по аккаунтам `BIZ_NOTIFY_ROUTES`). Бот ничего не удаляет и в бизнес-чатах молчит —
+  кроме **автоответов** по словам: `autoreply.py` (таблица `crm_autoreplies`, кабинет → CRM → «🤖 Автоответы», `/api/crm/autoreplies`;
+  одно правило одному клиенту раз в 6 ч, не вмешивается, если менеджер писал последние 15 мин; в CRM — «🤖 Автоответ»).
 - **CRM в кабинете** (переписки рабочих аккаунтов, ответы, голосовые, кружки, заметки, задачи): `crm.py`, `/api/crm/*`.
   RADI Chat / Messenger (отдельное приложение) — `msgr.py`, `tgnumbers.py`, `docs/RADI_MESSENGER.md`.
 - **Фотограф → группы Silver / Bronza** с ценами: `relay.py` (`RELAY_*`).
