@@ -8,15 +8,25 @@
 - одно правило одному клиенту — не чаще раза в REPEAT_HOURS часов;
 - если менеджер сам писал этому клиенту последние ACTIVE_MINUTES минут — бот не вмешивается;
 - на одно сообщение — максимум один ответ (первое подходящее правило сверху).
+
+Как живой человек: бот ждёт несколько секунд («читает»), ставит «прочитано», показывает «печатает…»
+столько, сколько человек набирал бы этот текст, и только потом отправляет. Если за это время менеджер
+ответил сам — бот ничего не отправляет.
 """
+import asyncio
 import json
 import logging
+import random
 from datetime import timedelta
 
 import core
 
 REPEAT_HOURS = 6
 ACTIVE_MINUTES = 15
+# «Как живой человек»: пауза, будто читает (сек), потом «печатает…» по длине ответа
+READ_MIN, READ_MAX = 4, 12
+CHARS_MIN, CHARS_MAX = 5, 8      # скорость набора, символов в секунду
+TYPE_MIN, TYPE_MAX = 3, 25       # сколько секунд показывать «печатает…»
 BOT_SENDER = -1  # biz_messages.sent_by для автоответов (в CRM: «🤖 Автоответ»)
 
 
@@ -147,8 +157,11 @@ def _blocked(c, rule_id: int, conn: str, chat: int) -> bool:
                           "AND COALESCE(sent_by, 0)<>? LIMIT 1", (conn, chat, active, BOT_SENDER)).fetchone())
 
 
+_tasks = set()  # фоновые ответы (чтобы их не убрал сборщик мусора)
+
+
 async def handle(bot, m, owner_row, chat_name: str) -> None:
-    """Вызывается из bizwatch на новое сообщение клиента. Ошибки только в лог — контроль переписок не ломаем."""
+    """Вызывается из bizwatch на новое сообщение клиента: подходит правило — ответ «как человек» в фоне."""
     try:
         if not is_on() or m.chat.type != "private":
             return
@@ -161,14 +174,61 @@ async def handle(bot, m, owner_row, chat_name: str) -> None:
         with core.db() as c:
             if _blocked(c, rule["id"], conn, chat):
                 return
+            # сразу занимаем «раз в 6 ч», чтобы два сообщения подряд не дали два ответа
+            c.execute("INSERT INTO crm_autoreply_log(rule_id, conn_id, chat_id, at) VALUES(?, ?, ?, ?)",
+                      (rule["id"], conn, chat, core.now().strftime(core.FMT)))
+        task = asyncio.get_running_loop().create_task(_deliver(bot, m, owner_row, chat_name, rule))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+    except Exception:  # noqa: BLE001
+        logging.exception("Автоответ: ошибка подбора правила")
+
+
+def _human_delays(reply: str):
+    """(пауза «читает», сколько «печатает») в секундах — как у живого менеджера."""
+    read = random.uniform(READ_MIN, READ_MAX)
+    typing = len(reply) / random.uniform(CHARS_MIN, CHARS_MAX)
+    return read, max(TYPE_MIN, min(TYPE_MAX, typing))
+
+
+def _manager_wrote(conn: str, chat: int, since: str) -> bool:
+    with core.db() as c:
+        return bool(c.execute("SELECT 1 FROM biz_messages WHERE conn_id=? AND chat_id=? AND outgoing=1 AND sent_at>=? "
+                              "AND COALESCE(sent_by, 0)<>? LIMIT 1", (conn, chat, since, BOT_SENDER)).fetchone())
+
+
+async def _deliver(bot, m, owner_row, chat_name: str, rule: dict) -> None:
+    conn, chat = m.business_connection_id, m.chat.id
+    owner_id = owner_row["user_id"] if owner_row else None
+    started = core.now().strftime(core.FMT)
+    try:
         first = _first_name(chat_name)
-        reply = rule["text"].replace("{имя}", first).replace("{ism}", first).replace("{name}", first)
-        sent = await bot.send_message(chat, reply[:4096], business_connection_id=conn)
+        reply = rule["text"].replace("{имя}", first).replace("{ism}", first).replace("{name}", first)[:4096]
+        read, typing = _human_delays(reply)
+        await asyncio.sleep(read)  # «увидел сообщение»
+        try:  # две галочки «прочитано» (если у бота есть право читать сообщения)
+            await bot.do_api_request("readBusinessMessage", api_kwargs={
+                "business_connection_id": conn, "chat_id": chat, "message_id": m.message_id})
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(random.uniform(1.0, 2.5))
+        left = typing
+        while left > 0:  # «печатает…» (Telegram держит его ~5 с — повторяем)
+            if _manager_wrote(conn, chat, started):
+                return  # менеджер ответил сам — бот молчит
+            try:
+                await bot.send_chat_action(chat, "typing", business_connection_id=conn)
+            except Exception:  # noqa: BLE001
+                pass
+            step = min(4.0, left)
+            await asyncio.sleep(step)
+            left -= step
+        if _manager_wrote(conn, chat, started):
+            return
+        sent = await bot.send_message(chat, reply, business_connection_id=conn)
         t = core.now().strftime(core.FMT)
         import bizwatch
         with core.db() as c:
-            c.execute("INSERT INTO crm_autoreply_log(rule_id, conn_id, chat_id, at) VALUES(?, ?, ?, ?)",
-                      (rule["id"], conn, chat, t))
             c.execute("UPDATE crm_autoreplies SET hits=COALESCE(hits, 0)+1, last_at=? WHERE id=?", (t, rule["id"]))
             c.execute("INSERT INTO biz_messages(conn_id, chat_id, msg_id, chat_name, chat_username, from_id, from_name, "
                       "outgoing, kind, text, file_id, sent_at, edited, sent_by) VALUES(?, ?, ?, ?, ?, ?, ?, 1, 'text', ?, NULL, ?, 0, ?) "
