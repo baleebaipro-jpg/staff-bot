@@ -3977,8 +3977,19 @@ function bindInvest() {
 }
 
 /* ---------- формы досрочного выхода ---------- */
+/* Фоновое обновление (раз в 30 с) — только когда человек ничего не делает: не открыто окно, не печатает,
+   и последнюю минуту не было нажатий — иначе формы сбрасывались и кабинет «перескакивал». */
+let lastTouch = Date.now();
+["pointerdown", "keydown", "input", "touchstart", "scroll"].forEach(ev => document.addEventListener(ev, () => { lastTouch = Date.now(); }, true));
+function bgLoad() {
+  const a = document.activeElement, typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  const sheet = !$("inv-sheet-bg").classList.contains("hidden");
+  const unsaved = [...document.querySelectorAll("textarea, input[type=text], input:not([type])")].some(el => el.offsetParent && el.value && !el.readOnly && el.defaultValue !== el.value);
+  if (typing || sheet || unsaved || Date.now() - lastTouch < 60000 || document.hidden) return;
+  load();
+}
 function invSheet(html) { $("inv-sheet").innerHTML = html; $("inv-sheet-bg").classList.remove("hidden"); }
-function invSheetClose() { $("inv-sheet-bg").classList.add("hidden"); $("inv-sheet").innerHTML = ""; }
+function invSheetClose() { $("inv-sheet-bg").classList.add("hidden"); $("inv-sheet").innerHTML = ""; if (typeof earnOpen !== "undefined") earnOpen = null; }
 $("inv-sheet-bg").onclick = ev => { if (ev.target.id === "inv-sheet-bg") invSheetClose(); };
 const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px">
   <button class="btn btn-soft" id="is-cancel">Отмена</button><button class="btn btn-main" id="is-ok">${ok}</button></div>`;
@@ -4497,7 +4508,7 @@ function renderEarnAdmin() {
         <span>сейчас: ${money0(x.cur, "сум")}</span></div></div>
       <b style="color:var(--green);white-space:nowrap">${money0(x.total, "сум")}</b></div>`).join("");
   document.querySelectorAll("[data-earnemp]").forEach(r => r.onclick = () => earnSheet(+r.dataset.earnemp));
-  if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden")) earnSheet(earnOpen, true);
+  if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden") && $("ea-add")) earnSheet(earnOpen, true);  // только если открыто именно окно Foyda
 }
 const EARN_MODES = [["1", "1–30/31", "весь месяц"], ["11", "11–10", "с 11 по 10 число"],
                     ["10,26", "2 этапа", "10–25 · 26–9"], ["1,11,21", "3 этапа", "1–10 · 11–20 · 21–31"]];
@@ -4713,7 +4724,7 @@ async function appLogin() {
     const poll = async () => {
       let s; try { s = await (await fetch("/api/app/login_check", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({code: r.code, platform: APP})})).json(); } catch (e) { s = {status: "wait"}; }
-      if (s.status === "ok") { appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(() => load(), 30000); return; }
+      if (s.status === "ok") { appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(bgLoad, 30000); return; }
       if (s.status === "expired" || Date.now() - started > 9 * 60000) { $("al-st").textContent = "Kod eskirdi — qayta bosing / Код устарел — нажмите ещё раз"; return; }
       setTimeout(poll, 2000);
     };
@@ -6588,12 +6599,12 @@ $("f-add").onclick = () => {
     .then(() => { $("f-reason").value = ""; $("f-amount").value = ""; }));
 };
 
-if (IS_APP) { if (appToken.get()) { load(true); setInterval(() => load(), 30000); } else appLogin(); }
+if (IS_APP) { if (appToken.get()) { load(true); setInterval(bgLoad, 30000); } else appLogin(); }
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
   "Open your account from the bot: tap «🏠» below, then «🏠 Open account» in the bot's message — or the «Kabinet» button left of the input field.";
-else { load(true); setInterval(() => load(), 30000); }  // при открытии — свежие данные из BILLZ
+else { load(true); setInterval(bgLoad, 30000); }  // при открытии — свежие данные из BILLZ
 </script>
 </body>
 </html>
