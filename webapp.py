@@ -1861,6 +1861,11 @@ PAGE = r"""<!doctype html>
   .emode-btn { border: 1px solid var(--line); border-radius: 14px; background: var(--card2); color: inherit; font: inherit; padding: 10px;
                text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .emode-btn span { font-size: 12px; color: var(--hint); }
+  .per-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .per-row > span:first-child { width: 72px; flex: none; font-size: 13px; font-weight: 600; }
+  .per-row label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--hint); flex: none; }
+  .per-row input { width: 64px; margin: 0; text-align: center; font-size: 16px; padding: 8px 4px; }
+  .per-row .per-to { font-size: 13px; color: var(--hint); flex: 1; min-width: 0; }
   .own-row { display: flex; gap: 8px; margin-top: 8px; }
   .own-row label { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--hint); }
   .own-row input { margin: 4px 0 0; text-align: center; font-size: 16px; padding: 8px 4px; }
@@ -4510,9 +4515,10 @@ function renderEarnAdmin() {
   document.querySelectorAll("[data-earnemp]").forEach(r => r.onclick = () => earnSheet(+r.dataset.earnemp));
   if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden") && $("ea-add")) earnSheet(earnOpen, true);  // только если открыто именно окно Foyda
 }
-const EARN_MODES = [["1", "1–30/31", "весь месяц"], ["11", "11–10", "с 11 по 10 число"],
-                    ["10,26", "2 этапа", "10–25 · 26–9"], ["1,11,21", "3 этапа", "1–10 · 11–20 · 21–31"]];
-let earnOpen = null, earnKind = "", earnModeOpen = false;
+let earnOpen = null, earnKind = "", earnModeOpen = false, earnPerN = 1, earnPerDays = [1], earnPerUid = null;
+const PER_DEF = {1: [1], 2: [10, 26], 3: [1, 11, 21]};  // что подставить, когда выбрали число этапов
+const perWords = d => d.length === 1 ? (d[0] === 1 ? "с 1 по конец месяца" : `с ${d[0]} по ${d[0] - 1} число след. месяца · 30–31 дн.`) : d.map((a, i) => {
+  const n = d[(i + 1) % d.length]; return `${a}–${n === 1 ? "конец" : n - 1}`; }).join(" · ");
 /* Отчёт «ISH NATIJALARI» в конце каждого этапа (и всего месяца у 2- и 3-этапных): руководитель вписывает дни и прибыль,
    бот считает средний в день и сравнение по шаблону и отправляет в личку + группу Atchet */
 const tgHtml = t => esc(t).replace(/&lt;(\/?b)&gt;/g, "<$1>");
@@ -4553,6 +4559,7 @@ function reportSheet(uid, key) {
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
   earnOpen = uid;
+  if (!keep || earnPerUid !== uid) { earnPerUid = uid; earnPerN = x.slot.length; earnPerDays = [...x.slot]; }
   const prev = keep ? {a: $("ea-amount") && $("ea-amount").value, f: $("ea-from") && $("ea-from").value,
                        t: $("ea-to") && $("ea-to").value, d: $("ea-day") && $("ea-day").value,
                        n: $("ea-note") && $("ea-note").value} : {};
@@ -4561,16 +4568,19 @@ function earnSheet(uid, keep) {
   const bonus = earnKind === "bonus";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
     <details class="emode" ${earnModeOpen ? "open" : ""}><summary>
-      <span class="es-ic">📅</span><span style="flex:1;min-width:0">Режим: <b>${esc(x.mode)}</b></span><span class="es-arr">▾</span></summary>
-      <div id="ea-modes" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 0 2px">${EARN_MODES.map(([v, t, d]) => {
-        const on = x.slot.join(",") === v;
-        return `<button class="emode-btn ${on ? "on" : ""}" data-slot="${v}"><b>${on ? "✅ " : ""}${t}</b><span>${d}</span></button>`; }).join("")}
-        ${(() => { const own = !EARN_MODES.some(([v]) => v === x.slot.join(",")), st = x.slot.concat(["", "", ""]).slice(0, 3);
-          return `<div class="emode-btn ${own ? "on" : ""}" style="grid-column:1/-1;cursor:default">
-            <b>${own ? "✅ " : ""}✏️ Свой период</b><span>Впишите, с какого числа начинается период (или каждый этап) — «по» посчитается само</span>
-            <div class="own-row">${st.map((v, i) => `<label>${i ? `${i + 1}-й этап с` : "С"}<input id="ea-own${i}" inputmode="numeric" maxlength="2" value="${own ? v : i ? "" : x.slot[0]}" placeholder="${i ? "—" : "1"}"></label>`).join("")}</div>
-            <div class="hint" id="ea-own-txt" style="font-size:12.5px;margin:6px 0"></div>
-            <button class="btn btn-main btn-sm" style="width:100%" id="ea-own-save">Сохранить свой период</button></div>`; })()}</div></details>
+      <span class="es-ic">📅</span><span style="flex:1;min-width:0">Период: <b>${x.slot.length === 1 ? "1 этап" : x.slot.length + " этапа"}</b>
+        <div class="hint" style="font-size:12px">${esc(perWords(x.slot))}</div></span><span class="es-arr">▾</span></summary>
+      <div style="padding-top:10px">
+        <div class="f-lbl" style="margin-top:0">1. Сколько этапов в месяце</div>
+        <div class="seg" style="margin:0 0 10px" id="ea-pn">${[1, 2, 3].map(n => `<button data-pn="${n}" class="${earnPerN === n ? "on" : ""}">${n === 1 ? "1 этап" : n + " этапа"}</button>`).join("")}</div>
+        <div class="f-lbl">2. С какого числа начинается ${earnPerN === 1 ? "период" : "каждый этап"}</div>
+        <div id="ea-prows">${Array.from({length: earnPerN}, (_, i) => `<div class="per-row"><span>${earnPerN === 1 ? "Период" : i + 1 + "-й этап"}</span>
+          <label>с<input id="ea-p${i}" inputmode="numeric" maxlength="2" value="${earnPerDays[i] || ""}"></label>
+          <span class="per-to" id="ea-pto${i}"></span></div>`).join("")}</div>
+        <div class="hint" id="ea-pwarn" style="font-size:12.5px;margin:4px 0 8px"></div>
+        <button class="btn btn-main" style="width:100%" id="ea-psave">Сохранить период</button>
+        <div class="hint" style="font-size:12px;margin-top:6px">Число — от 1 до 28. «По» считается само: до дня перед началом следующего этапа.</div>
+      </div></details>
     ${earnStages(x, "сум", EARN_T.ru, "a" + uid, true)}
     <div class="inv-tiles" style="margin-top:10px">
       <div><b style="color:var(--green)">${money0(x.month_sum, "")}</b><span>этот месяц<br>${esc(x.month_title)}</span></div>
@@ -4604,19 +4614,22 @@ function earnSheet(uid, keep) {
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
-  document.querySelectorAll("#ea-modes [data-slot]").forEach(b => b.onclick = () => {
-    if (b.dataset.slot === x.slot.join(",")) return;
-    earnModeOpen = false;
-    action("/api/earning", {action: "slot", user_id: uid, slot: b.dataset.slot}).then(() => earnSheet(uid));
-  });
   document.querySelector("#inv-sheet .emode").ontoggle = ev => { earnModeOpen = ev.target.open; };
-  const ownDays = () => [...new Set([0, 1, 2].map(i => +$("ea-own" + i).value.replace(/\D/g, "")).filter(d => d >= 1 && d <= 28))].sort((a, b) => a - b);
-  const ownTxt = () => { const d = ownDays(), bad = [0, 1, 2].some(i => { const v = +$("ea-own" + i).value; return $("ea-own" + i).value && (v < 1 || v > 28); });
-    $("ea-own-txt").textContent = bad ? "⚠️ Число — от 1 до 28" : !d.length ? "" : "Будет: " + d.map((a, i) => {
-      const n = d[(i + 1) % d.length], end = n === 1 ? "конец месяца" : (n - 1) + " число";
-      return d.length === 1 && a === 1 ? "с 1 по конец месяца" : `с ${a} по ${end}`; }).join(" · "); };
-  [0, 1, 2].forEach(i => $("ea-own" + i).oninput = ownTxt); ownTxt();
-  $("ea-own-save").onclick = () => { const d = ownDays(); if (!d.length) return toast("Впишите число от 1 до 28");
+  document.querySelectorAll("#ea-pn [data-pn]").forEach(b => b.onclick = () => {
+    const n = +b.dataset.pn; if (n === earnPerN) return;
+    earnPerN = n; earnPerDays = x.slot.length === n ? [...x.slot] : PER_DEF[n].slice(); earnSheet(uid, true); });
+  const perRead = () => Array.from({length: earnPerN}, (_, i) => $("ea-p" + i).value.replace(/\D/g, ""));
+  const perShow = () => {
+    earnPerDays = perRead().map(v => v ? +v : "");
+    const d = earnPerDays, ok = d.every(v => v >= 1 && v <= 28), uniq = new Set(d).size === d.length;
+    const srt = [...d].sort((a, b) => a - b);
+    d.forEach((v, i) => { const j = srt.indexOf(v), nx = srt[(j + 1) % srt.length];
+      $("ea-pto" + i).textContent = !(v >= 1 && v <= 28) || !uniq ? "" : nx === 1 ? "по конец месяца" : nx <= v ? `по ${nx - 1} число след. месяца` : `по ${nx - 1} число`; });
+    $("ea-pwarn").textContent = !ok ? "⚠️ Впишите числа от 1 до 28" : !uniq ? "⚠️ Числа этапов не должны повторяться" : "";
+    return ok && uniq ? srt : null; };
+  for (let i = 0; i < earnPerN; i++) $("ea-p" + i).oninput = perShow;
+  perShow();
+  $("ea-psave").onclick = () => { const d = perShow(); if (!d) return toast("Проверьте числа");
     earnModeOpen = false; action("/api/earning", {action: "slot", user_id: uid, slot: d.join(",")}).then(() => earnSheet(uid)); };
   bindStages(() => earnSheet(uid, true));
   $("ea-report").onclick = () => reportSheet(uid);
