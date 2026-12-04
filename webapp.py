@@ -4565,6 +4565,12 @@ function earnSheet(uid, keep) {
       <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
     <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
+    ${(x.outside || []).length ? `<details class="emode" style="margin-top:12px;border-color:rgba(251,191,36,.5)" open><summary><span class="es-ic">⚠️</span>
+      <span style="flex:1;min-width:0">Не входят в периоды: ${x.outside.length}<div class="hint" style="font-size:12px">Даты выходят за границы периода — в прибыль месяца не считаются, сотрудник их не видит. Удалите и внесите заново по периодам.</div></span>
+      <span class="es-arr">▾</span></summary><div style="padding-top:6px">${x.outside.map(p => `<div class="pmeta" style="justify-content:space-between;align-items:center;gap:6px;margin:4px 0;font-size:12.5px">
+        <span style="flex:1;min-width:0">${p.bonus ? "🎁" : "💰"} ${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}</span>
+        <span style="white-space:nowrap">+${money0(p.amount, "сум")}</span>
+        <button class="btn btn-soft btn-sm" style="padding:2px 8px" data-delearn="${p.id}">✕</button></div>`).join("")}</div></details>` : ""}
     <button class="btn btn-main" style="width:100%;margin-top:12px" id="ea-report">📊 Отчёт «ISH NATIJALARI» — пост в группу и личку</button>
     <details class="emode" style="margin-top:12px"><summary><span class="es-ic">🗂</span><span style="flex:1">История периодов</span><span class="es-arr">▾</span></summary>
       <div style="padding-top:6px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div></details>

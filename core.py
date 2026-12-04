@@ -1051,6 +1051,10 @@ def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: st
         if d1 > d2:
             return False, "Дата «с» позже даты «по»."
         month = d2.strftime("%Y-%m")
+        p1, p2 = slot_range(earn_slot(uid), d1.date())
+        if d2.date() > p2:
+            return False, (f"Даты выходят за период сотрудника ({p1:%d.%m}–{p2:%d.%m}). "
+                           "Внесите прибыль отдельно за каждый период.")
     else:
         month = (month or now().strftime("%Y-%m"))[:7]
         try:
@@ -1162,6 +1166,21 @@ def _row_day(r) -> str:
     return (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
+def _row_range(r) -> tuple:
+    """Даты записи (с, по) строками; старые записи «за месяц» — весь месяц."""
+    if r["date_from"]:
+        return r["date_from"], r["date_to"] or r["date_from"]
+    first = datetime.strptime(r["month"] + "-01", "%Y-%m-%d").date()
+    return first.strftime("%Y-%m-%d"), (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _in_slot(r, start: list):
+    """Начало периода сотрудника, в который запись входит ЦЕЛИКОМ (или None, если она выходит за его границы)."""
+    a, b = _row_range(r)
+    d1, d2 = slot_range(start, datetime.strptime(a, "%Y-%m-%d").date())
+    return d1 if b <= d2.strftime("%Y-%m-%d") else None
+
+
 def _is_bonus(r) -> bool:
     if r["kind"]:
         return r["kind"] == "bonus"
@@ -1171,11 +1190,12 @@ def _is_bonus(r) -> bool:
 
 def _by_slot(rows, start: int, lang=None) -> list:
     """Итоги по периодам сотрудника (новые сверху): общий заработок = прибыль от продаж + бонусы этого периода.
-    Каждая запись целиком в одном периоде — по дате её окончания."""
+    В период входят только записи, которые ЦЕЛИКОМ внутри него (записи, выходящие за границы, — никуда)."""
     slots = {}
     for r in rows:
-        day = datetime.strptime(_row_day(r), "%Y-%m-%d").date()
-        d1 = slot_range(start, day)[0]
+        d1 = _in_slot(r, start)
+        if not d1:
+            continue
         k = d1.strftime("%Y-%m-%d")
         m = slots.setdefault(k, {"month": k, "title": slot_title(start, d1, lang), "amount": 0, "sales": 0, "bonus": 0,
                                  "parts": []})
@@ -1239,9 +1259,12 @@ def earnings_of(uid: int, lang: str = None) -> dict:
     by_key = {m["month"]: m for m in months}
     cycle = _cycle(start, c1, by_key, lang)
     prev = _cycle(start, datetime.strptime(cycle[0]["month"], "%Y-%m-%d").date() - timedelta(days=1), by_key, lang)
-    return {"total": sum(r["amount"] for r in rows),
-            "year": sum(r["amount"] for r in rows if _row_day(r).startswith(year)),
-            "count": len(rows), "cycle": cycle,
+    outside = [{"id": r["id"], "amount": r["amount"], "note": r["note"] or "", "bonus": _is_bonus(r),
+                "title": _period_title(*_row_range(r), lang)} for r in rows if not _in_slot(r, start)]
+    inside = [r for r in rows if _in_slot(r, start)]
+    return {"total": sum(r["amount"] for r in inside),
+            "year": sum(r["amount"] for r in inside if _row_day(r).startswith(year)),
+            "count": len(rows), "cycle": cycle, "outside": outside,
             "month_sum": sum(x["amount"] for x in cycle), "month_title": _cycle_title(start, cycle, lang),
             "prev_sum": sum(x["amount"] for x in prev), "prev_title": _cycle_title(start, prev, lang),
             "prev_sales": sum(x["sales"] for x in prev), "prev_bonus": sum(x["bonus"] for x in prev),
@@ -1280,7 +1303,8 @@ def _period_sums(uid: int, a, b, start: list) -> dict:
                          (uid, a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d"))).fetchone()[0]
     sales = bonus = 0
     for r in rows:
-        if a.strftime("%Y-%m-%d") <= _row_day(r) <= b.strftime("%Y-%m-%d"):
+        f, t = _row_range(r)
+        if a.strftime("%Y-%m-%d") <= f and t <= b.strftime("%Y-%m-%d"):  # только целиком внутри периода
             if _is_bonus(r):
                 bonus += r["amount"]
             else:
