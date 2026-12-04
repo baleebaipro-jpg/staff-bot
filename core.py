@@ -1122,12 +1122,14 @@ def set_earn_slot(uid: int, starts):
     if not employee(uid):
         return False, "Сотрудник не найден."
     days = _clean_starts(starts)
-    if days not in [m[0] for m in EARN_MODES]:
-        return False, "Выберите режим из списка."
+    if not days:  # свой период: числа начала этапов 1–28, до 3 этапов
+        return False, "Впишите число от 1 до 28 (с какого числа начинается период)."
+    if len(days) > 3:
+        return False, "Не больше 3 этапов."
     m = flag_json("earn_periods") or {}
     m[str(uid)] = days
     flag_json("earn_periods", m)
-    return True, f"{name(uid)}: режим — {dict((str(k), t) for k, t in EARN_MODES)[str(days)]}"
+    return True, f"{name(uid)}: режим — {dict((str(k), t) for k, t in EARN_MODES).get(str(days), 'свой: ' + slot_words(days))}"
 
 
 def _next_month(d):
@@ -1268,7 +1270,7 @@ def earnings_of(uid: int, lang: str = None) -> dict:
             "month_sum": sum(x["amount"] for x in cycle), "month_title": _cycle_title(start, cycle, lang),
             "prev_sum": sum(x["amount"] for x in prev), "prev_title": _cycle_title(start, prev, lang),
             "prev_sales": sum(x["sales"] for x in prev), "prev_bonus": sum(x["bonus"] for x in prev),
-            "mode": next((t for k, t in EARN_MODES if k == start), slot_words(start)),
+            "mode": next((t for k, t in EARN_MODES if k == start), "Свой: " + slot_words(start)),
             "last": months[0]["title"] if months else "",
             "months": months,
             "slot": start, "slot_words": slot_words(start),
