@@ -1365,7 +1365,7 @@ def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_tot
     who = "Menejer" if "менеджер" in (emp.get("role") or "").lower() else "Xodim"
     first = (emp.get("name") or name(uid)).split()[0]
     dt = lambda x: f"{x.day}-{MONTHS_UZ_GEN[x.month - 1]}"
-    line = "━━━━━━━━━━━━━━━━━━"
+    line = "━━━━━━━━━━━━━━"
     total = sales + bonus
     avg = total / days if days else 0
     head = "🌟 <b>ISH NATIJALARI</b> 🌟"
@@ -1419,10 +1419,13 @@ def report_form(uid: int, key: str = "", vals: dict = None) -> dict:
         for st_day in start:
             a1 = slot_range(start, per["from"].replace(day=st_day))[0]  # per["from"] — начало месяца сотрудника
             stage_days += _num(_sent_rec(sent_all, f"{uid}:s:{a1:%Y-%m-%d}").get("days"))
-    f = {"days": sent.get("days") or s["days"] or stage_days or "", "sales": sent.get("sales", s["sales"]),
+    # рабочие дни по умолчанию — все дни периода (сотрудник получает за весь период); руководитель может поправить
+    cal = (per["to"] - per["from"]).days + 1
+    pcal = (pv["to"] - pv["from"]).days + 1
+    f = {"days": sent.get("days") or stage_days or cal, "sales": sent.get("sales", s["sales"]),
          "bonus": sent.get("bonus", s["bonus"]),
          "prev_total": sent.get("prev_total", psent.get("total") or ps["total"]),
-         "prev_days": sent.get("prev_days", psent.get("days") or ps["days"] or "")}
+         "prev_days": sent.get("prev_days", psent.get("days") or pcal)}
     for k, v in (vals or {}).items():
         if k in f and v is not None:
             f[k] = v
