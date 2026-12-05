@@ -111,7 +111,7 @@ def client(uid: int, cid: int):
     debts = [_debt_row(s, paid, pts, r) for s in ok if (s["debt_amount"] or 0) > 0]
     fb = shop.frozen_bonuses(int(cid))
     return {"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": r["note"] or "",
-            "since": _dmy(r["created_at"]), "in_bot": bool(bot),
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
             "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
@@ -134,8 +134,11 @@ def save_client(uid: int, d: dict):
     name = str(d.get("name") or "").strip()[:80]
     phone = shop._phone(d.get("phone"))
     note = str(d.get("note") or "").strip()[:1000]
+    birth = shop.birth_iso(d.get("birth"))
     if len(shop._tail(phone)) < 9:
         return False, "Введите номер полностью.", None
+    if not birth and (not d.get("id") or d.get("birth")):
+        return False, "Выберите дату рождения.", None
     with core.db() as c:
         other = c.execute("SELECT id FROM shop_clients WHERE phone LIKE ?", ("%" + shop._tail(phone),)).fetchone()
         if d.get("id"):
@@ -144,12 +147,13 @@ def save_client(uid: int, d: dict):
                 return False, "Клиент не найден.", None
             if other and other["id"] != cid:
                 return False, "Этот номер уже у другого клиента.", None
-            c.execute("UPDATE shop_clients SET name=?, phone=?, note=? WHERE id=?", (name or None, phone, note, cid))
+            c.execute("UPDATE shop_clients SET name=?, phone=?, note=?, birth=COALESCE(NULLIF(?, ''), birth) WHERE id=?",
+                      (name or None, phone, note, birth, cid))
             return True, "✅ Клиент сохранён", cid
         if other:
             return False, "Клиент с этим номером уже есть.", other["id"]
         cid = shop._client_id(c, phone, name)
-        c.execute("UPDATE shop_clients SET note=? WHERE id=?", (note, cid))
+        c.execute("UPDATE shop_clients SET note=?, birth=? WHERE id=?", (note, birth, cid))
     return True, "✅ Клиент добавлен", cid
 
 

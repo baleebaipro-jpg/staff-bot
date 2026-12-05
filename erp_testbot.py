@@ -83,7 +83,7 @@ def _user(uid: int):
 
 def _lang(uid: int) -> str:
     u = _user(uid)
-    return u["lang"] if u and u.get("lang") in T else "uz"
+    return u["lang"] if u and u.get("lang") in T else ("ru" if u and u.get("lang") == "en" else "uz")
 
 
 def _money(v, lang) -> str:
@@ -360,6 +360,17 @@ def check_init(init_data: str):
         return None
 
 
+APP_LANGS = ("uz", "ru", "en")
+TEST_BIRTH = "1999-01-10"  # у кого в ERP нет даты рождения — тестовая (решение владельца)
+
+
+def set_lang(uid: int, lang: str) -> bool:
+    if lang not in APP_LANGS:
+        return False
+    with core.db() as c:
+        return c.execute("UPDATE erp_test_users SET lang=? WHERE user_id=?", (lang, uid)).rowcount > 0
+
+
 def me_data(uid: int) -> dict:
     """Всё для мини-приложения одним запросом — только из базы RADI ERP."""
     import erp_clients
@@ -367,7 +378,7 @@ def me_data(uid: int) -> dict:
     t0 = time.perf_counter()
     u = _user(uid)
     if not u:
-        return {"linked": False, "lang": "uz"}
+        return {"linked": False, "lang": "uz", "slides": _slides()}
     cid = u["client_id"]
     month = core.now().strftime("%Y-%m")
     with core.db() as c:
@@ -383,7 +394,9 @@ def me_data(uid: int) -> dict:
     fb = shop.frozen_bonuses(cid)
     debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
     debts = [d for d in debts if d["state"] != "paid"]
-    res = {"linked": True, "lang": u["lang"] if u["lang"] in T else "uz", "name": (cl["name"] if cl else "") or "",
+    birth = (cl["birth"] if cl and "birth" in cl.keys() else "") or TEST_BIRTH
+    res = {"linked": True, "lang": u["lang"] if u["lang"] in APP_LANGS else "uz", "name": (cl["name"] if cl else "") or "",
+           "birth": _date(birth)[:5], "slides": _slides(),
            "phone": u["phone"] or "", "points": shop.loyalty_balance(cid),
            "frozen": sum(b["amount"] for b in fb), "frozen_until": _date(fb[0]["unfreeze_at"]) if fb else "",
            "total": sum(net(r) for r in rows), "count": sum(1 for r in rows if r["status"] == "ok"),
@@ -399,53 +412,145 @@ def me_data(uid: int) -> dict:
     return res
 
 
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>XUPING Bonus TEST</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+def _slides() -> list:
+    try:
+        import erp_slides
+        return erp_slides.slides(active_only=True)
+    except Exception:  # noqa: BLE001
+        return []
+
+# Кабинет клиента: светлая «девичья» тема RADI jewelry в стиле iOS (стекло, мягкие тени, тонкие линейные иконки).
+PAGE = r"""<!doctype html><html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>RADI jewelry</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#07060d;color:#f4f1ff;
- background-image:radial-gradient(circle at 85% -10%,rgba(139,92,246,.35),transparent 50%)}
-.w{max-width:520px;margin:0 auto;padding:16px 14px 40px}.top{display:flex;justify-content:space-between;align-items:center;margin:6px 2px 14px}
-h1{font-size:24px;margin:0}.tag{font-size:11px;font-weight:800;padding:4px 9px;border-radius:99px;background:rgba(52,211,153,.16);color:#34d399}
-.card{background:rgba(255,255,255,.05);border:1px solid rgba(167,139,250,.2);border-radius:20px;padding:16px;margin-bottom:12px}
-.big{background:linear-gradient(135deg,#7c3aed,#4f46e5);border:none}.big .l{opacity:.85;font-size:13px}.big b{font-size:34px;display:block;margin-top:4px}
-.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g2 .card{margin:0}.l{color:#a79fc6;font-size:12.5px}.v{font-size:19px;font-weight:800;margin-top:4px}
-.h{font-weight:800;font-size:17px;margin:18px 4px 8px}.row{padding:12px 0;border-top:1px solid rgba(255,255,255,.08);cursor:pointer}.row:first-child{border-top:none}
-.f{display:flex;justify-content:space-between;gap:10px}.s{color:#b9a2ff;font-weight:800}.red{color:#f87171}.grn{color:#34d399}.it{color:#a79fc6;font-size:13px;margin-top:4px}
-.ms{text-align:center;color:#34d399;font-size:12.5px;margin-top:16px}.e{text-align:center;color:#a79fc6;padding:30px 10px;line-height:1.6}
-.sub{color:#a79fc6;font-size:13px;margin:-10px 2px 14px}
-</style></head><body><div class="w" id="app"><div class="e">⏳</div></div>
+:root{--pink:#ef7fb0;--pink2:#f6a8c9;--rose:#e2689c;--ink:#1d1d1f;--sub:#8e8e93;--line:rgba(60,60,67,.12);
+ --glass:rgba(255,255,255,.72);--shadow:0 10px 30px rgba(226,104,156,.12),0 1px 2px rgba(0,0,0,.04)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:#fbf6f8;color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",Inter,Roboto,sans-serif;
+ -webkit-font-smoothing:antialiased;letter-spacing:-.01em}
+body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,0) 60%),radial-gradient(90% 50% at 0% 30%,#fff0f6 0%,rgba(255,240,246,0) 70%),#fbf6f8;min-height:100vh}
+.w{max-width:520px;margin:0 auto;padding:18px 16px calc(40px + env(safe-area-inset-bottom))}
+.fade{animation:up .55s cubic-bezier(.2,.8,.2,1) both}@keyframes up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.hdr{display:flex;gap:16px;align-items:center;margin:4px 2px 18px}
+.ava{width:104px;height:104px;border-radius:50%;flex:none;padding:4px;background:conic-gradient(from 200deg,#f9c5da,#ef7fb0,#fbd9e7,#e2689c,#f9c5da);
+ box-shadow:0 12px 30px rgba(226,104,156,.28)}
+.ava img{width:100%;height:100%;border-radius:50%;object-fit:cover;border:3px solid #fff;background:#fff}
+.hi{color:var(--rose);font-size:14px;font-weight:600}.nm{font-size:25px;font-weight:700;line-height:1.12;margin:3px 0 4px;letter-spacing:-.02em}
+.ph{color:var(--sub);font-size:14.5px}.bd{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:13.5px;color:#6e6e73}
+.seg{display:flex;background:rgba(118,118,128,.12);border-radius:10px;padding:2px;margin-top:10px;width:max-content}
+.seg button{border:0;background:none;font:600 13px inherit;font-family:inherit;color:var(--ink);padding:6px 14px;border-radius:8px;transition:.25s}
+.seg button.on{background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.04)}
+.sl{position:relative;margin:0 -16px 6px}.track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;padding:2px 16px;gap:12px}
+.track::-webkit-scrollbar{display:none}
+.slide{flex:0 0 100%;scroll-snap-align:center;aspect-ratio:16/9;border-radius:22px;overflow:hidden;box-shadow:var(--shadow);background:#fff;position:relative}
+.slide img{width:100%;height:100%;object-fit:cover;display:block}
+.ph-slide{display:flex;flex-direction:column;justify-content:flex-end;padding:20px;color:#fff;
+ background:linear-gradient(135deg,#f9b8d3 0%,#ef7fb0 55%,#d9578f 100%)}
+.ph-slide b{font-size:22px;letter-spacing:-.02em}.ph-slide span{opacity:.9;font-size:13.5px;margin-top:4px}
+.ph-slide i{position:absolute;right:-30px;top:-30px;width:160px;height:160px;border-radius:50%;background:rgba(255,255,255,.18)}
+.dots{display:flex;justify-content:center;gap:6px;margin:10px 0 14px}.dots i{width:6px;height:6px;border-radius:3px;background:rgba(60,60,67,.18);transition:.3s}
+.dots i.on{width:18px;background:var(--pink)}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.card{background:var(--glass);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);
+ border:.5px solid rgba(255,255,255,.9);border-radius:22px;box-shadow:var(--shadow);padding:16px}
+.ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,#ffe3ef,#ffd0e3);color:var(--rose)}
+.ic svg{width:20px;height:20px}.cap{font-size:12px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin-top:12px}
+.num{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:2px}.num small{font-size:13px;font-weight:600;color:var(--sub)}
+.mini{font-size:12.5px;color:var(--sub);margin-top:2px}
+.bonus{position:relative;overflow:hidden;color:#fff;border:0;background:linear-gradient(135deg,#f7a6c8 0%,#ec77aa 50%,#d6588e 100%);
+ box-shadow:0 18px 40px rgba(226,104,156,.35);padding:20px;margin-bottom:12px}
+.bonus:before{content:"";position:absolute;right:-40px;top:-50px;width:190px;height:190px;border-radius:50%;background:rgba(255,255,255,.16)}
+.bonus:after{content:"";position:absolute;left:-30px;bottom:-70px;width:160px;height:160px;border-radius:50%;background:rgba(255,255,255,.10)}
+.bonus .ic{background:rgba(255,255,255,.25);color:#fff}.bonus .cap{color:rgba(255,255,255,.85)}
+.bonus .num{font-size:38px}.bonus .num small{color:rgba(255,255,255,.85);font-size:16px}.bonus .mini{color:rgba(255,255,255,.9)}
+.sec{font-size:20px;font-weight:700;letter-spacing:-.02em;margin:22px 4px 10px;display:flex;justify-content:space-between;align-items:baseline}
+.sec span{font-size:14px;font-weight:600;color:var(--rose)}
+.list{padding:0 0 0 16px;overflow:hidden}.row{display:flex;gap:12px;align-items:center;padding:13px 16px 13px 0;border-bottom:.5px solid var(--line);cursor:pointer}
+.row:last-child{border-bottom:0}.row:active{opacity:.6}.rt{flex:1;min-width:0}.rt b{display:block;font-size:15.5px;font-weight:600}
+.rt div{font-size:13px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.am{font-weight:600;font-size:15.5px;text-align:right;white-space:nowrap}.am div{font-size:12px;color:#34c759;font-weight:600}
+.chev{color:#c7c7cc;font-size:20px;margin-left:2px}.neg{color:#ff3b30}
+.debt{border:.5px solid rgba(255,59,48,.18)}.debt .ic{background:#ffe5e3;color:#ff3b30}.debt .num{color:#ff3b30}
+.ms{text-align:center;color:var(--sub);font-size:12px;margin-top:22px}.ms b{color:#34c759;font-weight:600}
+.e{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.6;font-size:15px}
+.load{display:grid;place-items:center;height:70vh}.load img{width:120px;height:120px;border-radius:50%;animation:pulse 1.4s ease-in-out infinite;box-shadow:var(--shadow)}
+@keyframes pulse{50%{transform:scale(.94);opacity:.7}}
+</style></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
 <script>
-const tg = window.Telegram && Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#07060d"); tg.setBackgroundColor("#07060d"); } catch (e) {} }
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#fbf6f8"); tg.setBackgroundColor("#fbf6f8"); } catch (e) {} }
+const I = {
+ bag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l1 13H5L6 7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
+ cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
+ gift: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M3 9h18M12 9v11M12 9c-2-4-6-4-6-1.5S10 9 12 9zm0 0c2-4 6-4 6-1.5S14 9 12 9z"/></svg>',
+ cake: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#e2689c" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6zM4 16c2 1.3 4 1.3 6 0s4-1.3 6 0 3 1 4 0M12 12V8M12 5.5v.5"/></svg>',
+ bill: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6"/></svg>',
+ sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z"/></svg>'};
 const L = {
- uz: {pts: "Bonus ballaringiz", frz: "Muzlatilgan", till: "gacha", total: "Jami xaridlar", month: "Shu oy", n: "ta", buys: "Xaridlar", none: "Hali xarid yo'q",
-  debt: "Qarz", due: "muddat", paid: "to'langan", ret: "Qaytarish", ms: "⚡ RADI ERP dan {ms} ms da yuklandi (jami {all} ms)", check: "Chekni ochish ›",
-  nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", cur: "so'm"},
- ru: {pts: "Ваши бонусные баллы", frz: "Заморожено", till: "до", total: "Всего покупок", month: "Этот месяц", n: "шт.", buys: "Покупки", none: "Покупок пока нет",
-  debt: "Долг", due: "до", paid: "оплачено", ret: "Возврат", ms: "⚡ Загружено из RADI ERP за {ms} мс (всего {all} мс)", check: "Открыть чек ›",
-  nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", cur: "сум"}};
+ uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
+  pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Qarz", due: "muddat",
+  paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
+  nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
+ ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
+  pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Долг", due: "до",
+  paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
+  nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
+ en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
+  pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Debt", due: "due",
+  paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
+  nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const m = v => Math.round(v || 0).toLocaleString("ru-RU");
-const open = u => { try { tg.openLink(u); } catch (e) { location.href = u; } };
-(async () => {
-  const t0 = performance.now(), A = document.getElementById("app");
-  let d; try { const r = await fetch("/api/erptest/me", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({initData: tg ? tg.initData : ""})}); d = await r.json(); if (!r.ok) throw 0; }
-  catch (e) { A.innerHTML = `<div class="e">${L.uz.err}<br>${L.ru.err}</div>`; return; }
-  const t = L[d.lang] || L.uz;
-  if (!d.linked) { A.innerHTML = `<div class="e">${t.nolink}</div>`; return; }
-  A.innerHTML = `<div class="top"><h1>${esc(d.name || "XUPING")}</h1><span class="tag">TEST · RADI ERP</span></div><div class="sub">${esc(d.phone)}</div>
-   <div class="card big"><div class="l">${t.pts}</div><b>${m(d.points)} <small style="font-size:16px">${t.cur}</small></b>
-    ${d.frozen ? `<div class="l" style="margin-top:6px">🧊 ${t.frz}: ${m(d.frozen)} · ${t.till} ${d.frozen_until}</div>` : ""}</div>
-   <div class="g2"><div class="card"><div class="l">${t.total}</div><div class="v">${m(d.total)}</div><div class="l">${d.count} ${t.n}</div></div>
-    <div class="card"><div class="l">${t.month}</div><div class="v">${m(d.month)}</div><div class="l">${d.month_count} ${t.n}</div></div></div>
-   ${d.debts.length ? `<div class="h red">📝 ${t.debt}: ${m(d.debt)} ${t.cur}</div><div class="card">${d.debts.map(x => `<div class="row" style="cursor:default">
-     <div class="f"><b>№${x.sale_id}</b><b class="red">${m(x.left)}</b></div><div class="it">${t.due} ${x.due}${x.overdue ? " ⚠️" : ""}${x.paid ? ` · ${t.paid} ${m(x.paid)} / ${m(x.amount)}` : ""}</div></div>`).join("")}</div>` : ""}
-   <div class="h">🧾 ${t.buys}</div><div class="card">${d.sales.length ? d.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
-     <div class="f"><b>${x.date} ${x.time}</b><span class="s ${x.ret ? "red" : ""}">${x.ret ? t.ret + " " : ""}${m(x.sum)}</span></div>
-     ${x.items.length ? `<div class="it">${x.items.slice(0, 4).map(i => "• " + esc(i.name) + (i.qty > 1 ? " ×" + i.qty : "")).join("<br>")}</div>` : ""}
-     <div class="it">${[esc(x.point), x.loyalty ? `<span class="grn">+${m(x.loyalty)}</span>` : "", x.url ? t.check : ""].filter(Boolean).join(" · ")}</div></div>`).join("") : `<div class="e">${t.none}</div>`}</div>
-   <div class="ms">${t.ms.replace("{ms}", d.ms).replace("{all}", Math.round(performance.now() - t0))}</div>`;
+const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
+const open = u => { try { if (/^https:\/\/t\.me\//.test(u)) return tg.openTelegramLink(u); tg.openLink(u); } catch (e) { location.href = u; } };
+const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tg ? tg.initData : ""}, body))});
+let D = null, lang = "uz", timer = null, t0 = performance.now(), loadMs = 0;
+function slider(t) {
+  const list = D.slides || [];
+  const items = list.length ? list.map(s => `<div class="slide" ${s.link ? `data-link="${esc(s.link)}"` : ""}><img src="${esc(s.url)}" alt="" loading="lazy"></div>`).join("")
+    : `<div class="slide ph-slide"><i></i><b>${t.slide[0]}</b><span>${t.slide[1]}</span></div>`;
+  return `<div class="sl"><div class="track" id="trk">${items}</div></div>${list.length > 1 ? `<div class="dots" id="dots">${list.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : '<div style="height:14px"></div>'}`;
+}
+function bindSlider() {
+  const trk = document.getElementById("trk"), dots = document.getElementById("dots");
+  trk.querySelectorAll("[data-link]").forEach(s => s.onclick = () => open(s.dataset.link));
+  if (!dots) return;
+  const n = dots.children.length, step = () => trk.firstElementChild.offsetWidth + 12, at = () => Math.round(trk.scrollLeft / step());
+  trk.onscroll = () => [...dots.children].forEach((d, i) => d.classList.toggle("on", i === at()));
+  clearInterval(timer);
+  timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
+  trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
+}
+function render() {
+  const t = L[lang] || L.uz, A = document.getElementById("app");
+  if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
+  const first = (D.name || "").trim().split(/\s+/)[0] || "";
+  A.innerHTML = `<div class="fade">
+   <div class="hdr"><div class="ava"><img src="/static/radi-jewelry.jpg" alt="RADI jewelry"></div>
+    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>
+     <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
+     <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
+   ${slider(t)}
+   <div class="card bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
+    <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}</div>
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   ${D.debt ? `<div class="card debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
+     ${D.debts.map(x => `<div class="mini">№${x.sale_id} · ${t.due} ${x.due}${x.overdue ? " ⚠︎" : ""}${x.paid ? ` · ${t.paid} ${m(x.paid)}` : ""}</div>`).join("")}</div>` : ""}
+   <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
+   <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
+     <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
+      <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
+     <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
+   <div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div></div>`;
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
+  A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
+  bindSlider();
+}
+(async () => {
+  try { const r = await post("/api/erptest/me", {}); D = await r.json(); if (!r.ok) throw 0; }
+  catch (e) { document.getElementById("app").innerHTML = `<div class="e">${L.uz.err}<br><br>${L.ru.err}</div>`; return; }
+  loadMs = Math.round(performance.now() - t0); lang = D.lang in L ? D.lang : "uz"; document.documentElement.lang = lang; render();
 })();
 </script></body></html>"""

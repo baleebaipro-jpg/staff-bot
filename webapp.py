@@ -924,6 +924,50 @@ def erptest_page():
     return app.response_class(erp_testbot.PAGE, mimetype="text/html")
 
 
+@app.route("/slide/<token>.jpg")
+def slide_image(token):
+    import erp_slides
+    p = erp_slides.path(token)
+    if not p:
+        abort(404)
+    resp = send_file(p, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
+@app.post("/api/erptest/lang")
+def api_erptest_lang():
+    import erp_testbot
+    body = request.get_json(silent=True) or {}
+    uid = erp_testbot.check_init(body.get("initData") or "")
+    if not uid:
+        return jsonify(ok=False), 403
+    return jsonify(ok=erp_testbot.set_lang(uid, body.get("lang")))
+
+
+@app.post("/api/shop/slides")
+@need_user(staff=True)
+def api_shop_slides(uid, data):
+    """ERP: слайдер рекламы (Меню → Слайдер рекламы) — только владелец / «Настройки ERP»."""
+    import erp_slides
+    if not shop.can(uid, "settings"):
+        return jsonify(ok=False, msg="Только для владельца."), 403
+    a = data.get("action") or "list"
+    if a == "add":
+        raw = str(data.get("image", ""))
+        raw = raw.split(",", 1)[1] if "," in raw else raw
+        try:
+            img = base64.b64decode(raw, validate=True)
+        except Exception:  # noqa: BLE001
+            img = b""
+        ok, msg = erp_slides.add(img, data.get("link") or "")
+        return jsonify(ok=ok, msg=msg, items=erp_slides.slides())
+    if a == "update":
+        ok, msg = erp_slides.update(int(data.get("id") or 0), data)
+        return jsonify(ok=ok, msg=msg, items=erp_slides.slides())
+    return jsonify(ok=True, items=erp_slides.slides())
+
+
 @app.post("/api/erptest/me")
 def api_erptest_me():
     import erp_testbot
@@ -2473,6 +2517,15 @@ PAGE = r"""<!doctype html>
   .mod-grid button { padding: 18px 8px !important; font-size: 14.5px; }
   .mod-grid button small { display: block; font-size: 11px; color: var(--hint); font-weight: 600; margin-top: 3px; }
   .mod-off { opacity: .45; }
+  .bd-btn { width: 100%; text-align: left; padding: 14px 16px; font-weight: 700; }
+  .wheel { position: relative; display: grid; grid-template-columns: .8fr 1.6fr 1fr; height: 220px; overflow: hidden; margin: 4px 0;
+    -webkit-mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); }
+  .wcol { height: 220px; overflow-y: auto; scroll-snap-type: y mandatory; scrollbar-width: none; position: relative; z-index: 1; overscroll-behavior: contain; }
+  .wcol::-webkit-scrollbar { display: none; }
+  .wpad { height: 88px; }
+  .wit { height: 44px; line-height: 44px; text-align: center; scroll-snap-align: center; font-size: 19px; color: var(--hint); transition: color .15s, transform .15s; }
+  .wit.on { color: var(--text, #fff); font-weight: 700; transform: scale(1.06); }
+  .wsel { position: absolute; left: 0; right: 0; top: 88px; height: 44px; border-radius: 12px; background: rgba(139,92,246,.18); pointer-events: none; }
   .cl-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .cl-stats .card { padding: 14px !important; margin-bottom: 0; }
   .cl-stats .card b { font-size: 19px; display: block; margin-top: 4px; }
@@ -5757,7 +5810,7 @@ function valueSheet(title, modeKey, valKey, allowPct, hint) {
   $("is-ok").onclick = () => { const v = snum($("sv-v").value); if (mode === "pct" && v > 100) return toast("Не больше 100%");
     cart[modeKey] = mode; cart[valKey] = v; invSheetClose(); sellDetails(); };
 }
-function clientSheet() {
+function clientSheet(back) {
   invSheet(`<h3>👤 Клиент</h3>
     <input id="cs-q" placeholder="Номер (часть) или имя / фамилия" autocomplete="off" value="" style="margin-bottom:6px">
     <div class="hint" style="font-size:12px;margin-bottom:8px">Например: <b>4567</b>, <b>90 123</b>, <b>Malika</b>, <b>Karimova</b></div>
@@ -5768,12 +5821,19 @@ function clientSheet() {
   const pick = async phone => {
     let c; try { c = await api("/api/shop/client", {phone}); } catch (e) { return toast(e.message); }
     if (c.error) return toast(c.error);
+    showPicked(c);
+  };
+  const showPicked = c => {
     $("cs-res").innerHTML = `<div class="cl-card"><b>${esc(c.name || "Новый клиент")}</b> ${c.in_bot ? '<span class="badge">в боте</span>' : ""}${c.tier ? `<span class="badge">${esc(c.tier)}</span>` : ""}
       <div class="hint" style="font-size:12.5px">${esc(c.phone)} · 🎁 баллы: <b style="color:var(--green)">${sm(c.points)}</b>${c.frozen ? ` · 🧊 ${sm(c.frozen)}` : ""}</div>
-      ${!c.found ? `<input id="cs-name" maxlength="80" placeholder="Имя и фамилия" value="${esc(c.name || "")}" style="margin:8px 0 0">` : ""}
+      ${!c.found ? `<input id="cs-name" maxlength="80" placeholder="Имя и фамилия" value="${esc(c.name || "")}" style="margin:8px 0 0">
+        <button class="btn btn-soft bd-btn" id="cs-birth" style="margin-top:8px">${c.birth ? "🎂 " + birthText(c.birth) : "🎂 Дата рождения *"}</button>` : ""}
       ${c.note ? `<div class="hint" style="font-size:12px;margin-top:4px">📝 ${esc(c.note)}</div>` : ""}</div>
       <button class="btn btn-main" style="width:100%" id="cs-ok">Выбрать клиента</button>`;
+    if ($("cs-birth")) $("cs-birth").onclick = () => { c.name = ($("cs-name").value || "").trim() || c.name; const keepC = c;
+      wheelDate(c.birth, v => { keepC.birth = v; clientSheet(keepC); }); };
     $("cs-ok").onclick = () => { if (!c.found) c.name = ($("cs-name").value || "").trim() || c.name;
+      if (!c.found && !c.birth) return toast("Новый клиент: выберите дату рождения");
       cart.client = c; if (snum(cart.spend) > c.points) cart.spend = 0; invSheetClose(); sellDetails(); };
   };
   let t = null, seq = 0;
@@ -5794,7 +5854,8 @@ function clientSheet() {
   };
   $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(search, 300); };
   $("cs-q").onkeydown = e => { if (e.key === "Enter") { clearTimeout(t); search(); } };
-  if (cart.client) { $("cs-q").value = cart.client.phone; search(); }
+  if (back) { $("cs-q").value = back.phone; showPicked(back); }
+  else if (cart.client) { $("cs-q").value = cart.client.phone; search(); }
   setTimeout(() => $("cs-q").focus(), 100);
 }
 /* --- продажа: 3) оплата --- */
@@ -5828,7 +5889,7 @@ function sellPay() {
   $("sp-pay").onclick = () => tg.showConfirm(`Провести продажу ${sm(cartToPay())} UZS — ${cart.client.name || cart.client.phone}?`, ok => ok && submitSale());
 }
 function cartBody() {
-  return {phone: cart.client ? cart.client.phone : "", name: cart.client ? cart.client.name || "" : "", amount: cartTotal(),
+  return {phone: cart.client ? cart.client.phone : "", name: cart.client ? cart.client.name || "" : "", birth: cart.client ? cart.client.birth || "" : "", amount: cartTotal(),
     discount_mode: cart.discount_mode, discount_value: snum(cart.discount_value), seller_id: +cart.seller_id || null,
     point_id: +cart.point_id || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
@@ -5891,7 +5952,8 @@ function shopMenu() {
   const subs = {bonus: ["Бонусы", shopBonus], set: ["Настройки", shopSettings], drafts: ["Отложенные", shopDrafts],
     clients: ["Все клиенты", shopClients], client: ["Клиент", shopClient], debts: ["Долги клиентов", shopDebts],
     "rep-svod": ["Сводный отчёт", () => shopReport("svod")], "rep-clients": ["Отчёт: клиенты", () => shopReport("clients")],
-    "rep-items": ["Продажи по товарам", () => shopReport("items")], "rep-sellers": ["Отчёт: продавцы", () => shopReport("sellers")]};
+    "rep-items": ["Продажи по товарам", () => shopReport("items")], "rep-sellers": ["Отчёт: продавцы", () => shopReport("sellers")],
+    slides: ["Слайдер рекламы", shopSlides]};
   if (shopSub && subs[shopSub]) { $("sh-title").textContent = subs[shopSub][0]; backToMenu(); return subs[shopSub][1](); }
   $("sh-title").textContent = "Все модули";
   const btn = (k, t, off) => `<button class="card ${off ? "mod-off" : ""}" data-mi="${k}" ${off ? "disabled" : ""}>${t}${off ? `<small>${MOD_SOON}</small>` : ""}</button>`;
@@ -5904,7 +5966,7 @@ function shopMenu() {
     + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов")])
     + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
     + ((p.includes("unfreeze") || p.includes("settings")) ? sec("⚙️", "Управление", [p.includes("unfreeze") ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
-      p.includes("settings") ? btn("set", "Настройки") : ""].filter(Boolean)) : "")
+      p.includes("settings") ? btn("set", "Настройки") : "", p.includes("settings") ? btn("slides", "Слайдер рекламы") : ""].filter(Boolean)) : "")
     + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
       <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
   if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
@@ -5947,13 +6009,40 @@ async function shopClients(more) {
     if ($("cl-new")) $("cl-new").onclick = () => clientForm(null);
   }
 }
-function clientForm(c) {
+/* Дата рождения — колёсики как на iPhone: день · месяц · год */
+const WMONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const birthText = v => v ? v.split("-").reverse().join(".") : "";
+function wheelDate(cur, cb) {
+  const Y = new Date().getFullYear(), years = []; for (let y = Y - 5; y >= 1930; y--) years.push(y);
+  const p = /^\d{4}-\d{2}-\d{2}$/.test(cur || "") ? cur.split("-").map(Number) : [2000, 1, 1];
+  const cols = [[...Array(31)].map((_, i) => i + 1), WMONTHS, years];
+  const init = [p[2] - 1, p[1] - 1, Math.max(0, years.indexOf(p[0]))];
+  invSheet(`<h3 style="text-align:center">🎂 Дата рождения</h3>
+    <div class="wheel">${cols.map((list, k) => `<div class="wcol" data-w="${k}"><div class="wpad"></div>${list.map(x => `<div class="wit">${x}</div>`).join("")}<div class="wpad"></div></div>`).join("")}<div class="wsel"></div></div>
+    <div class="hint" style="text-align:center;font-size:12.5px;margin:8px 0 4px" id="w-txt"></div>${sheetBtns("Готово")}`);
+  const H = 44, el = [...document.querySelectorAll(".wcol")], idx = k => Math.max(0, Math.min(cols[k].length - 1, Math.round(el[k].scrollTop / H)));
+  const val = () => { const y = years[idx(2)], mo = idx(1) + 1, dim = new Date(y, mo, 0).getDate(), d = Math.min(idx(0) + 1, dim);
+    return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`; };
+  const paint = () => { el.forEach((c, k) => { const i = idx(k); [...c.querySelectorAll(".wit")].forEach((x, j) => x.classList.toggle("on", j === i)); });
+    $("w-txt").textContent = birthText(val()); };
+  el.forEach((c, k) => { c.scrollTop = init[k] * H; let t = null;
+    c.onscroll = () => { paint(); clearTimeout(t); t = setTimeout(() => { if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); }, 80); }; });
+  setTimeout(() => { el.forEach((c, k) => c.scrollTop = init[k] * H); paint(); }, 30);
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const v = val(); invSheetClose(); cb(v); };
+}
+function clientForm(c, keep) {
+  keep = keep || {}; const birth = keep.birth !== undefined ? keep.birth : (c ? c.birth : "");
   invSheet(`<h3>${c ? "✏️ Данные клиента" : "＋ Новый клиент"}</h3>
     <div class="f-lbl">Имя и фамилия</div><input id="cf-name" maxlength="80" value="${esc(c ? c.name : "")}" placeholder="Имя Фамилия">
     <div class="f-lbl">Номер телефона</div><input id="cf-phone" inputmode="tel" value="${esc(c ? c.phone : "+998 ")}" placeholder="+998 90 123 45 67">
+    <div class="f-lbl">Дата рождения <span style="color:var(--red)">*</span></div><button class="btn btn-soft bd-btn" id="cf-birth">${birth ? "🎂 " + birthText(birth) : "🎂 Выбрать дату"}</button>
     <div class="f-lbl">Заметка</div><textarea id="cf-note" rows="3" placeholder="Например: любит серебро, размер 17">${esc(c ? c.note : "")}</textarea>${sheetBtns("Сохранить")}`);
   $("is-cancel").onclick = invSheetClose;
-  $("is-ok").onclick = () => cpost({action: "save", id: c ? c.id : null, name: $("cf-name").value, phone: $("cf-phone").value, note: $("cf-note").value})
+  if (keep.name !== undefined) { $("cf-name").value = keep.name; $("cf-phone").value = keep.phone; $("cf-note").value = keep.note; }
+  $("cf-birth").onclick = () => { const k = {name: $("cf-name").value, phone: $("cf-phone").value, note: $("cf-note").value};
+    wheelDate(birth, v => clientForm(c, Object.assign(k, {birth: v}))); };
+  $("is-ok").onclick = () => !birth && !(c && c.birth) ? toast("Выберите дату рождения") : cpost({action: "save", id: c ? c.id : null, name: $("cf-name").value, phone: $("cf-phone").value, note: $("cf-note").value, birth})
     .then(r => { toast(r.msg); if (r.ok) { invSheetClose(); if (c) shopClient(); else openClient(r.id); } else if (r.id && !c) { invSheetClose(); openClient(r.id); } })
     .catch(e => toast(e.message));
 }
@@ -5970,7 +6059,7 @@ async function shopClient() {
       <div class="card"><div class="hint">Покупок</div><b>${c.count}</b></div>
       <div class="card"><div class="hint">Средний чек</div><b>${sm(c.avg)}</b></div></div>
     <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${kv("Клиент с", c.since || "—")}
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}
       ${c.note ? `<div class="tot">📝 ${esc(c.note)}</div>` : ""}
       ${shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings") ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="cc-edit">✏️ Изменить</button>` : ""}</div>`;
   if (cliTab === "hist") body = `<div class="card" style="padding:4px 16px">${c.sales.length ? c.sales.map(s => `<div class="tx" ${s.token ? `data-chk="${esc(s.token)}"` : ""}>
@@ -6071,6 +6160,31 @@ async function shopDebts() {
     $("is-cancel").onclick = invSheetClose;
     document.querySelectorAll("[data-mc]").forEach(b => b.onclick = () => repaySheet(by[b.dataset.mc], shopDebts));
   };
+}
+/* --- слайдер рекламы в кабинете клиента (тестовый бот XUPING Bonus TEST) --- */
+async function shopSlides(items) {
+  if (!items) { try { items = (await api("/api/shop/slides", {})).items; } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; } }
+  if (shopSub !== "slides") return;
+  const post = body => api("/api/shop/slides", body).then(r => { toast(r.msg); if (r.items) shopSlides(r.items); }).catch(e => toast(e.message));
+  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px">Картинки листаются сами в кабинете клиента (сейчас — тестовый бот «XUPING Bonus TEST»). Лучше широкие, 16:9 (например 1600×900). Ссылка — необязательно: пост в канале, товар.</div></div>
+    ${items.map((x, i) => `<div class="card" style="padding:12px"><img src="${esc(x.url)}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:14px;display:block;${x.active ? "" : "opacity:.4"}">
+      <input data-slink="${x.id}" value="${esc(x.link)}" placeholder="ссылка (необязательно)" style="margin:10px 0 8px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-soft btn-sm" data-ssv="${x.id}">💾</button>
+        <button class="btn btn-soft btn-sm" data-son="${x.id}" data-v="${x.active ? 0 : 1}">${x.active ? "Выключить" : "Включить"}</button>
+        ${i ? `<button class="btn btn-soft btn-sm" data-smv="${x.id}" data-d="up">↑</button>` : ""}${i < items.length - 1 ? `<button class="btn btn-soft btn-sm" data-smv="${x.id}" data-d="down">↓</button>` : ""}
+        <button class="btn btn-soft btn-sm" data-sdel="${x.id}" style="margin-left:auto">🗑</button></div></div>`).join("")}
+    <div class="card"><b>＋ Новый слайд</b><input id="sl-link" placeholder="ссылка (необязательно)" style="margin:10px 0 8px">
+      <label class="btn btn-main" style="width:100%;display:block;text-align:center">🖼 Выбрать картинку<input type="file" accept="image/*" id="sl-file" style="display:none"></label></div>`;
+  document.querySelectorAll("[data-ssv]").forEach(b => b.onclick = () => post({action: "update", id: +b.dataset.ssv, link: document.querySelector(`[data-slink="${b.dataset.ssv}"]`).value}));
+  document.querySelectorAll("[data-son]").forEach(b => b.onclick = () => post({action: "update", id: +b.dataset.son, active: !!+b.dataset.v}));
+  document.querySelectorAll("[data-smv]").forEach(b => b.onclick = () => post({action: "update", id: +b.dataset.smv, move: b.dataset.d}));
+  document.querySelectorAll("[data-sdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить слайд?", ok => ok && post({action: "update", id: +b.dataset.sdel, delete: true})));
+  $("sl-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; toast("Загружаю…");
+    try { const img = await new Promise((ok, fail) => { const im = new Image();
+        im.onload = () => { const k = Math.min(1, 1600 / im.width); const c = document.createElement("canvas"); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+          c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(im.src); ok(c.toDataURL("image/jpeg", 0.86)); };
+        im.onerror = () => fail(new Error("Картинка не открылась")); im.src = URL.createObjectURL(f); });
+      post({action: "add", image: img, link: $("sl-link").value}); } catch (err) { toast(err.message); } };
 }
 /* --- отчёты --- */
 async function shopReport(kind) {
