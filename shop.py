@@ -571,13 +571,18 @@ def create_sale(uid: int, d: dict):
         return False, "Введите номер клиента.", None
     if amount <= 0:
         return False, "Введите сумму покупки.", None
-    point_id = int(d.get("point_id") or me.get("point_id") or 0) or None
     try:
         seller = int(seller)
     except (TypeError, ValueError):
         return False, "Выберите продавца.", None
     if not core.employee(seller) and not core.is_admin(seller):
         return False, "Выберите продавца.", None
+    # точка — магазин продавца; не указан — магазин кассира; иначе «Основной магазин» (первая активная точка)
+    point_id = staff_row(seller).get("point_id") or me.get("point_id")
+    if not point_id:
+        with core.db() as c:
+            r = c.execute("SELECT id FROM shop_points WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+        point_id = r["id"] if r else None
     types = {t["id"]: t for t in pay_types()}
     if any(t not in types for t, _ in pays):
         return False, "Неизвестный тип оплаты.", None

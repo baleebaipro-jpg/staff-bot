@@ -6032,7 +6032,6 @@ function sellDetails() {
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
     ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "")}
-    ${S.me.role === "owner" ? row("sd-point", "📍", "Точка", esc(((S.points.find(p => p.id === +cart.point_id) || {}).title) || ""), cart.point_id ? "Изменить ›" : "Выбрать ›") : ""}
     ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
@@ -6046,8 +6045,7 @@ function sellDetails() {
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
     <div class="bottom-bar"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
   $("sd-client").onclick = clientSheet;
-  if ($("sd-point")) $("sd-point").onclick = () => pickSheet("📍 Точка", S.points.filter(p => p.active).map(p => [p.id, p.title]), v => { cart.point_id = +v; });
-  $("sd-seller").onclick = () => pickSheet("🧑‍💼 Продавец", S.sellers.filter(x => !cart.point_id && !S.me.point_id || !x.point_id || x.point_id === (+cart.point_id || S.me.point_id)).map(x => [x.id, x.name]), v => { cart.seller_id = +v; });
+  $("sd-seller").onclick = () => pickSheet("🧑‍💼 Продавец", S.sellers.filter(x => !S.me.point_id || !x.point_id || x.point_id === S.me.point_id).map(x => [x.id, x.name]), v => { cart.seller_id = +v; });
   if ($("sd-disc")) $("sd-disc").onclick = () => valueSheet("％ Скидка", "discount_mode", "discount_value", true);
   $("sd-promo").onclick = () => {
     if (cart.promo) { cart.promo = null; cart.discount_mode = "sum"; cart.discount_value = 0; return sellDetails(); }
@@ -6081,7 +6079,6 @@ function sellDetails() {
   $("sd-pay").onclick = () => {
     if (!cart.client) return clientSheet();
     if (!cart.seller_id) return toast("Выберите продавца");
-    if (S.me.role === "owner" && !cart.point_id) return toast("Выберите точку");
     cart.step = "pay"; shopSell(); window.scrollTo(0, 0);
   };
 }
