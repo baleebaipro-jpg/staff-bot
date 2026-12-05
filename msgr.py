@@ -31,7 +31,8 @@ ASSIGN_MODES = {
     "manual": "Назначает руководитель",
 }
 TIMEOUT_ACTIONS = {"keep": "остаётся у менеджера", "queue": "уходит в общие «Новые»", "notify": "уведомление руководителю"}
-FUNNEL_COUNT = 3
+FUNNEL_MIN = 1
+FUNNEL_MAX = 10
 FUNNELS_DEFAULT = ["Новые", "Повторные", "Постоянные"]
 DEFAULTS = {"perms": {k: False for k in PERMS}, "whitelist": [], "keepalive": True,
             "assign_mode": "first", "unassigned_visible": True, "timeout_min": 0, "timeout_action": "keep"}
@@ -309,28 +310,39 @@ def mgr_login(login: str, password: str, login_token: str, device_name: str = ""
     return out
 
 
-def funnel_names(staff_uid: int) -> list:
+def funnel_stages() -> list:
+    """Общие этапы сделки компании (1–10). Один пайплайн на всех: задаёт руководитель."""
     with core.db() as c:
-        r = c.execute("SELECT funnels FROM msgr_staff WHERE staff_uid=?", (int(staff_uid or 0),)).fetchone()
+        r = c.execute("SELECT value FROM msgr_kv WHERE key='funnel_stages'").fetchone()
     try:
-        names = json.loads(r["funnels"]) if r and r["funnels"] else None
+        names = json.loads(r["value"]) if r and r["value"] else None
     except Exception:  # noqa: BLE001
         names = None
-    if not names or len(names) != FUNNEL_COUNT:
+    if not names or not isinstance(names, list):
         return list(FUNNELS_DEFAULT)
-    return [str(names[i]).strip()[:30] or FUNNELS_DEFAULT[i] for i in range(FUNNEL_COUNT)]
+    out = [str(n).strip()[:30] for n in names if str(n).strip()][:FUNNEL_MAX]
+    return out or list(FUNNELS_DEFAULT)
 
 
-def set_funnel_names(staff_uid: int, names) -> dict:
-    out = []
-    for i in range(FUNNEL_COUNT):
-        v = str((names or [])[i]).strip()[:30] if names and i < len(names) else ""
-        out.append(v or FUNNELS_DEFAULT[i])
+def set_funnel_stages(names) -> dict:
+    """Руководитель задаёт этапы (от 1 до 10). Пустые имена отбрасываются."""
+    out = [str(n).strip()[:30] for n in (names or []) if str(n).strip()][:FUNNEL_MAX]
+    if not out:
+        out = list(FUNNELS_DEFAULT)
     with core.db() as c:
-        c.execute("INSERT INTO msgr_staff(staff_uid, funnels) VALUES(?, ?) "
-                  "ON CONFLICT(staff_uid) DO UPDATE SET funnels=excluded.funnels",
-                  (int(staff_uid), json.dumps(out, ensure_ascii=False)))
-    return {"ok": True}
+        c.execute("INSERT INTO msgr_kv(key, value) VALUES('funnel_stages', ?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  (json.dumps(out, ensure_ascii=False),))
+    return {"ok": True, "stages": out}
+
+
+def funnel_count() -> int:
+    return len(funnel_stages())
+
+
+def funnel_names(staff_uid: int = 0) -> list:
+    """Совместимость: названия воронок — теперь общие этапы компании (аргумент игнорируется)."""
+    return funnel_stages()
 
 
 def chat_funnels(staff_uid: int) -> dict:
@@ -344,7 +356,7 @@ def set_chat_funnel(dev: dict, peer: int, idx: int) -> dict:
     me = (dev or {}).get("staff_uid") or 0
     if not me:
         return {"ok": False, "error": "Нет сотрудника."}
-    idx = max(1, min(FUNNEL_COUNT, int(idx or 1)))
+    idx = max(1, min(funnel_count(), int(idx or 1)))
     peer = int(peer or 0)
     with core.db() as c:
         if idx <= 1:
@@ -660,8 +672,8 @@ def assignments_for(dev: dict) -> dict:
             "see_others": sp["see_others"],
             "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
             "others": [r["peer"] for r in rows if r["staff_uid"] != me],
-            "funnels": funnel_names(me),            # названия 3 воронок менеджера
-            "chat_funnels": chat_funnels(me)}       # peer -> номер воронки (2/3); остальные мои чаты — воронка 1
+            "funnels": funnel_stages(),             # общие этапы сделки компании (1–10)
+            "chat_funnels": chat_funnels(me)}       # peer -> номер этапа; остальные мои чаты — этап 1
 
 
 def _on_shift(uid: int) -> bool:
