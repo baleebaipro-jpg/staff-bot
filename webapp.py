@@ -2625,7 +2625,7 @@ PAGE = r"""<!doctype html>
   body.erp-ui .sh-icon { width: 40px; height: 40px; background: rgba(118,118,128,.24) !important; border: 0; font-size: 20px; color: #c4b5fd;
     -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
   body.erp-ui #view-shop .card, body.erp-ui .sheet .card { background: rgba(30,26,52,.55); border: .5px solid rgba(255,255,255,.09); border-radius: 22px;
-    box-shadow: inset 0 .5px 0 rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.28); -webkit-backdrop-filter: saturate(170%) blur(24px); backdrop-filter: saturate(170%) blur(24px); }
+    box-shadow: inset 0 .5px 0 rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.28); }
   body.erp-ui #view-shop button.card, body.erp-ui .sheet button.card { transition: transform .18s cubic-bezier(.2,.8,.2,1), background .2s; }
   body.erp-ui #view-shop button.card:active, body.erp-ui .sheet button.card:active, body.erp-ui .btn:active { transform: scale(.97); }
   body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { letter-spacing: -.02em; }
@@ -2688,10 +2688,6 @@ PAGE = r"""<!doctype html>
   body.erp-ui .sheet::before { content: ""; position: absolute; top: 9px; left: 50%; width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: rgba(235,235,245,.3); }
   body.erp-ui .sheet h3 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
   @keyframes erpSheet { from { transform: translateY(40%); opacity: .4; } to { transform: none; opacity: 1; } }
-  body.erp-ui #shop-body > * { animation: erpIn .35s cubic-bezier(.2,.8,.2,1) both; }
-  body.erp-ui #shop-body > *:nth-child(2) { animation-delay: .03s; } body.erp-ui #shop-body > *:nth-child(3) { animation-delay: .06s; }
-  body.erp-ui #shop-body > *:nth-child(n+4) { animation-delay: .09s; }
-  @keyframes erpIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
   body.erp-ui .wsel { background: rgba(118,118,128,.24); }
   body.erp-ui .cl-ava { background: linear-gradient(180deg, #9b74ff, #6d28d9); box-shadow: 0 10px 26px rgba(124,58,237,.4); }
   /* экран выбора клиента и «Новый клиент» (как в iPhone) */
@@ -2727,6 +2723,44 @@ PAGE = r"""<!doctype html>
   .nc-cal { width: 26px; height: 26px; color: #a78bfa; display: flex; }
   .nc-cal svg { width: 26px; height: 26px; }
   .nc-seg { margin: 0 !important; }
+  /* экран «Готово» после оплаты (как в Apple Store) */
+  .ok-wrap { position: relative; width: 120px; height: 120px; margin: 8px auto 14px; }
+  .ok-halo { position: absolute; inset: -14px; border-radius: 50%; background: radial-gradient(circle, rgba(139,92,246,.45), transparent 68%); animation: okHalo 1.6s ease-out .5s both; }
+  .ok-anim { position: relative; width: 120px; height: 120px; filter: drop-shadow(0 12px 28px rgba(124,58,237,.55)); }
+  .ok-anim .okr { stroke-dasharray: 352; stroke-dashoffset: 352; transform: rotate(-90deg); transform-origin: 60px 60px; animation: okDraw .55s cubic-bezier(.65,0,.35,1) forwards; }
+  .ok-anim .okc { transform: scale(0); transform-origin: 60px 60px; animation: okPop .45s cubic-bezier(.2,1.4,.4,1) .35s forwards; }
+  .ok-anim .okp { stroke-dasharray: 70; stroke-dashoffset: 70; animation: okDraw .4s cubic-bezier(.65,0,.35,1) .62s forwards; }
+  @keyframes okDraw { to { stroke-dashoffset: 0; } }
+  @keyframes okPop { to { transform: scale(1); } }
+  @keyframes okHalo { from { opacity: 0; transform: scale(.6); } 40% { opacity: 1; } to { opacity: .55; transform: scale(1); } }
+  .ok-title { text-align: center; font-size: 22px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; }
+  .ok-sum { text-align: center; font-size: 30px; font-weight: 800; margin-top: 10px; letter-spacing: -.02em; }
+  .ok-sum small { font-size: 16px; color: var(--hint); font-weight: 600; }
+  .ok-cl { text-align: center; color: var(--hint); font-size: 15px; margin-top: 2px; }
+  .ok-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 22px 0 12px; }
+  .ok-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 8px; border-radius: 18px; background: rgba(118,118,128,.18); color: var(--text); font-weight: 600; font-size: 15px; }
+  .ok-tile svg { width: 26px; height: 26px; color: #a78bfa; }
+  .ok-tile:active { transform: scale(.97); }
+  /* окно «Выбрать дату» (период от — до) */
+  .rg-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: -4px 0 12px; }
+  .rg-head button { background: none; color: #a78bfa; font-size: 16px; font-weight: 500; justify-self: start; padding: 4px 0; }
+  .rg-head b { font-size: 17px; }
+  .rg-chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 10px; padding: 0 16px 4px; scrollbar-width: none; }
+  .rg-chips::-webkit-scrollbar { display: none; }
+  .rg-chips button { flex: none; padding: 9px 15px; border-radius: 20px; background: rgba(118,118,128,.2); color: #c4b5fd; font-weight: 600; font-size: 14.5px; }
+  .rg-chips button.on { background: linear-gradient(135deg, #8b5cf6, #6d28d9); color: #fff; }
+  .rg-wd { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; color: var(--hint); font-size: 13px; font-weight: 600; padding: 6px 0; border-bottom: .5px solid var(--line); }
+  .rg-scroll { height: 46vh; overflow-y: auto; -webkit-overflow-scrolling: touch; position: relative; }
+  .rg-mt { font-weight: 700; font-size: 17px; padding: 14px 4px 8px; }
+  .rg-grid { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 4px; }
+  .rg-grid button { height: 44px; background: none; color: var(--text); font-size: 16.5px; font-weight: 500; border-radius: 0; }
+  .rg-grid button:disabled { color: rgba(235,235,245,.22); }
+  .rg-grid button.rt-today { color: #a78bfa; font-weight: 800; }
+  .rg-grid button.rin { background: rgba(139,92,246,.28); }
+  .rg-grid button.rs, .rg-grid button.re { background: linear-gradient(135deg, #8b5cf6, #6d28d9); color: #fff; font-weight: 700; }
+  .rg-grid button.rs { border-radius: 22px 0 0 22px; } .rg-grid button.re { border-radius: 0 22px 22px 0; }
+  .rg-grid button.rs.re { border-radius: 22px; }
+  .rg-sel { text-align: center; color: var(--hint); font-size: 14px; font-weight: 600; margin: 10px 0 8px; }
 </style>
 </head>
 <body>
@@ -5695,6 +5729,7 @@ const ERP_ICONS = {
   cake: _sv('<path d="M4.5 20.5h15v-6.3a2 2 0 0 0-2-2h-11a2 2 0 0 0-2 2z"/><path d="M4.5 16c2.5 1.6 5 1.6 7.5 0s5-1.6 7.5 0M12 12.2V9M12 6.2v.3"/>'),
   snow: _sv('<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5L12 6.5l2.5-2M9.5 19.5L12 17.5l2.5 2"/>'),
   grid: _sv('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>'),
+  cal: _sv('<rect x="3.5" y="5" width="17" height="15.5" rx="2.6"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'),
   people: _sv('<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.7-3.1 2.8-4.8 5.5-4.8s4.8 1.7 5.5 4.8"/><circle cx="16.5" cy="9.5" r="2.6"/><path d="M16 14.6c2.4 0 4 1.4 4.6 4.1"/>'),
 };
 const ERP_EMOJI = {"👤": "person", "📍": "pin", "🧑‍💼": "seller", "％": "percent", "%": "percent", "🏷": "tag", "🏷️": "tag", "🎁": "gift", "⭐": "star",
@@ -5787,14 +5822,54 @@ function pointChips(id) {
 function bindPointChips(id) {
   document.querySelectorAll(`#${id} [data-pt]`).forEach(b => b.onclick = () => { shopPoint = b.dataset.pt ? +b.dataset.pt : null; loadShop(); });
 }
+/* Период «от — до»: кнопка с периодом → окно снизу «Выбрать дату» (Вчера / Сегодня / Неделя / Месяц…, календарь, «Применить») */
+const dmy = v => v ? v.split("-").reverse().join(".") : "";
 function dateBar() {
-  const d = shopDay || {from: todayISO(), to: todayISO()};
-  return `<div class="card" style="display:flex;gap:8px;align-items:center;padding:12px">📅
-    <input type="date" id="sd-from" value="${d.from}" style="margin:0;flex:1;min-width:0;padding:10px 8px"><span class="hint">—</span><input type="date" id="sd-to" value="${d.to}" style="margin:0;flex:1;min-width:0;padding:10px 8px"></div>`;
+  const d = shopDay || {from: todayISO(), to: todayISO()}, t = todayISO();
+  const txt = d.from === t && d.to === t ? "Сегодня" : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
+  return `<button class="card row-btn" id="sd-range"><span class="ri">${ERP_ICONS.cal}</span><span class="rt"><b>Период</b></span><span class="ra">${txt} ›</span></button>`;
 }
 function bindDateBar() {
-  const upd = () => { const f = $("sd-from").value || todayISO(); shopDay = {from: f, to: $("sd-to").value && $("sd-to").value >= f ? $("sd-to").value : f}; loadShop(); };
-  $("sd-from").onchange = upd; $("sd-to").onchange = upd;
+  $("sd-range").onclick = () => rangePicker(shopDay || {from: todayISO(), to: todayISO()}, v => { shopDay = v; loadShop(); });
+}
+function rangePicker(cur, cb) {
+  const iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  const now = new Date(), T = iso(now), add = (x, n) => { const y = new Date(x); y.setDate(y.getDate() + n); return y; };
+  const mon = add(now, -((now.getDay() + 6) % 7)), m0 = new Date(now.getFullYear(), now.getMonth(), 1);
+  const presets = [["Вчера", iso(add(now, -1)), iso(add(now, -1))], ["Сегодня", T, T], ["Эта неделя", iso(mon), T],
+    ["Прошлая неделя", iso(add(mon, -7)), iso(add(mon, -1))], ["Этот месяц", iso(m0), T],
+    ["Прошлый месяц", iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))],
+    ["Этот год", `${now.getFullYear()}-01-01`, T]];
+  let a = cur.from, b = cur.to;
+  const MN = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+  let months = "";
+  for (let k = 24; k >= 0; k--) {
+    const f = new Date(now.getFullYear(), now.getMonth() - k, 1), days = new Date(f.getFullYear(), f.getMonth() + 1, 0).getDate(), off = (f.getDay() + 6) % 7;
+    let cells = "<i></i>".repeat(off);
+    for (let dd = 1; dd <= days; dd++) { const v = iso(new Date(f.getFullYear(), f.getMonth(), dd));
+      cells += `<button data-rd="${v}" ${v > T ? "disabled" : ""} class="${v === T ? "rt-today" : ""}">${dd}</button>`; }
+    months += `<div class="rg-m"><div class="rg-mt">${MN[f.getMonth()]} ${f.getFullYear()}</div><div class="rg-grid">${cells}</div></div>`;
+  }
+  invSheet(`<div class="rg-head"><button id="rg-cancel">Отменить</button><b>Выбрать дату</b><span></span></div>
+    <div class="rg-chips">${presets.map((p, i) => `<button data-rp="${i}">${p[0]}</button>`).join("")}</div>
+    <div class="rg-wd">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(x => `<span>${x}</span>`).join("")}</div>
+    <div class="rg-scroll" id="rg-scroll">${months}</div>
+    <div class="rg-sel" id="rg-sel"></div>
+    <button class="btn btn-main" style="width:100%;padding:17px;font-size:17px" id="rg-ok">Применить</button>`);
+  const paint = () => {
+    document.querySelectorAll("[data-rd]").forEach(x => { const v = x.dataset.rd, e = b || a;
+      x.classList.toggle("rs", v === a); x.classList.toggle("re", v === e); x.classList.toggle("rin", !!a && v > a && v < e); });
+    $("rg-sel").textContent = !a ? "Выберите день" : !b || a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`;
+    document.querySelectorAll("[data-rp]").forEach(x => { const p = presets[+x.dataset.rp]; x.classList.toggle("on", p[1] === a && p[2] === (b || a)); });
+  };
+  const show = v => { const el = document.querySelector(`[data-rd="${v}"]`); if (el) $("rg-scroll").scrollTop = el.closest(".rg-m").offsetTop - $("rg-scroll").offsetTop; };
+  $("rg-scroll").onclick = e => { const x = e.target.closest("[data-rd]"); if (!x || x.disabled) return; const v = x.dataset.rd;
+    if (!a || b) { a = v; b = null; } else if (v < a) { a = v; } else b = v;
+    try { tg.HapticFeedback.selectionChanged(); } catch (z) {} paint(); };
+  document.querySelectorAll("[data-rp]").forEach(x => x.onclick = () => { const p = presets[+x.dataset.rp]; a = p[1]; b = p[2]; paint(); show(a); });
+  $("rg-cancel").onclick = invSheetClose;
+  $("rg-ok").onclick = () => { if (!a) return toast("Выберите день"); invSheetClose(); cb({from: a, to: b && b >= a ? b : a}); };
+  paint(); setTimeout(() => show(a || T), 20);
 }
 /* --- главная --- */
 function shopHome() {
@@ -6100,7 +6175,8 @@ function sellPay() {
   });
   document.querySelectorAll("[data-tamt]").forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { cart.pays[+i.dataset.tamt] = snum(i.value); sellPay(); }; });
   $("sp-later").onclick = postpone;
-  $("sp-pay").onclick = () => tg.showConfirm(`Провести продажу ${sm(cartToPay())} UZS — ${cart.client.name || cart.client.phone}?`, ok => ok && submitSale());
+  $("sp-pay").onclick = async () => { const b = $("sp-pay"); if (b.disabled) return; b.disabled = true; b.textContent = "Провожу…";
+    await submitSale(); if ($("sp-pay")) { $("sp-pay").disabled = false; $("sp-pay").textContent = "Оплатить"; } };
 }
 function cartBody() {
   return {phone: cart.client ? cart.client.phone : "", name: cart.client ? cart.client.name || "" : "", birth: cart.client ? cart.client.birth || "" : "", amount: cartTotal(),
@@ -6112,21 +6188,29 @@ function cartBody() {
     promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
+let saleBusy = false;
 async function submitSale() {
-  try { const r = await api("/api/shop/sale", cartBody()); toast(r.msg);
-    if (r.ok) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); cart = newCart(); loadShop(); saleDone(r); }
-  } catch (e) { toast(e.message); }
+  if (saleBusy) return; saleBusy = true;  // двойное нажатие не создаст две продажи
+  const info = {amount: cartToPay(), client: cart.client ? (cart.client.name || cart.client.phone) : ""};
+  try { const r = await api("/api/shop/sale", cartBody());
+    if (r.ok) { try { tg.HapticFeedback.notificationOccurred("success"); } catch (e) {} cart = newCart(); loadShop(); saleDone(Object.assign(r, info)); }
+    else toast(r.msg);
+  } catch (e) { toast(e.message); } finally { saleBusy = false; }
 }
-/* Продажа проведена: открыть чек / поделиться ссылкой на чек / продолжить */
+/* Продажа проведена — экран «Готово» как в Apple Store: галочка рисуется, чек скачать / поделиться, «Продолжить» */
 function saleDone(r) {
   const open = u => { try { if (window.RadiApp && window.RadiApp.openExternal) return window.RadiApp.openExternal(u); } catch (e) {}
     try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); };
-  invSheet(`<div style="text-align:center;padding:6px 0 4px"><div class="done-ok">✓</div>
-      <h3 style="margin:14px 0 4px">Продажа №${r.id} проведена успешно!</h3><div style="font-size:64px;margin:10px 0">🧾</div></div>
-    <div class="two" style="margin-bottom:10px"><button class="btn btn-soft" style="padding:16px 8px" id="dn-open">⬇️<br>Открыть чек</button>
-      <button class="btn btn-soft" style="padding:16px 8px" id="dn-share">↗️<br>Поделиться чеком</button></div>
-    <button class="btn btn-main" style="width:100%;padding:16px" id="dn-ok">Продолжить</button>`);
-  $("dn-ok").onclick = invSheetClose;
+  invSheet(`<div class="ok-wrap"><div class="ok-halo"></div>
+      <svg class="ok-anim" viewBox="0 0 120 120"><defs><linearGradient id="okg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b79bff"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs>
+        <circle class="okc" cx="60" cy="60" r="52" fill="url(#okg)"/><circle class="okr" cx="60" cy="60" r="56" fill="none" stroke="#c4b5fd" stroke-width="3"/>
+        <path class="okp" d="M38 62l15 15 30-32" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <div class="ok-title">Продажа №${r.id}<br>проведена успешно!</div>
+    <div class="ok-sum">${sm(r.amount)} <small>UZS</small></div>${r.client ? `<div class="ok-cl">${esc(r.client)}</div>` : ""}
+    <div class="ok-tiles"><button class="ok-tile" id="dn-open">${_sv('<path d="M12 4v11m-5-5l5 5 5-5M5 20h14"/>')}<span>Скачать чек</span></button>
+      <button class="ok-tile" id="dn-share">${_sv('<path d="M12 15V4m-4.5 4.5L12 4l4.5 4.5M6 11v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8"/>')}<span>Поделиться чеком</span></button></div>
+    <button class="btn btn-main" style="width:100%;padding:17px;font-size:17px" id="dn-ok">Продолжить</button>`);
+  $("dn-ok").onclick = () => { invSheetClose(); cart.step = "amount"; if (shopTab === "sell") shopSell(); };
   $("dn-open").onclick = () => r.receipt && open(r.receipt);
   $("dn-share").onclick = () => r.receipt && open("https://t.me/share/url?url=" + encodeURIComponent(r.receipt) + "&text=" + encodeURIComponent("🧾 Ваш чек RADI & CO. · Chekingiz"));
 }
