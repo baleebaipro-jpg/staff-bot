@@ -10,6 +10,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -612,6 +613,11 @@ def create_sale(uid: int, d: dict):
             c.execute("DELETE FROM shop_drafts WHERE id=?", (int(d["draft_id"]),))
     if settings()["client_live"] and bot_uid:
         _notify_sale(bot_uid, sid)
+    try:  # тестовый бот «XUPING Bonus TEST» (данные ERP) — «спасибо за покупку» сразу
+        import erp_testbot
+        erp_testbot.notify_sale(sid)
+    except Exception:  # noqa: BLE001 — продажа уже сохранена
+        logging.exception("ERP тест-бот")
     return True, f"🧾 Продажа №{sid} сохранена", sid
 
 

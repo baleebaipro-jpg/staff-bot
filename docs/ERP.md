@@ -113,6 +113,15 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 - Для XUPING Bonus: `client_wallet_for_bot(uid)` — баллы и замороженный бонус (только при `client_live`).
 - Карточка клиента в кабинете — `client_card` (BILLZ + ERP), заметки — `save_note`.
 
+## Тестовый бот «XUPING Bonus TEST» (`erp_testbot.py`)
+
+Копия клиентского бота, но данные — из RADI ERP (не BILLZ): сравнить скорость перед переходом XUPING Bonus на ERP.
+- Токен — Railway → Variables → `ERP_TEST_BOT_TOKEN` (нет — бот не запускается). Свой поток и цикл, ошибка → повтор через 60 с.
+- Только клиенты ERP (была продажа в ERP на номер); из BILLZ ничего не переносится. Привязка — таблица `erp_test_users`
+  (настоящий XUPING Bonus и `shop_clients.bot_uid` не трогаются).
+- /start → язык uz / ru → свой номер → «💰 Бонусы», «🧾 Покупки» (10 последних, товары, ссылка на чек), «📝 Долг»; в ответе — время в мс.
+- «Спасибо за покупку» — сразу после `create_sale` (`notify_sale`), с временем «через N с после продажи».
+
 ## API (`webapp.py`)
 
 `/api/shop/state` (всё для экрана: продажи, сводка, справочники, права), `/api/shop/client` (поиск / по телефону),
