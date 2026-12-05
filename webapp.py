@@ -99,9 +99,17 @@ def need_user(admin=False, staff=False):
                 return jsonify(error="Только для сотрудников."), 403
             if g.via == "client" and not core.client_allowed(uid):  # закрытый клиентский бот
                 return jsonify(error="🔒 Faqat XUPING mijozlari uchun · Только для клиентов XUPING"), 403
+            if request.path.startswith("/api/shop"):  # ERP: только компания, где у сотрудника есть доступ
+                shop.bind_company(uid)
             return fn(uid, request.get_json(silent=True) or {})
         return wrapper
     return deco
+
+
+@app.before_request
+def shop_company():
+    """ERP: какую компанию просит кабинет (заголовок X-Co); проверяется в need_user по доступам сотрудника."""
+    shop.set_company(request.headers.get("X-Co"))
 
 
 @app.before_request
@@ -910,22 +918,26 @@ def api_shop_state(uid, data):
     args = (data.get("from") or None, data.get("to") or None)
     erp_rows = shop.sales_list(uid, *args, q=data.get("q") or "", point_id=data.get("point_id") or None)
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
+    co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
                   "point_id": me.get("point_id")},
+           "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
            "settings": shop.settings(), "points": shop.points(), "pay_types": shop.pay_types(),
            "pay_kinds": shop.PAY_KINDS, "roles": shop.ROLES, "perm_titles": shop.PERMS,
            "sellers": [{"id": s["id"], "name": s["name"], "point_id": s["point_id"]} for s in shop.staff_list()
                        if s["role"] != "none"] + [{"id": a, "name": core.name(a) + " (руководитель)", "point_id": None}
                                                   for a in config.ADMINS],
            "sales": rows, "summary": shop.summary(rows), "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
-           "billz_on": erp.enabled(), "source": source, "owner_view": owner_view}
-    if owner_view and erp.enabled():  # сверка: BILLZ и наш учёт за тот же период и точку
+           "billz_on": erp.enabled() and co == shop.BILLZ_COMPANY, "source": source, "owner_view": owner_view}
+    if owner_view and erp.enabled() and co == shop.BILLZ_COMPANY:  # сверка: BILLZ и наш учёт за тот же период и точку
         b = shop.summary(shop.billz_sales_list(*args, point_id=data.get("point_id") or None)) if source != "billz" else res["summary"]
         e = shop.summary(erp_rows)
         res["recon"] = {"billz_count": b["count"], "billz_total": b["total"], "erp_count": e["count"], "erp_total": e["total"],
                         "mirror": core.flag_json("billz_mirror") or {}}
     if me["role"] == "owner" or "settings" in me["perms"]:
         res["staff"] = shop.staff_list()
+        if me["role"] == "owner":
+            res["all_companies"] = shop.companies()
         res["promos"] = shop.promos()
     if "unfreeze" in me["perms"]:
         res["bonuses"] = shop.bonuses_due()
@@ -1159,6 +1171,12 @@ def api_shop_settings(uid, data):
         ok, msg = shop.save_point(data.get("id"), data.get("title"), data.get("address"), data.get("active", True))
     elif act == "pay_type":
         ok, msg = shop.save_pay_type(data.get("id"), data.get("title"), data.get("icon"), data.get("kind"), data.get("active", True))
+    elif act == "company":
+        if not (shop.staff_row(uid).get("role") == "owner"):
+            return jsonify(ok=False, msg="Компании меняет только владелец.")
+        ok, msg = shop.save_company(data.get("id"), data.get("title"), data.get("active", True))
+    elif act in ("import_billz", "mirror_billz", "catalog_sync") and shop.company() != shop.BILLZ_COMPANY:
+        ok, msg = False, "BILLZ подключён только у XUPING."
     elif act == "import_billz":
         ok, msg = shop.import_from_billz()
     elif act == "mirror_billz":
@@ -2761,6 +2779,23 @@ PAGE = r"""<!doctype html>
   .rg-grid button.rs { border-radius: 22px 0 0 22px; } .rg-grid button.re { border-radius: 0 22px 22px 0; }
   .rg-grid button.rs.re { border-radius: 22px; }
   .rg-sel { text-align: center; color: var(--hint); font-size: 14px; font-weight: 600; margin: 10px 0 8px; }
+  /* выбор компании (RADI / XUPING) */
+  #co-pick { position: fixed; inset: 0; z-index: 9000; background: radial-gradient(520px 380px at 100% -8%, rgba(124,58,237,.34), transparent 70%), #07060e;
+    display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #co-pick.hidden { display: none; }
+  .co-in { width: 100%; max-width: 420px; }
+  .co-h { font-size: 30px; font-weight: 700; letter-spacing: -.03em; color: #fff; }
+  .co-s { color: rgba(235,235,245,.6); margin: 4px 0 22px; font-size: 15px; }
+  .co-card { display: flex; align-items: center; gap: 14px; width: 100%; padding: 16px; margin-bottom: 12px; border-radius: 22px; text-align: left; color: #fff;
+    background: rgba(30,26,52,.7); border: .5px solid rgba(255,255,255,.1); box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+  .co-card.on { border-color: rgba(167,139,250,.7); }
+  .co-card:active { transform: scale(.98); }
+  .co-logo { width: 54px; height: 54px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 800;
+    background: linear-gradient(160deg, #a78bfa, #6d28d9); box-shadow: 0 8px 22px rgba(124,58,237,.45); flex: none; }
+  .co-t { flex: 1; display: flex; flex-direction: column; }
+  .co-t b { font-size: 19px; } .co-t span { color: rgba(235,235,245,.55); font-size: 14px; }
+  .co-chev { color: rgba(235,235,245,.4); font-size: 24px; }
+  .co-sw { color: #c4b5fd; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -3613,7 +3648,7 @@ function toast(t) { const el = $("toast"); el.textContent = t; el.style.display 
   clearTimeout(el._h); el._h = setTimeout(() => el.style.display = "none", 3000); }
 
 async function api(path, body = {}) {
-  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"},
+  const r = await fetch(path, {method: "POST", headers: Object.assign({"Content-Type": "application/json"}, typeof shopCo !== "undefined" && shopCo ? {"X-Co": String(shopCo)} : {}),
     body: JSON.stringify(Object.assign({initData: tg.initData}, IS_APP ? {appToken: appToken.get()} : {}, body))});
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Ошибка");
@@ -5160,7 +5195,7 @@ async function load(fresh = false) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
-    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); try { localStorage.removeItem(ERP_CACHE); } catch (x) {} return appLogin(); }  // сессия кончилась
+    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
     $("error").textContent = e.message;
@@ -5216,7 +5251,7 @@ async function appLogin() {
 function appLogout() {
   tg.showConfirm("Ilovadan chiqish? / Выйти из приложения?", ok => { if (!ok) return;
     fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: appToken.get()})});
-    appToken.set(""); try { localStorage.removeItem(ERP_CACHE); } catch (e) {} location.reload(); });
+    appToken.set(""); erpCacheClear(); location.reload(); });
 }
 
 function newsHtml(items, admin) {
@@ -5748,7 +5783,10 @@ document.addEventListener("click", e => { if (!document.body.classList.contains(
   if (e.target.closest("button, .tx, [data-cid], [data-debt], [data-tile], label.sw")) try { tg.HapticFeedback.impactOccurred("light"); } catch (x) {} }, true);
 /* Скорость (как в BILLZ): экран сразу рисуется из уже загруженного, свежие данные приходят тихо в фоне;
    в приложении RADI ERP последние данные хранятся в телефоне — при запуске экран появляется мгновенно. */
-const ERP_CACHE = "radi_erp_state";
+const ERP_CACHE_BASE = "radi_erp_state";
+let shopCo = +(localStorage.getItem("radi_erp_co") || 0);  // выбранная компания (RADI / XUPING …)
+const erpCacheKey = () => ERP_CACHE_BASE + (shopCo ? ":" + shopCo : "");
+const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); } catch (e) {} };
 let shopSig = "", shopSeq = 0;
 const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
 async function loadShop(quiet) {
@@ -5756,10 +5794,12 @@ async function loadShop(quiet) {
   let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
   catch (e) { if (!quiet) $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (my !== shopSeq) return;  // пока ждали — открыли другой экран / период
+  if (st.company !== shopCo && st.companies.length) { shopCo = st.company; try { localStorage.setItem("radi_erp_co", shopCo); } catch (e) {} }
+  if (st.companies.length > 1 && !localStorage.getItem("radi_erp_co_chosen")) setTimeout(() => companyPicker(true), 0);  // после входа — выбрать компанию
   const sig = JSON.stringify(st), same = sig === shopSig;
   shopS = st; shopSig = sig;
   if (ERP_APP && !shopDay && !shopQ && !shopPoint && shopSource === "erp" && sig.length < 1500000) {
-    try { localStorage.setItem(ERP_CACHE, sig); } catch (e) {}
+    try { localStorage.setItem(erpCacheKey(), sig); } catch (e) {}
   }
   shopNav();
   if (quiet && (same || shopBusy() || shopTab === "sell" || shopTab === "catalog")) return;  // ничего не сбрасываем под руками
@@ -5778,9 +5818,36 @@ function shopNav() {
 }
 /* Открыть вкладку: сразу из загруженного, обновить — в фоне */
 function shopGo() { window.scrollTo(0, 0); if (shopS) { shopNav(); renderShop(); loadShop(true); } else loadShop(); }
+/* Выбор компании — после входа (как в BILLZ) и по нажатию на название компании сверху */
+function companyPicker(first) {
+  const list = (shopS && shopS.companies) || [];
+  if (!list.length) return;
+  let el = $("co-pick"); if (!el) { el = document.createElement("div"); el.id = "co-pick"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="co-in"><div class="co-h">Выберите компанию</div><div class="co-s">${first ? "Дальше — с доступами этой компании" : "Сменить компанию"}</div>
+    ${list.map(c => `<button class="co-card ${!first && c.id === shopS.company ? "on" : ""}" data-co="${c.id}"><span class="co-logo">${esc(c.title.trim().slice(0, 1).toUpperCase())}</span>
+      <span class="co-t"><b>${esc(c.title)}</b><span>${!first && c.id === shopS.company ? "открыта сейчас" : "открыть"}</span></span><span class="co-chev">›</span></button>`).join("")}
+    ${first ? "" : `<button class="btn btn-soft" style="width:100%;margin-top:6px" id="co-x">Отмена</button>`}</div>`;
+  el.classList.remove("hidden");
+  if ($("co-x")) $("co-x").onclick = () => el.classList.add("hidden");
+  el.querySelectorAll("[data-co]").forEach(b => b.onclick = () => {
+    const id = +b.dataset.co; el.classList.add("hidden");
+    try { localStorage.setItem("radi_erp_co_chosen", "1"); localStorage.setItem("radi_erp_co", id); } catch (e) {}
+    try { tg.HapticFeedback.impactOccurred("medium"); } catch (e) {}
+    if (id === shopS.company) { shopCo = id; return; }
+    shopCo = id; cart = newCart(); csRecent = null; shopPoint = null; shopSub = null; shopQ = ""; cfOpen = false;
+    shopTab = shopS.me.role === "owner" ? "home" : shopTab;
+    let st = null; try { st = JSON.parse(localStorage.getItem(erpCacheKey()) || "null"); } catch (e) {}
+    if (st && st.me) { shopS = st; shopSig = JSON.stringify(st); shopNav(); renderShop(); loadShop(true); }
+    else { $("shop-body").innerHTML = `<div class="card empty">Загрузка…</div>`; shopSig = ""; loadShop(); }
+    window.scrollTo(0, 0);
+  });
+}
 function renderShop() {
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
-  $("shop-sub").textContent = `${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все точки"}`;
+  const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title;
+  $("shop-sub").innerHTML = (coT ? `<b class="co-sw">${esc(coT)}${shopS.companies.length > 1 ? " ▾" : ""}</b> · ` : "")
+    + esc(`${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все филиалы"}`);
+  $("shop-sub").onclick = shopS.companies && shopS.companies.length > 1 ? () => companyPicker(false) : null;
   if (shopTab === "home") return shopHome();
   if (shopTab === "sell") return shopSell();
   if (shopTab === "list") return shopList();
@@ -6593,11 +6660,15 @@ function shopSettings() {
       <div class="sw-row" style="border-top:1px solid var(--line)"><div><b>ERP — основной для клиентов</b><div class="hint" style="font-size:12px">«Спасибо за покупку» и баллы в кабинете клиента — из ERP. На тестовый месяц оставьте выключенным.</div></div>
         <label class="sw"><input type="checkbox" id="ss-live" ${st.client_live ? "checked" : ""}><span></span></label></div>
       <button class="btn btn-main" style="width:100%;margin-top:10px" id="ss-save">Сохранить</button></div>
-    <div class="card"><h3>📍 Точки продаж</h3>
+    ${S.all_companies ? `<div class="card"><h3>🏢 Компании</h3>
+      <div class="hint" style="font-size:12px;margin-bottom:6px">У каждой компании свои филиалы, сотрудники с доступами и продажи. Сотрудник после входа выбирает компанию.</div>
+      ${S.all_companies.map(c => `<div class="add-row" style="margin-bottom:6px"><input data-cotitle="${c.id}" value="${esc(c.title)}" style="margin:0"><button class="btn btn-soft btn-sm" data-cosave="${c.id}">Сохранить</button></div>`).join("")}
+      <div class="add-row" style="margin-top:8px"><input id="nco" placeholder="Новая компания" style="margin:0"><button class="btn btn-main" id="nco-add">＋</button></div></div>` : ""}
+    <div class="card"><h3>📍 Филиалы · ${esc(((S.companies || []).find(x => x.id === S.company) || {}).title || "")}</h3>
       ${S.points.map(p => `<div class="st-row"><div class="two"><input data-ptitle="${p.id}" value="${esc(p.title)}" style="margin:0"><input data-paddr="${p.id}" value="${esc(p.address || "")}" placeholder="адрес" style="margin:0"></div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-pact="${p.id}" ${p.active ? "checked" : ""}>работает</label>
         <button class="btn btn-soft btn-sm" data-psave="${p.id}">Сохранить</button></div></div>`).join("")}
-      <div class="add-row" style="margin-top:8px"><input id="np-point" placeholder="Новая точка" style="margin:0"><button class="btn btn-main" id="np-point-add">＋</button></div></div>
+      <div class="add-row" style="margin-top:8px"><input id="np-point" placeholder="Новый филиал" style="margin:0"><button class="btn btn-main" id="np-point-add">＋</button></div></div>
     <div class="card"><h3>🏷 Промокоды</h3>
       <div class="hint" style="font-size:12px;margin-bottom:6px">Кассир вводит промокод в продаже — скидка считается сама. Лимит 0 — без ограничений.</div>
       ${(S.promos || []).map(x => `<div class="st-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
@@ -6635,6 +6706,8 @@ function shopSettings() {
     post({action: "point", id: +i, title: document.querySelector(`[data-ptitle="${i}"]`).value, address: document.querySelector(`[data-paddr="${i}"]`).value,
       active: document.querySelector(`[data-pact="${i}"]`).checked}); });
   $("np-point-add").onclick = () => post({action: "point", title: $("np-point").value});
+  document.querySelectorAll("[data-cosave]").forEach(b => b.onclick = () => post({action: "company", id: +b.dataset.cosave, title: document.querySelector(`[data-cotitle="${b.dataset.cosave}"]`).value}));
+  if ($("nco-add")) $("nco-add").onclick = () => post({action: "company", title: $("nco").value});
   document.querySelectorAll("[data-tsave]").forEach(b => b.onclick = () => { const i = b.dataset.tsave;
     post({action: "pay_type", id: +i, title: document.querySelector(`[data-ttitle="${i}"]`).value, icon: document.querySelector(`[data-ticon="${i}"]`).value,
       kind: document.querySelector(`[data-tkind="${i}"]`).value, active: document.querySelector(`[data-tact="${i}"]`).checked}); });
@@ -7641,7 +7714,7 @@ $("f-add").onclick = () => {
 
 /* RADI ERP: экран из памяти телефона сразу, а данные с сервера — параллельно (не ждём проверку входа) */
 function erpFastStart() {
-  let st = null; try { st = JSON.parse(localStorage.getItem(ERP_CACHE) || "null"); } catch (e) {}
+  let st = null; try { st = JSON.parse(localStorage.getItem(erpCacheKey()) || "null"); } catch (e) {}
   if (st && st.me) {
     shopS = st; shopSig = JSON.stringify(st); openedShop = true; view = "shop";
     shopTab = st.me.role === "owner" || !st.me.perms.includes("sell") ? "home" : "sell";

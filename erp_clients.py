@@ -35,7 +35,7 @@ def _sale_ok(uid, who, s) -> bool:
 
 def _visible_sales(c, uid, where="1", args=()):
     who = None if _owner_view(uid) else shop.visible_sellers(uid)
-    rows = c.execute(f"SELECT * FROM shop_sales WHERE {where}", args).fetchall()
+    rows = c.execute(f"SELECT * FROM shop_sales WHERE company_id=? AND {where}", (shop.company(), *args)).fetchall()
     return [dict(r) for r in rows if _sale_ok(uid, who, r)]
 
 
@@ -341,7 +341,8 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
                 "avg": round(a["sum"] / a["n"], 2)} for a in agg.values()]
         out.sort(key=lambda a: -a["total"])
         with core.db() as c:
-            first = {r[0]: r[1] for r in c.execute("SELECT client_id, MIN(created_at) FROM shop_sales WHERE status='ok' GROUP BY client_id")}
+            first = {r[0]: r[1] for r in c.execute("SELECT client_id, MIN(created_at) FROM shop_sales WHERE status='ok' AND company_id=? "
+                                                     "GROUP BY client_id", (shop.company(),))}
         start = (day_from or core.now().strftime("%Y-%m-%d"))
         new = sum(1 for a in out if (first.get(a["id"]) or "")[:10] >= start)
         return {"items": out[:300], "count": len(out), "new": new, "repeat": len(out) - new}
