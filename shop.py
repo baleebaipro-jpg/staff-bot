@@ -26,8 +26,9 @@ PERMS = {
     "unfreeze": "Размораживать бонусы",
     "settings": "Настройки ERP",
     "delete": "Удалять продажи",
+    "debts": "Принимать погашение долгов",
 }
-ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell"}, "senior": set(), "seller": set()}
+ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "Рассрочка / Uzum Nasiya (бонус замораживается)"}
 FREEZE_MONTHS = 6
 DEFAULT_SETTINGS = {
@@ -82,6 +83,8 @@ def init() -> None:
             c.execute("INSERT INTO shop_points(title, address) VALUES('Основной магазин', '')")
     import catalog  # каталог товаров (копия BILLZ) — в отдельном файле базы
     catalog.init()
+    import erp_clients  # долги и погашения
+    erp_clients.init()
 
 
 # ---------- настройки ----------
@@ -572,6 +575,10 @@ def create_sale(uid: int, d: dict):
     bonus_amount = round(total * bonus_val / 100, 2) if bonus_mode == "pct" else bonus_val
     freeze = any(types[t]["kind"] == "nasiya" for t, _ in pays) or bool(d.get("bonus_freeze"))
     debt = sum(a for t, a in pays if types[t]["kind"] == "debt")
+    debt_due = str(d.get("debt_due") or "")[:10]
+    if debt and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", debt_due):
+        import erp_clients
+        debt_due = erp_clients.default_due()  # срок долга — через 30 дней, если кассир не указал
     now = core.now()
     with core.db() as c:
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
@@ -582,11 +589,11 @@ def create_sale(uid: int, d: dict):
         sid = c.execute(
             "INSERT INTO shop_sales(point_id, cashier_id, seller_id, client_id, amount, points_spent, revenue, loyalty_on, "
             "loyalty_pct, loyalty_amount, bonus_amount, bonus_frozen, exchange, debt_amount, kpi_mode, note, created_at, discount, "
-            "promo, rtoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "promo, rtoken, debt_due) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (point_id, uid, seller, cid, amount, spent, revenue, int(loyalty_on), pct, loyalty_amount, bonus_amount,
              int(freeze and bonus_amount > 0), int(bool(d.get("exchange"))), debt, "pending" if debt else "now",
              str(d.get("note") or "")[:300], now.strftime(core.FMT), discount, promo["code"] if promo else None,
-             secrets.token_urlsafe(12))).lastrowid
+             secrets.token_urlsafe(12), debt_due if debt else None)).lastrowid
         if promo:
             c.execute("UPDATE shop_promos SET uses=uses+1 WHERE id=?", (promo["id"],))
         for t, a in pays:
