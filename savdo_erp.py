@@ -57,6 +57,29 @@ def _nasiya():
     return (uz or types or [None])[0]
 
 
+DUM_RE = re.compile(r"(?:^|[^a-zа-я])(dumi?|думи?)(?![a-zа-я])(.*)$", re.I)
+
+
+def dum(text: str):
+    """«dum» — добавить в активные баллы: «dum yoq» → 0; «dum 200.000» / «dumi bor 200 000» → 200000;
+    «dumi bor» без суммы → None (такие не пробиваем); строки нет → 0."""
+    for ln in (text or "").splitlines():
+        mt = DUM_RE.search(ln)
+        if not mt:
+            continue
+        rest = mt.group(2).lower()
+        if re.search(r"yo.?q|йук|нет", rest):
+            return 0
+        n = savdo._num(rest)
+        return n if n >= 1000 else (None if re.search(r"bor|бор", rest) else 0)
+    return 0
+
+
+def is_blocked(text: str) -> bool:
+    """«dumi bor» без суммы — не пробиваем (ответ «Hojayin sizsiz…»)."""
+    return dum(text) is None
+
+
 def plan(text: str, poster: int = 0) -> dict:
     """Что будет пробито в ERP. Ничего не создаёт."""
     move_old()
@@ -81,6 +104,7 @@ def plan(text: str, poster: int = 0) -> dict:
                 p["problems"].append("новый клиент — нужна дата рождения")
         p["company"] = next((c["title"] for c in shop.companies() if c["id"] == shop.company()), "")
     p["bonus_add"] = round(p["total"] * savdo.BONUS_PCT / 100) if p.get("bonus") else 0
+    p["dum"] = dum(text) or 0  # в активные баллы сразу
     return p
 
 
@@ -115,7 +139,8 @@ def preview(p: dict, poster_name: str = "") -> str:
              f"💰 Сумма: <b>{m(p['total'])}</b>",
              (f"❄️ Бонус клиенту: +{m(p['bonus_add'])} ({savdo.BONUS_PCT}%) — заморожен на {shop.FREEZE_DAYS} дней" if p.get("bonus")
               else "🎁 Бонус: не начисляется" + (f" («{p['bonus_line']}»)" if p.get("bonus") is False
-                                                 else " — ⚠️ в сообщении нет строки «bonus omagan / berilgan»"))]
+                                                 else " — ⚠️ в сообщении нет строки «bonus omagan / berilgan»")),
+             f"🎁 В активные баллы: +{m(p['dum'])} (dum)" if p.get("dum") else "🎁 В активные баллы: ничего (dum yoq)"]
     if p["problems"]:
         lines.append("\n⚠️ " + "\n⚠️ ".join(p["problems"]))
     return "\n".join(lines)
@@ -130,7 +155,7 @@ def run(sid: int, confirmer: int):
             "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "",
             "amount": p["total"], "seller_id": p["seller_uid"],
             "payments": [{"type_id": p["pay_id"], "amount": p["total"]}],
-            "loyalty_on": False, "frozen_bonus": p.get("bonus_add") or 0, "contract": p.get("contract") or "",
+            "loyalty_on": False, "frozen_bonus": p.get("bonus_add") or 0, "bonus_mode": "sum", "bonus_value": p.get("dum") or 0, "contract": p.get("contract") or "",
             "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]})
     if not ok:
         savdo.finish(sid, "error", msg)
