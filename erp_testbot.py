@@ -19,6 +19,7 @@ import core
 
 TOKEN = os.getenv("ERP_TEST_BOT_TOKEN", "").strip()
 RETRY_SECONDS = 60
+BOT_NAME = "XUPING Bonus TEST"
 _st = {"app": None, "loop": None, "started": False}
 
 T = {
@@ -42,7 +43,7 @@ T = {
         "earned": "➕ Ball: {sum}\n", "spent": "➖ Ball bilan to'landi: {sum}\n",
         "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
         "speed": "⚡ {ms} ms", "speed_sale": "⚡ Xariddan {sec} s o'tib keldi",
-        "cur": "so'm", "client": "Hurmatli mijoz",
+        "cur": "so'm", "client": "Hurmatli mijoz", "app": "📱 Kabinet",
     },
     "ru": {
         "hello": "👋 Здравствуйте! Это <b>XUPING Bonus TEST</b> — данные из RADI ERP.\n\nОтправьте свой номер 👇",
@@ -63,7 +64,7 @@ T = {
         "earned": "➕ Начислено: {sum}\n", "spent": "➖ Оплачено баллами: {sum}\n",
         "frz": "❄️ Бонус {sum} заморожен до {date}\n",
         "speed": "⚡ {ms} мс", "speed_sale": "⚡ Пришло через {sec} с после продажи",
-        "cur": "сум", "client": "Дорогой клиент",
+        "cur": "сум", "client": "Дорогой клиент", "app": "📱 Кабинет",
     },
 }
 
@@ -188,7 +189,9 @@ def thanks_text(sid: int):
 def _kb(lang):
     from telegram import KeyboardButton, ReplyKeyboardMarkup
     t = T[lang]
-    return ReplyKeyboardMarkup([[KeyboardButton(t["bonus"]), KeyboardButton(t["buys"])],
+    from telegram import WebAppInfo
+    return ReplyKeyboardMarkup([[KeyboardButton(t["app"], web_app=WebAppInfo(url=app_url()))],
+                                [KeyboardButton(t["bonus"]), KeyboardButton(t["buys"])],
                                 [KeyboardButton(t["debt"]), KeyboardButton(t["lang"])]], resize_keyboard=True)
 
 
@@ -277,11 +280,25 @@ def notify_sale(sid: int) -> None:
     asyncio.run_coroutine_threadsafe(send(), loop)
 
 
+async def _setup(app):
+    """Старую кнопку мини-приложения (от прежнего бота) — заменить на кабинет ERP; имя бота — «XUPING Bonus TEST»."""
+    from telegram import MenuButtonWebApp, WebAppInfo
+    try:
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Kabinet", WebAppInfo(url=app_url())))
+    except Exception as e:  # noqa: BLE001
+        logging.warning("ERP тест-бот: кнопка меню: %s", e)
+    try:
+        if (await app.bot.get_my_name()).name != BOT_NAME:
+            await app.bot.set_my_name(BOT_NAME)
+    except Exception as e:  # noqa: BLE001 — имя меняется не чаще нескольких раз в день
+        logging.warning("ERP тест-бот: имя: %s", e)
+
+
 def _run_once():
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    app = Application.builder().token(TOKEN).concurrent_updates(True).build()
+    app = Application.builder().token(TOKEN).concurrent_updates(True).post_init(_setup).build()
     app.add_handler(CommandHandler("start", _start))
     app.add_handler(CallbackQueryHandler(_lang_cb, pattern=r"^tl:"))
     app.add_handler(MessageHandler(filters.CONTACT, _contact))
@@ -311,3 +328,124 @@ def start() -> None:
     _st["started"] = True
     init()
     threading.Thread(target=_forever, daemon=True, name="erp-testbot").start()
+
+
+# ---------- мини-приложение (/erptest) ----------
+
+def app_url() -> str:
+    return f"{config.WEBAPP_URL}/erptest"
+
+
+def check_init(init_data: str):
+    """Подпись Telegram от тестового бота → id пользователя (или None)."""
+    import hashlib
+    import hmac
+    from urllib.parse import parse_qsl
+    if not TOKEN or not init_data:
+        return None
+    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    received = pairs.pop("hash", None)
+    if not received:
+        return None
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), received):
+        return None
+    if time.time() - int(pairs.get("auth_date", 0) or 0) > 86400:
+        return None
+    try:
+        import json
+        return int(json.loads(pairs.get("user") or "{}").get("id") or 0) or None
+    except (ValueError, TypeError):
+        return None
+
+
+def me_data(uid: int) -> dict:
+    """Всё для мини-приложения одним запросом — только из базы RADI ERP."""
+    import erp_clients
+    import shop
+    t0 = time.perf_counter()
+    u = _user(uid)
+    if not u:
+        return {"linked": False, "lang": "uz"}
+    cid = u["client_id"]
+    month = core.now().strftime("%Y-%m")
+    with core.db() as c:
+        cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p ON p.id=s.point_id "
+                                           "WHERE client_id=? AND status IN ('ok', 'return') ORDER BY s.id DESC", (cid,))]
+        items = {}
+        if rows:
+            for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows[:50])):
+                items.setdefault(r["sale_id"], []).append({"name": r["name"], "qty": r["qty"], "price": r["price"]})
+        paid = erp_clients._paid_map(c)
+    net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
+    fb = shop.frozen_bonuses(cid)
+    debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
+    debts = [d for d in debts if d["state"] != "paid"]
+    res = {"linked": True, "lang": u["lang"] if u["lang"] in T else "uz", "name": (cl["name"] if cl else "") or "",
+           "phone": u["phone"] or "", "points": shop.loyalty_balance(cid),
+           "frozen": sum(b["amount"] for b in fb), "frozen_until": _date(fb[0]["unfreeze_at"]) if fb else "",
+           "total": sum(net(r) for r in rows), "count": sum(1 for r in rows if r["status"] == "ok"),
+           "month": sum(net(r) for r in rows if r["created_at"][:7] == month),
+           "month_count": sum(1 for r in rows if r["status"] == "ok" and r["created_at"][:7] == month),
+           "sales": [{"id": r["id"], "date": _date(r["created_at"]), "time": r["created_at"][11:16], "sum": net(r),
+                      "ret": r["status"] == "return", "point": r.get("point") or "", "loyalty": r["loyalty_amount"] or 0,
+                      "items": items.get(r["id"], []), "url": _url(r["rtoken"])} for r in rows[:50]],
+           "debts": [{"sale_id": d["sale_id"], "left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due"],
+                      "overdue": d["state"] == "overdue"} for d in debts],
+           "debt": round(sum(d["left"] for d in debts), 2)}
+    res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return res
+
+
+PAGE = r"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>XUPING Bonus TEST</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#07060d;color:#f4f1ff;
+ background-image:radial-gradient(circle at 85% -10%,rgba(139,92,246,.35),transparent 50%)}
+.w{max-width:520px;margin:0 auto;padding:16px 14px 40px}.top{display:flex;justify-content:space-between;align-items:center;margin:6px 2px 14px}
+h1{font-size:24px;margin:0}.tag{font-size:11px;font-weight:800;padding:4px 9px;border-radius:99px;background:rgba(52,211,153,.16);color:#34d399}
+.card{background:rgba(255,255,255,.05);border:1px solid rgba(167,139,250,.2);border-radius:20px;padding:16px;margin-bottom:12px}
+.big{background:linear-gradient(135deg,#7c3aed,#4f46e5);border:none}.big .l{opacity:.85;font-size:13px}.big b{font-size:34px;display:block;margin-top:4px}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g2 .card{margin:0}.l{color:#a79fc6;font-size:12.5px}.v{font-size:19px;font-weight:800;margin-top:4px}
+.h{font-weight:800;font-size:17px;margin:18px 4px 8px}.row{padding:12px 0;border-top:1px solid rgba(255,255,255,.08);cursor:pointer}.row:first-child{border-top:none}
+.f{display:flex;justify-content:space-between;gap:10px}.s{color:#b9a2ff;font-weight:800}.red{color:#f87171}.grn{color:#34d399}.it{color:#a79fc6;font-size:13px;margin-top:4px}
+.ms{text-align:center;color:#34d399;font-size:12.5px;margin-top:16px}.e{text-align:center;color:#a79fc6;padding:30px 10px;line-height:1.6}
+.sub{color:#a79fc6;font-size:13px;margin:-10px 2px 14px}
+</style></head><body><div class="w" id="app"><div class="e">⏳</div></div>
+<script>
+const tg = window.Telegram && Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#07060d"); tg.setBackgroundColor("#07060d"); } catch (e) {} }
+const L = {
+ uz: {pts: "Bonus ballaringiz", frz: "Muzlatilgan", till: "gacha", total: "Jami xaridlar", month: "Shu oy", n: "ta", buys: "Xaridlar", none: "Hali xarid yo'q",
+  debt: "Qarz", due: "muddat", paid: "to'langan", ret: "Qaytarish", ms: "⚡ RADI ERP dan {ms} ms da yuklandi (jami {all} ms)", check: "Chekni ochish ›",
+  nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", cur: "so'm"},
+ ru: {pts: "Ваши бонусные баллы", frz: "Заморожено", till: "до", total: "Всего покупок", month: "Этот месяц", n: "шт.", buys: "Покупки", none: "Покупок пока нет",
+  debt: "Долг", due: "до", paid: "оплачено", ret: "Возврат", ms: "⚡ Загружено из RADI ERP за {ms} мс (всего {all} мс)", check: "Открыть чек ›",
+  nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", cur: "сум"}};
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const m = v => Math.round(v || 0).toLocaleString("ru-RU");
+const open = u => { try { tg.openLink(u); } catch (e) { location.href = u; } };
+(async () => {
+  const t0 = performance.now(), A = document.getElementById("app");
+  let d; try { const r = await fetch("/api/erptest/me", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({initData: tg ? tg.initData : ""})}); d = await r.json(); if (!r.ok) throw 0; }
+  catch (e) { A.innerHTML = `<div class="e">${L.uz.err}<br>${L.ru.err}</div>`; return; }
+  const t = L[d.lang] || L.uz;
+  if (!d.linked) { A.innerHTML = `<div class="e">${t.nolink}</div>`; return; }
+  A.innerHTML = `<div class="top"><h1>${esc(d.name || "XUPING")}</h1><span class="tag">TEST · RADI ERP</span></div><div class="sub">${esc(d.phone)}</div>
+   <div class="card big"><div class="l">${t.pts}</div><b>${m(d.points)} <small style="font-size:16px">${t.cur}</small></b>
+    ${d.frozen ? `<div class="l" style="margin-top:6px">🧊 ${t.frz}: ${m(d.frozen)} · ${t.till} ${d.frozen_until}</div>` : ""}</div>
+   <div class="g2"><div class="card"><div class="l">${t.total}</div><div class="v">${m(d.total)}</div><div class="l">${d.count} ${t.n}</div></div>
+    <div class="card"><div class="l">${t.month}</div><div class="v">${m(d.month)}</div><div class="l">${d.month_count} ${t.n}</div></div></div>
+   ${d.debts.length ? `<div class="h red">📝 ${t.debt}: ${m(d.debt)} ${t.cur}</div><div class="card">${d.debts.map(x => `<div class="row" style="cursor:default">
+     <div class="f"><b>№${x.sale_id}</b><b class="red">${m(x.left)}</b></div><div class="it">${t.due} ${x.due}${x.overdue ? " ⚠️" : ""}${x.paid ? ` · ${t.paid} ${m(x.paid)} / ${m(x.amount)}` : ""}</div></div>`).join("")}</div>` : ""}
+   <div class="h">🧾 ${t.buys}</div><div class="card">${d.sales.length ? d.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
+     <div class="f"><b>${x.date} ${x.time}</b><span class="s ${x.ret ? "red" : ""}">${x.ret ? t.ret + " " : ""}${m(x.sum)}</span></div>
+     ${x.items.length ? `<div class="it">${x.items.slice(0, 4).map(i => "• " + esc(i.name) + (i.qty > 1 ? " ×" + i.qty : "")).join("<br>")}</div>` : ""}
+     <div class="it">${[esc(x.point), x.loyalty ? `<span class="grn">+${m(x.loyalty)}</span>` : "", x.url ? t.check : ""].filter(Boolean).join(" · ")}</div></div>`).join("") : `<div class="e">${t.none}</div>`}</div>
+   <div class="ms">${t.ms.replace("{ms}", d.ms).replace("{all}", Math.round(performance.now() - t0))}</div>`;
+  A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
+})();
+</script></body></html>"""
