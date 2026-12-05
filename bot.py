@@ -1426,7 +1426,7 @@ async def _erp_sale_from_message(m, context, text: str) -> None:
     import savdo_erp
     poster = m.from_user.id
     parsed = savdo.parse(text)
-    if savdo.is_debt_case(text) or (not savdo.pay_allowed(parsed) and (parsed.get("total") or parsed.get("phone"))):
+    if savdo_erp.is_blocked(text) or (not savdo.pay_allowed(parsed) and (parsed.get("total") or parsed.get("phone"))):
         try:
             await m.reply_text(savdo.SKIP_REPLY)
         except TelegramError:
