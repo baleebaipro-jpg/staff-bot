@@ -454,6 +454,8 @@ def me_data(uid: int) -> dict:
             for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows[:50])):
                 items.setdefault(r["sale_id"], []).append({"name": r["name"], "qty": r["qty"], "price": r["price"]})
         paid = erp_clients._paid_map(c)
+        loy = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? ORDER BY id DESC LIMIT 100", (cid,))]
+        pays = [dict(r) for r in c.execute("SELECT * FROM shop_debt_pays WHERE client_id=? ORDER BY id DESC", (cid,))]
     net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
     fb = shop.frozen_bonuses(cid)
     debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
@@ -471,7 +473,18 @@ def me_data(uid: int) -> dict:
                       "items": items.get(r["id"], []), "url": _url(r["rtoken"])} for r in rows[:50]],
            "debts": [{"sale_id": d["sale_id"], "left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due"],
                       "date": d["date"], "overdue": d["state"] == "overdue"} for d in debts],
-           "debt": round(sum(d["left"] for d in debts), 2)}
+           "debt": round(sum(d["left"] for d in debts), 2),
+           "loy": [{"d": _date(x["created_at"]), "t": (x["created_at"] or "")[11:16], "a": x["amount"], "k": x["kind"], "s": x["sale_id"]}
+                   for x in loy if abs(x["amount"] or 0) > 0.5],
+           "frz": [{"s": b["sale_id"], "a": b["amount"], "u": _date(b["unfreeze_at"]),
+                    "d": next((_date(r["created_at"]) for r in rows if r["id"] == b["sale_id"]), "")} for b in fb],
+           "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
+                            if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
+                           + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
+                           key=lambda e: (e["at"] or "", e["k"] == "pay", e.get("i", 0)), reverse=True)}
+    for e in res["dhist"]:
+        e.pop("i", None)
+        e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
     res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return res
 
@@ -540,6 +553,11 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .dr:last-child{border-bottom:0}.dt b{display:block;font-size:15px;color:#1c1c1e}.dt span,.da span{font-size:12.5px;color:#8e8e93}
 .da{text-align:right}.da b{display:block;font-size:17px;color:#ff3b30}.dr.late .dt span{color:#ff3b30}
 .dr i{position:absolute;left:0;bottom:4px;height:3px;border-radius:2px;background:#34c759}.debt .ic{background:#ffe5e3;color:#ff3b30}.debt .num{color:#ff3b30}
+.tap{cursor:pointer}.tap:active{transform:scale(.985)}.more{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:14px;font-weight:600}
+.bonus .more{color:#fff}.debt .more{color:#ff3b30;border-top:.5px solid rgba(60,60,67,.12);padding-top:12px}
+.back{border:0;background:none;color:var(--rose);font:600 16px inherit;font-family:inherit;padding:4px 0 10px;cursor:pointer}
+.pg{font-size:30px;font-weight:700;letter-spacing:-.03em;margin:0 4px 14px}.dh{font-size:13px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin:18px 4px 8px}
+.pos{color:#34c759}.frzc{background:linear-gradient(135deg,#bfe3ff 0%,#7fbef5 55%,#4f97e0 100%);box-shadow:0 18px 40px rgba(79,151,224,.3)}
 .ms{text-align:center;color:var(--sub);font-size:12px;margin-top:22px}.ms b{color:#34c759;font-weight:600}
 .e{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.6;font-size:15px}
 .load{display:grid;place-items:center;height:70vh}.load img{width:120px;height:120px;border-radius:50%;animation:pulse 1.4s ease-in-out infinite;box-shadow:var(--shadow)}
@@ -559,14 +577,17 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
+  more: "Batafsil", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Uzum Nasiya / bo'lib to'lash bo'yicha bonuslar — muddati kelganda faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
+  more: "Подробнее", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за Uzum Nasiya / рассрочку — станут активными в срок", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
+  more: "Details", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Uzum Nasiya / installment bonuses — become active on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
@@ -590,8 +611,41 @@ function bindSlider() {
   timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
   trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
 }
+let view = null, bTab = "act", mainY = 0;
+function go(v) { haptic(); if (!view) mainY = window.scrollY; view = v; render(); window.scrollTo(0, 0);
+  try { tg.BackButton.show(); } catch (e) {} }
+function back() { view = null; render(); window.scrollTo(0, mainY); try { tg.BackButton.hide(); } catch (e) {} }
+if (tg) try { tg.BackButton.onClick(back); } catch (e) {}
+const byDay = (list, row) => { const g = []; list.forEach(x => { const last = g[g.length - 1]; if (last && last.d === x.d) last.items.push(x); else g.push({d: x.d, items: [x]}); });
+  return g.map(x => `<div class="dh">${x.d}</div><div class="card list">${x.items.map(row).join("")}</div>`).join(""); };
+function renderBonus(t) {
+  const frzSum = (D.frz || []).reduce((a, x) => a + x.a, 0), act = bTab === "act";
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.pts}</div>
+   <div class="seg" style="margin:0 0 14px"><button data-bt="act" class="${act ? "on" : ""}">${t.act} · ${m(D.points)}</button><button data-bt="frz" class="${act ? "" : "on"}">❄︎ ${t.frzT} · ${m(frzSum)}</button></div>
+   ${act ? `<div class="card bonus"><div class="ic">${I.gift}</div><div class="cap">${t.act}</div><div class="num">${m(D.points)} <small>${t.cur}</small></div><div class="mini">${t.actH}</div></div>
+     ${D.loy.length ? byDay(D.loy, x => `<div class="row" style="cursor:default"><div class="rt"><b>${t["k_" + x.k] || x.k}</b><div>${x.t}${x.s ? " · " + t.sale + " №" + x.s : ""}</div></div>
+       <div class="am ${x.a < 0 ? "neg" : "pos"}">${x.a > 0 ? "+" : "−"}${m(Math.abs(x.a))}</div></div>`) : `<div class="card e" style="padding:30px 10px">${t.noh}</div>`}`
+   : `<div class="card bonus frzc"><div class="ic">❄︎</div><div class="cap">${t.frzT}</div><div class="num">${m(frzSum)} <small>${t.cur}</small></div><div class="mini">${t.frzH}</div></div>
+     ${D.frz.length ? `<div class="card list">${D.frz.map(x => `<div class="row" style="cursor:default"><div class="rt"><b>${t.sale} №${x.s}${x.d ? " · " + x.d : ""}</b><div>❄︎ ${t.till} ${x.u}</div></div>
+       <div class="am">${m(x.a)}</div></div>`).join("")}</div>` : `<div class="card e" style="padding:30px 10px">${t.nofrz}</div>`}`}`;
+}
+function renderDebt(t) {
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.debt}</div>
+   <div class="card debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
+    ${D.debts.length ? `<div class="mini">${t.dact}</div><div class="dl">${D.debts.map(x => `<div class="dr ${x.overdue ? "late" : ""}"><div class="dt"><b>№${x.sale_id} · ${x.date}</b>
+      <span>${t.due} ${x.due}${x.overdue ? " · " + t.late : ""}</span></div><div class="da"><b>${m(x.left)}</b><span>${t.of.replace("{a}", m(x.amount))}</span></div></div>`).join("")}</div>` : `<div class="mini">${t.nodebt}</div>`}</div>
+   <div class="sec">${t.byday}</div>
+   ${D.dhist.length ? byDay(D.dhist, x => `<div class="row" style="cursor:default"><div class="rt"><b>${x.k === "buy" ? t.d_buy : t.d_pay}</b><div>${x.t} · ${t.sale} №${x.s}</div></div>
+     <div class="am ${x.k === "buy" ? "neg" : "pos"}">${x.k === "buy" ? "+" : "−"}${m(x.a)}</div></div>`) : `<div class="card e" style="padding:30px 10px">${t.noh}</div>`}`;
+}
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
+  if (view && D.linked) {
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : renderDebt(t)}</div>`;
+    document.getElementById("bk").onclick = back;
+    A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
+    return;
+  }
   if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
@@ -600,16 +654,18 @@ function render() {
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
    ${slider(t)}
-   <div class="card bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
-    <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}</div>
+   <div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
+    <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
+    <div class="more">${t.more}<span>›</span></div></div>
    <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
     <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
-   ${D.debt ? `<div class="card debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
+   ${D.debt ? `<div class="card debt tap" data-v="debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
      <div class="mini">${t.dact}</div>
      <div class="dl">${D.debts.map(x => `<div class="dr ${x.overdue ? "late" : ""}"><div class="dt"><b>№${x.sale_id} · ${x.date}</b>
        <span>${t.due} ${x.due}${x.overdue ? " · " + t.late : ""}</span></div>
        <div class="da"><b>${m(x.left)}</b>${x.paid ? `<span>${t.of.replace("{a}", m(x.amount))} · ${t.paid} ${m(x.paid)}</span>` : `<span>${t.cur}</span>`}</div>
-       ${x.paid ? `<i style="width:${Math.min(100, Math.round(x.paid / x.amount * 100))}%"></i>` : ""}</div>`).join("")}</div></div>` : ""}
+       ${x.paid ? `<i style="width:${Math.min(100, Math.round(x.paid / x.amount * 100))}%"></i>` : ""}</div>`).join("")}</div>
+     <div class="more">${t.byday}<span>›</span></div></div>` : ""}
    <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
@@ -617,6 +673,7 @@ function render() {
      <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
    <div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div></div>`;
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
+  A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   bindSlider();
 }
