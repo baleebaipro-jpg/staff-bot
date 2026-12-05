@@ -2682,6 +2682,7 @@ PAGE = r"""<!doctype html>
     -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
   body.erp-ui #view-shop .card, body.erp-ui .sheet .card { background: rgba(30,26,52,.55); border: .5px solid rgba(255,255,255,.09); border-radius: 22px;
     box-shadow: inset 0 .5px 0 rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.28); }
+  body.erp-ui .sheet .card { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(255,255,255,.06); box-shadow: none; }
   body.erp-ui #view-shop button.card, body.erp-ui .sheet button.card { transition: transform .18s cubic-bezier(.2,.8,.2,1), background .2s; }
   body.erp-ui #view-shop button.card:active, body.erp-ui .sheet button.card:active, body.erp-ui .btn:active { transform: scale(.97); }
   body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { letter-spacing: -.02em; }
