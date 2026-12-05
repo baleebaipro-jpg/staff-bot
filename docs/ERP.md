@@ -31,6 +31,24 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 
 Важно: перевод XUPING Bonus с BILLZ на ERP (этап 3) затрагивает тему XUPING Bonus — согласовать и передать ей текстом.
 
+## Приложение RADI ERP (Android)
+
+Отдельное приложение для сотрудников — папка `android-erp/` (пакет `uz.radi.erp`, WebView, открывает кабинет с `?app=erp`).
+В кабинете при `ERP_APP` видно только ERP («Продажи»): Главная / Продажа / Транзакции / Меню, «Назад» с главной — свернуть.
+- **Вход:** через бот сотрудников (`appauth`, платформа `erp`) или по **логину и паролю**, которые задаёт владелец:
+  Меню → Настройки → Сотрудники → «🔑 Вход в приложение RADI ERP» (`shop.set_login`, таблица `shop_logins`, пароль —
+  хэш pbkdf2; 5 ошибок подряд — блок 15 мин; `/api/app/login_password` → сессия платформы `erp-pass`).
+- Сессии `erp*` пускают только в `/api/me`, `/api/shop/*`, `/api/app/*` (`webapp.ERP_APP_PATHS`) и выкидывают, когда у
+  сотрудника закрыли доступ к ERP (`shop.has_access`). Закрыли доступ — удаляются и логин, и входы.
+- **Скачать:** `/app/radi-erp.apk` (файл `static/radi-erp.apk`); ссылку владелец копирует в Меню → «📲 Приложение RADI ERP».
+  Через бот APK не рассылать.
+- **Сборка:** Android SDK (cmdline-tools → `platforms;android-34`, `build-tools;34.0.0`), `gradle assembleRelease` в
+  `android-erp/` с `RADI_ERP_KEYSTORE` / `RADI_ERP_KEYSTORE_PASSWORD`. Ключ подписи в репозитории не хранится; если ключ
+  другой — приложение не обновится поверх старого: удалить и установить заново (данные на сервере, нужен только вход).
+  Новые экраны ERP приходят с сервера — пересобирать APK нужно только при изменениях в `android-erp/`.
+- Интерфейс повторяет порядок работы BILLZ (Главная: продажи / платежи / транзакции / топ продавцов; Продажа: сумма →
+  детали → оплата), но в цветах и с логотипом RADI.
+
 ## Роли и права (`shop.py`)
 
 - `ROLES`: owner (Владелец — все руководители из `config.ADMINS`), senior (Старший), cashier (Кассир), seller (Продавец).
@@ -74,7 +92,7 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 
 `/api/shop/state` (всё для экрана: продажи, сводка, справочники, права), `/api/shop/client` (поиск / по телефону),
 `/api/shop/sale` (провести), `/api/shop/draft`, `/api/shop/unfreeze`, `/api/shop/settings`
-(action: point, pay_type, import_billz, mirror_billz, staff, settings).
+(action: point, pay_type, import_billz, mirror_billz, staff, login, settings); `/api/app/login_password`.
 
 ## Связь с другим
 

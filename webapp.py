@@ -44,6 +44,9 @@ def _signed_by(token: str, check: str, received: str) -> bool:
     return hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), received)
 
 
+ERP_APP_PATHS = ("/api/me", "/api/shop/", "/api/app/")
+
+
 def telegram_user_id():
     """Проверить подпись Telegram и вернуть ID пользователя (или None).
     Запоминает в g.via, из какого бота открыт кабинет: "staff" (BOT_TOKEN) или "client" (CLIENT_BOT_TOKEN).
@@ -51,6 +54,9 @@ def telegram_user_id():
     body = request.get_json(silent=True) or {}
     if body.get("appToken") and not body.get("initData"):
         uid = appauth.session_user(body["appToken"])
+        if uid and appauth.session_platform(body["appToken"]).startswith("erp") \
+                and not request.path.startswith(ERP_APP_PATHS):  # приложение RADI ERP — только раздел ERP
+            return None
         if uid:
             g.via = "staff"
         return uid
@@ -120,6 +126,28 @@ def api_app_login_start():
 def api_app_login_check():
     d = request.get_json(silent=True) or {}
     return jsonify(appauth.check_login(d.get("code"), d.get("platform")))
+
+
+@app.post("/api/app/login_password")
+def api_app_login_password():
+    """Приложение RADI ERP: вход по логину и паролю, которые задал владелец."""
+    d = request.get_json(silent=True) or {}
+    uid, err = shop.check_login(d.get("login"), d.get("password"))
+    if not uid:
+        return jsonify(status="bad", msg=err)
+    return jsonify(status="ok", token=appauth.new_session(uid, "erp-pass"), name=core.name(uid))
+
+
+ERP_APK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "radi-erp.apk")
+
+
+@app.route("/app/radi-erp.apk")
+def erp_apk_download():
+    """Android-приложение RADI ERP — скачать и установить."""
+    if not os.path.exists(ERP_APK_PATH):
+        return "APK ещё не собран", 404
+    return send_file(ERP_APK_PATH, mimetype="application/vnd.android.package-archive", as_attachment=True,
+                     download_name="RADI-ERP.apk")
 
 
 # ---------- RADI Chat (приложение Telegram для рабочих аккаунтов) ----------
@@ -926,6 +954,10 @@ def api_shop_settings(uid, data):
             ok, msg = True, f"🅱️ Из BILLZ загружено транзакций: {n}"
         except erp.BillzError as e:
             ok, msg = False, f"Не удалось загрузить продажи из BILLZ: {e}"
+    elif act == "login":
+        if not (shop.staff_row(uid).get("role") == "owner"):
+            return jsonify(ok=False, msg="Логины и пароли задаёт только владелец.")
+        ok, msg = shop.set_login(int(data.get("user_id") or 0), data.get("login"), data.get("password"))
     elif act == "staff":
         ok, msg = shop.set_staff(uid, int(data.get("user_id") or 0), data.get("role"), data.get("point_id"), data.get("kpi_pct"),
                                  data.get("senior_id"), data.get("senior_pct"), data.get("perms"))
@@ -2989,6 +3021,7 @@ PAGE = r"""<!doctype html>
 const APP = new URLSearchParams(location.search).get("app") || (window.RadiApp ? "android" : "");
 const realTg = window.Telegram && window.Telegram.WebApp;
 const IS_APP = !!APP && !(realTg && realTg.initData);
+const ERP_APP = IS_APP && APP === "erp";  // приложение RADI ERP — только раздел «Продажи» (ERP)
 const appToken = { get: () => { try { return localStorage.getItem("radi_app_token") || ""; } catch (e) { return ""; } },
   set: v => { try { v ? localStorage.setItem("radi_app_token", v) : localStorage.removeItem("radi_app_token"); } catch (e) {} } };
 const appBackState = {on: false, cb: null};
@@ -3012,7 +3045,8 @@ function radiBack() {
     if (view === "shop") {
       if (shopTab === "sell" && cart.step !== "amount") { cart.step = cart.step === "pay" ? "details" : "amount"; shopSell(); return true; }
       if (shopTab === "menu" && shopSub) { shopSub = null; renderShop(); return true; }
-      if (shopTab !== "home" && data && data.is_admin) { shopTab = "home"; shopSub = null; loadShop(); return true; }
+      if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
+      if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
     if (view in SUBPAGES) { show(SUBPAGES[view] || "me"); return true; }
   } catch (e) {}
@@ -3232,6 +3266,7 @@ function applyAppSections() {
   Object.entries(APP_SEC_BTN).forEach(([id, sec]) => { const el = $(id); if (el) el.classList.toggle("app-hide", appHiddenSec(sec)); });
 }
 function show(v, refresh = false) {
+  if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
@@ -3240,7 +3275,7 @@ function show(v, refresh = false) {
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
-  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data);
+  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
   document.body.classList.toggle("crm-open", v === "crmchat");
   const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
   $("tabbar").classList.toggle("hidden", !tabs);
@@ -4701,7 +4736,11 @@ async function load(fresh = false) {
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
-    if (!openedShop && new URLSearchParams(location.search).get("open") === "shop" && data.shop_access) {
+    if (ERP_APP && !data.shop_access) { show("shop"); $("view-shop").classList.add("hidden"); $("shop-nav").classList.add("hidden");
+      $("error").classList.remove("hidden");
+      $("error").innerHTML = `🔒 Доступ к ERP закрыт · ERP ga kirish yopiq<br><br><button class="btn btn-soft" onclick="appLogout()">Выйти · Chiqish</button>`; return; }
+    if (ERP_APP && openedShop) { if (view !== "shop") { view = "shop"; show(view); } return; }
+    if (!openedShop && (ERP_APP || new URLSearchParams(location.search).get("open") === "shop") && data.shop_access) {
       openedShop = true; view = "shop"; shopTab = data.is_admin ? "home" : "sell"; show(view); loadShop(); return;
     }
     openedShop = true;
@@ -4727,6 +4766,25 @@ async function appLogin() {
     <div class="hint" style="margin:6px 0 22px">Kirish / Вход</div>
     <button class="btn btn-main" style="width:100%;padding:16px;font-size:16px" id="al-go">✈️ Telegram orqali kirish / Войти через Telegram</button>
     <div class="hint" id="al-st" style="font-size:13px;margin-top:14px;line-height:1.5">Bot ochiladi — «Start»ni bosing va ilovaga qayting.<br>Откроется бот — нажмите «Start» и вернитесь в приложение.</div></div>`;
+  if (ERP_APP) {  // RADI ERP: ещё вход по логину и паролю (их задаёт владелец)
+    $("al-go").insertAdjacentHTML("beforebegin", `<div class="card" style="text-align:left;margin-bottom:14px">
+      <input id="al-login" placeholder="Login / Логин" autocomplete="username" autocapitalize="none" style="margin-bottom:8px">
+      <input id="al-pass" type="password" placeholder="Parol / Пароль" autocomplete="current-password" style="margin-bottom:10px">
+      <button class="btn btn-main" style="width:100%;padding:14px;font-size:16px" id="al-pw">🔑 Kirish / Войти</button></div>
+      <div class="hint" style="margin:0 0 14px">— yoki / или —</div>`);
+    $("al-go").classList.replace("btn-main", "btn-soft");
+    $("al-go").style.cssText += ";white-space:normal;font-size:14px";
+    $("al-go").textContent = "✈️ Telegram orqali · Через Telegram-бот";
+    const pw = async () => {
+      let s; try { s = await (await fetch("/api/app/login_password", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({login: $("al-login").value, password: $("al-pass").value})})).json(); }
+      catch (e) { return toast("Нет связи с сервером"); }
+      if (s.status !== "ok") return toast(s.msg || "Ошибка");
+      appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(bgLoad, 30000);
+    };
+    $("al-pw").onclick = pw;
+    $("al-pass").onkeydown = e => { if (e.key === "Enter") pw(); };
+  }
   $("al-go").onclick = async () => {
     let r; try { r = await (await fetch("/api/app/login_start", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"})).json(); }
     catch (e) { return toast("Нет связи с сервером"); }
@@ -4738,6 +4796,7 @@ async function appLogin() {
       let s; try { s = await (await fetch("/api/app/login_check", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({code: r.code, platform: APP})})).json(); } catch (e) { s = {status: "wait"}; }
       if (s.status === "ok") { appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(bgLoad, 30000); return; }
+      if (s.status === "denied") { $("al-st").textContent = s.msg; return; }
       if (s.status === "expired" || Date.now() - started > 9 * 60000) { $("al-st").textContent = "Kod eskirdi — qayta bosing / Код устарел — нажмите ещё раз"; return; }
       setTimeout(poll, 2000);
     };
@@ -5309,14 +5368,20 @@ function shopHome() {
       <div><b style="font-size:19px">Продажи</b><div class="big-sum">${sm(S.total)} <small>UZS</small></div>
       <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div></div>
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">📊</div></div>
-      <div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
-      <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>
+      ${S.by_day.length > 1 ? shopDayChart(S.by_day) : `<div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
+      <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>`}
       <div style="margin-top:10px">${pts.map((p, i) => `<div class="kv"><span><span class="dot-c" style="background:${POINT_COLORS[i % POINT_COLORS.length]}"></span>${esc(p.title)}</span><b>${sm(byPt[p.title] || 0)} UZS</b></div>`).join("")}</div></div>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:19px">Платежи</b>
       <div class="big-sum" style="font-size:28px">${sm(Object.values(S.by_pay).reduce((a, v) => a + v, 0) + S.points_spent)} <small>UZS</small></div></div>
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">💵</div></div>
       ${Object.entries(S.by_pay).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${sm(v)}</b></div>`).join("")}
       ${S.points_spent ? `<div class="kv"><span>🎁 Баллами</span><b>${sm(S.points_spent)}</b></div>` : ""}</div>
+    <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:19px">Транзакции</b>
+      <div class="big-sum" style="font-size:28px">${S.tx_total} <small>шт.</small></div></div>
+      <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">🧾</div></div>
+      <div class="kv"><span>Продажи</span><b>${S.tx.sale} шт.</b></div>
+      <div class="kv"><span>Возвраты</span><b>${S.tx.return} шт.</b></div>
+      <div class="kv"><span>Обмены</span><b>${S.tx.exchange} шт.</b></div></div>
     <div class="card"><b style="font-size:19px">Топ продавцов</b><div class="hint" style="font-size:12.5px;margin-bottom:4px">по сумме продаж</div>
       ${S.by_seller.length ? S.by_seller.slice(0, 10).map(([n, v], i) => `<div class="kv"><span><span class="pill" style="padding:3px 9px;margin-right:6px">${i + 1}</span>${esc(n)}</span><b>${sm(v)}</b></div>`).join("") : `<div class="empty">Продаж пока нет</div>`}</div>
     <div class="card"><b style="font-size:19px">Баллы и бонусы</b>
@@ -5324,6 +5389,14 @@ function shopHome() {
       <div class="kv"><span>➖ Оплачено баллами</span><b>${sm(S.points_spent)}</b></div>
       <div class="kv"><span>🎁 Бонусы</span><b>${sm(S.bonus)}</b></div></div>` + reconCard() + dateBar();
   bindPointChips("hp"); bindDateBar(); bindSourceSwitch("hs"); bindRecon();
+}
+/* График продаж по дням (если выбран период) — столбики с датами */
+function shopDayChart(days) {
+  const max = Math.max(1, ...days.map(d => d[1])), wd = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+  const show = days.length > 14 ? days.filter((d, i) => i % Math.ceil(days.length / 10) === 0 || i === days.length - 1) : days;
+  return `<div class="bars" style="gap:${days.length > 14 ? 2 : 6}px">${days.map(([d, v]) => `<div title="${d}: ${sm(v)}" style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
+    <div class="bars-x">${show.map(([d]) => { const t = new Date(d.slice(6) + "-" + d.slice(3, 5) + "-" + d.slice(0, 2));
+      return `<span style="text-align:center">${days.length <= 14 ? wd[t.getDay()] + "<br>" : ""}${d.slice(0, 5)}</span>`; }).join("")}</div>`;
 }
 /* --- продажа: 1) сумма --- */
 function shopSell() {
@@ -5547,7 +5620,13 @@ function shopMenu() {
     ${p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
       <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : ""}
     <div class="card"><b>Скоро</b><div class="hint" style="font-size:13px;line-height:1.7;margin-top:4px">📝 Долги и «Ожидаемая прибыль» · 📈 KPI продавцов и старших · ↩️ Возвраты · 🎯 Акции</div></div>`;
-  document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => { shopSub = b.dataset.mi; renderShop(); window.scrollTo(0, 0); });
+  if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
+    <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Ссылка для сотрудников: скачать и установить. Вход — через бот сотрудников или по логину и паролю (Настройки → Сотрудники).</div>
+    <button class="btn btn-soft" style="width:100%" id="mi-apk">Скопировать ссылку</button></div>`);
+  if ($("mi-apk")) $("mi-apk").onclick = () => { const u = location.origin + "/app/radi-erp.apk";
+    try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
+  document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
+    shopSub = b.dataset.mi; renderShop(); window.scrollTo(0, 0); });
   if ($("mi-import")) $("mi-import").onclick = () => { toast("Загружаю из BILLZ…");
     api("/api/shop/settings", {action: "import_billz"}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
 }
@@ -5607,7 +5686,12 @@ function shopSettings() {
           <select data-ssen="${x.id}" style="margin:0">${opt(S.staff.filter(y => y.id !== x.id).map(y => [y.id, "старший: " + y.name]), x.senior_id, "— без старшего —")}</select></div>
         <div class="two" style="margin-top:6px"><div class="hint" style="font-size:12px;align-self:center">KPI старшего с продаж этого сотрудника, %</div><input data-sspct="${x.id}" inputmode="decimal" value="${x.senior_pct}" style="margin:0"></div>
         <div class="perm-chk">${Object.entries(S.perm_titles).map(([k, t]) => `<label><input type="checkbox" data-sperm="${x.id}" value="${k}" ${x.perms.includes(k) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
-        <button class="btn btn-soft btn-sm" style="margin-top:8px" data-ssave="${x.id}">Сохранить</button></div>`).join("")}</div>`;
+        <button class="btn btn-soft btn-sm" style="margin-top:8px" data-ssave="${x.id}">Сохранить</button>
+        ${shopS.me.role === "owner" && x.role !== "none" ? `<div class="hint" style="font-size:12px;margin-top:10px">🔑 Вход в приложение RADI ERP${x.login ? ` · логин <b>${esc(x.login)}</b>` : " · не задан"}</div>
+        <div class="two" style="margin-top:6px"><input data-slogin="${x.id}" value="${esc(x.login)}" placeholder="логин" autocapitalize="none" style="margin:0">
+          <input data-spass="${x.id}" type="text" placeholder="${x.login ? "новый пароль" : "пароль (от 6)"}" autocomplete="off" style="margin:0"></div>
+        <div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-soft btn-sm" data-slsave="${x.id}">Сохранить логин</button>
+          ${x.login ? `<button class="btn btn-soft btn-sm" data-sloff="${x.id}">Закрыть вход по паролю</button>` : ""}</div>` : ""}</div>`).join("")}</div>`;
   const post = body => api("/api/shop/settings", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
     loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked});
@@ -5619,6 +5703,10 @@ function shopSettings() {
     post({action: "pay_type", id: +i, title: document.querySelector(`[data-ttitle="${i}"]`).value, icon: document.querySelector(`[data-ticon="${i}"]`).value,
       kind: document.querySelector(`[data-tkind="${i}"]`).value, active: document.querySelector(`[data-tact="${i}"]`).checked}); });
   $("nt-add").onclick = () => post({action: "pay_type", title: $("nt-title").value, icon: $("nt-icon").value, kind: "normal"});
+  document.querySelectorAll("[data-slsave]").forEach(b => b.onclick = () => { const i = b.dataset.slsave;
+    post({action: "login", user_id: +i, login: document.querySelector(`[data-slogin="${i}"]`).value, password: document.querySelector(`[data-spass="${i}"]`).value}); });
+  document.querySelectorAll("[data-sloff]").forEach(b => b.onclick = () => tg.showConfirm("Закрыть вход по логину и паролю?", ok => {
+    if (ok) post({action: "login", user_id: +b.dataset.sloff, login: ""}); }));
   document.querySelectorAll("[data-ssave]").forEach(b => b.onclick = () => { const i = b.dataset.ssave, q = k => document.querySelector(`[data-${k}="${i}"]`);
     post({action: "staff", user_id: +i, role: q("srole").value, point_id: q("spoint").value, kpi_pct: q("skpi").value, senior_id: q("ssen").value,
       senior_pct: q("sspct").value, perms: [...document.querySelectorAll(`[data-sperm="${i}"]:checked`)].map(x => x.value)}); });
