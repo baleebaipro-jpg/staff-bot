@@ -39,6 +39,10 @@ T = {
         "check": "chek",
         "nodebt": "✅ Qarz yo'q.",
         "debt_t": "📝 Qarz: <b>{sum}</b>",
+        "debt_all": "📝 <b>Jami qarzingiz: {sum}</b>", "debt_row": "• №{id} · {date}: <b>{left}</b>{of} · muddati {due}{late}",
+        "debt_of": " ({amount} dan)", "late": " ⚠️ muddati o'tgan",
+        "debt_new": "📝 Qarzga: <b>{sum}</b> · muddati {due}", "pay_ok": "✅ <b>To'lov qabul qilindi: {sum}</b>",
+        "pay_left": "Qolgan qarz: <b>{sum}</b>", "pay_done": "🎉 <b>Qarzingiz to'liq yopildi!</b> Rahmat!",
         "thanks": "🛍 <b>Xaridingiz uchun rahmat, {name}!</b>\n\nSumma: <b>{sum}</b>\n{extra}Ballar: <b>{bal}</b>", "check_btn": "🧾 Chek",
         "earned": "➕ Ball: {sum}\n", "spent": "➖ Ball bilan to'landi: {sum}\n",
         "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
@@ -60,6 +64,10 @@ T = {
         "check": "чек",
         "nodebt": "✅ Долга нет.",
         "debt_t": "📝 Долг: <b>{sum}</b>",
+        "debt_all": "📝 <b>Общий долг: {sum}</b>", "debt_row": "• №{id} от {date}: <b>{left}</b>{of} · срок {due}{late}",
+        "debt_of": " (из {amount})", "late": " ⚠️ просрочен",
+        "debt_new": "📝 В долг: <b>{sum}</b> · срок {due}", "pay_ok": "✅ <b>Оплата принята: {sum}</b>",
+        "pay_left": "Осталось оплатить: <b>{sum}</b>", "pay_done": "🎉 <b>Долг полностью погашен!</b> Спасибо!",
         "thanks": "🛍 <b>Спасибо за покупку, {name}!</b>\n\nСумма: <b>{sum}</b>\n{extra}Баллы: <b>{bal}</b>", "check_btn": "🧾 Чек",
         "earned": "➕ Начислено: {sum}\n", "spent": "➖ Оплачено баллами: {sum}\n",
         "frz": "❄️ Бонус {sum} заморожен до {date}\n",
@@ -149,11 +157,31 @@ def buys_text(cid: int, lang: str) -> str:
     return "\n".join(out)
 
 
-def debt_text(cid: int, lang: str) -> str:
+def open_debts(cid: int) -> list:
+    """Непогашенные покупки в долг клиента (с учётом оплат): [{sale_id, date, due, amount, paid, left, state}]."""
+    import erp_clients
     with core.db() as c:
-        d = c.execute("SELECT COALESCE(SUM(debt_amount), 0) FROM shop_sales WHERE client_id=? AND status='ok'",
-                      (cid,)).fetchone()[0]
-    return T[lang]["debt_t"].format(sum=_money(d, lang)) if d > 0.5 else T[lang]["nodebt"]
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE client_id=? AND status='ok' AND debt_amount>0 ORDER BY "
+                                           "COALESCE(debt_due, created_at), id", (cid,))]
+        paid = erp_clients._paid_map(c)
+    return [d for d in (erp_clients._debt_row(r, paid, {}) for r in rows) if d["state"] != "paid"]
+
+
+def debt_block(cid: int, lang: str) -> str:
+    """«Общий долг» и по каждой покупке: сколько осталось (из скольких), срок."""
+    t, ds = T[lang], open_debts(cid)
+    if not ds:
+        return ""
+    lines = [t["debt_all"].format(sum=_money(sum(d["left"] for d in ds), lang))]
+    for d in ds:
+        lines.append(t["debt_row"].format(id=d["sale_id"], date=d["date"], left=_money(d["left"], lang), due=d["due"],
+                                          of=t["debt_of"].format(amount=_money(d["amount"], lang)) if d["paid"] > 0.5 else "",
+                                          late=t["late"] if d["state"] == "overdue" else ""))
+    return "\n".join(lines)
+
+
+def debt_text(cid: int, lang: str) -> str:
+    return debt_block(cid, lang) or T[lang]["nodebt"]
 
 
 def thanks_text(sid: int):
@@ -177,9 +205,12 @@ def thanks_text(sid: int):
             extra += t["spent"].format(sum=_money(s["points_spent"], lang))
         if s["bonus_amount"] and s["bonus_frozen"] and b:
             extra += t["frz"].format(sum=_money(s["bonus_amount"], lang), date=_date(b["unfreeze_at"]))
+        if s["debt_amount"]:
+            extra += t["debt_new"].format(sum=_money(s["debt_amount"], lang), due=_date(s["debt_due"] or "")) + "\n"
         name = html.escape((s["cname"] or "").split(" ")[0]) or t["client"]
         res.append((u["user_id"], lang, t["thanks"].format(name=name, sum=_money(s["amount"] - (s["discount"] or 0), lang),
-                                                            extra=extra, bal=_money(shop.loyalty_balance(s["client_id"]), lang)),
+                                                            extra=extra, bal=_money(shop.loyalty_balance(s["client_id"]), lang))
+                    + ("\n\n" + debt_block(s["client_id"], lang) if s["debt_amount"] else ""),
                     _url(s["rtoken"])))
     return res
 
@@ -255,6 +286,42 @@ async def _text(update, context):
     ms = int((time.perf_counter() - t0) * 1000)
     await m.reply_text(body + "\n\n" + T[lang]["speed"].format(ms=ms), parse_mode="HTML",
                        disable_web_page_preview=True, reply_markup=_kb(lang))
+
+
+def _send_bg(msgs) -> None:
+    """Отправить [(user_id, текст)] из потока кабинета в тестовый бот, не дожидаясь."""
+    app, loop = _st["app"], _st["loop"]
+    if not msgs or not app or not loop or loop.is_closed():
+        return
+
+    async def send():
+        for uid, text in msgs:
+            try:
+                await app.bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True)
+            except Exception as e:  # noqa: BLE001
+                logging.warning("ERP тест-бот: не отправилось %s: %s", uid, e)
+    asyncio.run_coroutine_threadsafe(send(), loop)
+
+
+def repay_texts(cid: int, amount: float) -> list:
+    """Сообщение клиенту о погашении долга: принято, сколько осталось и по каждой покупке (или «долг закрыт»)."""
+    with core.db() as c:
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
+    out = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        t = T[lang]
+        block = debt_block(cid, lang)
+        out.append((u["user_id"], t["pay_ok"].format(sum=_money(amount, lang)) + "\n\n" + (block or t["pay_done"])))
+    return out
+
+
+def notify_repay(cid: int, amount: float) -> None:
+    """Из erp_clients.repay: клиенту в тестовый бот — оплата принята, остаток долга."""
+    try:
+        _send_bg(repay_texts(cid, amount))
+    except Exception:  # noqa: BLE001 — погашение уже сохранено
+        logging.exception("ERP тест-бот: сообщение о погашении")
 
 
 def notify_sale(sid: int) -> None:
@@ -403,7 +470,7 @@ def me_data(uid: int) -> dict:
                       "ret": r["status"] == "return", "point": r.get("point") or "", "loyalty": r["loyalty_amount"] or 0,
                       "items": items.get(r["id"], []), "url": _url(r["rtoken"])} for r in rows[:50]],
            "debts": [{"sale_id": d["sale_id"], "left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due"],
-                      "overdue": d["state"] == "overdue"} for d in debts],
+                      "date": d["date"], "overdue": d["state"] == "overdue"} for d in debts],
            "debt": round(sum(d["left"] for d in debts), 2)}
     res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return res
@@ -468,7 +535,11 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .rt div{font-size:13px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .am{font-weight:600;font-size:15.5px;text-align:right;white-space:nowrap}.am div{font-size:12px;color:#34c759;font-weight:600}
 .chev{color:#c7c7cc;font-size:20px;margin-left:2px}.neg{color:#ff3b30}
-.debt{border:.5px solid rgba(255,59,48,.18)}.debt .ic{background:#ffe5e3;color:#ff3b30}.debt .num{color:#ff3b30}
+.debt{border:.5px solid rgba(255,59,48,.18)}
+.dl{margin-top:10px;border-top:.5px solid rgba(60,60,67,.12)}.dr{position:relative;display:flex;justify-content:space-between;gap:10px;padding:11px 0 13px;border-bottom:.5px solid rgba(60,60,67,.1)}
+.dr:last-child{border-bottom:0}.dt b{display:block;font-size:15px;color:#1c1c1e}.dt span,.da span{font-size:12.5px;color:#8e8e93}
+.da{text-align:right}.da b{display:block;font-size:17px;color:#ff3b30}.dr.late .dt span{color:#ff3b30}
+.dr i{position:absolute;left:0;bottom:4px;height:3px;border-radius:2px;background:#34c759}.debt .ic{background:#ffe5e3;color:#ff3b30}.debt .num{color:#ff3b30}
 .ms{text-align:center;color:var(--sub);font-size:12px;margin-top:22px}.ms b{color:#34c759;font-weight:600}
 .e{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.6;font-size:15px}
 .load{display:grid;place-items:center;height:70vh}.load img{width:120px;height:120px;border-radius:50%;animation:pulse 1.4s ease-in-out infinite;box-shadow:var(--shadow)}
@@ -486,15 +557,15 @@ const I = {
  sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z"/></svg>'};
 const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
-  pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Qarz", due: "muddat",
+  pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
-  pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Долг", due: "до",
+  pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
-  pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Debt", due: "due",
+  pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -534,7 +605,11 @@ function render() {
    <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
     <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
    ${D.debt ? `<div class="card debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
-     ${D.debts.map(x => `<div class="mini">№${x.sale_id} · ${t.due} ${x.due}${x.overdue ? " ⚠︎" : ""}${x.paid ? ` · ${t.paid} ${m(x.paid)}` : ""}</div>`).join("")}</div>` : ""}
+     <div class="mini">${t.dact}</div>
+     <div class="dl">${D.debts.map(x => `<div class="dr ${x.overdue ? "late" : ""}"><div class="dt"><b>№${x.sale_id} · ${x.date}</b>
+       <span>${t.due} ${x.due}${x.overdue ? " · " + t.late : ""}</span></div>
+       <div class="da"><b>${m(x.left)}</b>${x.paid ? `<span>${t.of.replace("{a}", m(x.amount))} · ${t.paid} ${m(x.paid)}</span>` : `<span>${t.cur}</span>`}</div>
+       ${x.paid ? `<i style="width:${Math.min(100, Math.round(x.paid / x.amount * 100))}%"></i>` : ""}</div>`).join("")}</div></div>` : ""}
    <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>

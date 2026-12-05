@@ -6,6 +6,8 @@
 """
 from datetime import timedelta
 
+import logging
+
 import core
 import shop
 
@@ -274,6 +276,11 @@ def repay(uid: int, d: dict):
                 c.execute("UPDATE shop_sales SET kpi_mode='now' WHERE id=? AND kpi_mode='pending'", (s["id"],))
             rest -= part
     left_after = total_left - amount
+    try:  # клиенту в тестовый бот: оплата принята, сколько осталось
+        import erp_testbot
+        erp_testbot.notify_repay(open_[0][0]["client_id"], amount)
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: сообщение клиенту о погашении")
     return True, ("✅ Долг погашен полностью" if left_after < 0.5 else
                   f"✅ Принято {amount:,.0f}. Осталось {left_after:,.0f}".replace(",", " "))
 
