@@ -1,6 +1,7 @@
 """Мини-апп: личный кабинет сотрудника и панель руководителя."""
 import base64
 from datetime import timedelta
+import gzip
 import hashlib
 import hmac
 import json
@@ -110,9 +111,28 @@ def invest_closed():
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
 
+_PAGE_CACHE = {}
+
+
 @app.route("/")
 def index():
-    return PAGE
+    """Кабинет: сжатый (gzip, в ~4 раза меньше) и с меткой версии (ETag) — телефон хранит страницу у себя
+    и скачивает заново только после обновления (иначе ответ «не изменилось», несколько байт)."""
+    if not _PAGE_CACHE:
+        raw = PAGE.encode()
+        _PAGE_CACHE.update(raw=raw, gz=gzip.compress(raw, 9), etag='"' + hashlib.sha1(raw).hexdigest()[:20] + '"')
+    pc = _PAGE_CACHE
+    if pc["etag"] in request.headers.get("If-None-Match", ""):
+        resp = app.response_class(status=304)
+    else:
+        gz = "gzip" in request.headers.get("Accept-Encoding", "")
+        resp = app.response_class(pc["gz"] if gz else pc["raw"], mimetype="text/html")
+        if gz:
+            resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["ETag"] = pc["etag"]
+    resp.headers["Vary"] = "Accept-Encoding"
+    resp.headers["Cache-Control"] = "no-cache"  # хранить можно, но перед показом — сверить версию
+    return resp
 
 
 # ---------- мобильное приложение ----------
@@ -354,10 +374,26 @@ def apk_download():
 def no_cache(resp):
     """Telegram запоминает страницу мини-приложения — без этого после обновления бота
     у людей может открываться старая версия кабинета (например, без бонусов)."""
-    if request.path == "/" or request.path.startswith("/api/"):
+    if request.path.startswith("/api/"):  # «/» — своя проверка версии (ETag) в index()
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
+    return resp
+
+
+@app.after_request
+def gzip_text(resp):
+    """Сжимать ответы (данные кабинета, страницы) — по мобильному интернету в разы быстрее."""
+    if (resp.direct_passthrough or resp.is_streamed or resp.status_code != 200 or resp.headers.get("Content-Encoding")
+            or "gzip" not in request.headers.get("Accept-Encoding", "")
+            or not (resp.mimetype.startswith("text/") or resp.mimetype in ("application/json", "application/javascript"))):
+        return resp
+    data = resp.get_data()
+    if len(data) < 1400:
+        return resp
+    resp.set_data(gzip.compress(data, 5))
+    resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Vary"] = "Accept-Encoding"
     return resp
 
 
@@ -4937,7 +4973,12 @@ async function load(fresh = false) {
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
-    applyBranding(); hideSplash();
+    applyBranding(); hideSplash(ERP_APP);
+    if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
+      if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
+      else if (view !== "shop") { view = "shop"; show(view); }
+      return;
+    }
     if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); }
     $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
     $("go-shop").classList.toggle("hidden", !data.is_admin);
@@ -4968,7 +5009,7 @@ async function load(fresh = false) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
-    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); return appLogin(); }  // сессия кончилась
+    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); try { localStorage.removeItem(ERP_CACHE); } catch (x) {} return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
     $("error").textContent = e.message;
@@ -5024,7 +5065,7 @@ async function appLogin() {
 function appLogout() {
   tg.showConfirm("Ilovadan chiqish? / Выйти из приложения?", ok => { if (!ok) return;
     fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: appToken.get()})});
-    appToken.set(""); location.reload(); });
+    appToken.set(""); try { localStorage.removeItem(ERP_CACHE); } catch (e) {} location.reload(); });
 }
 
 function newsHtml(items, admin) {
@@ -5511,9 +5552,26 @@ const cartCount = () => (cart.items || []).reduce((a, x) => a + x.qty, 0) + cart
 const cartTotal = () => cart.parts.reduce((a, x) => a + x, 0) + snum(cart.amount) + cartItemsSum();
 const cartDiscount = () => cart.discount_mode === "pct" ? cartTotal() * snum(cart.discount_value) / 100 : snum(cart.discount_value);
 const cartToPay = () => Math.max(0, cartTotal() - cartDiscount());
-async function loadShop() {
-  try { shopS = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
-  catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+/* Скорость (как в BILLZ): экран сразу рисуется из уже загруженного, свежие данные приходят тихо в фоне;
+   в приложении RADI ERP последние данные хранятся в телефоне — при запуске экран появляется мгновенно. */
+const ERP_CACHE = "radi_erp_state";
+let shopSig = "", shopSeq = 0;
+const shopBusy = () => !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
+async function loadShop(quiet) {
+  const my = ++shopSeq;
+  let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
+  catch (e) { if (!quiet) $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (my !== shopSeq) return;  // пока ждали — открыли другой экран / период
+  const sig = JSON.stringify(st), same = sig === shopSig;
+  shopS = st; shopSig = sig;
+  if (ERP_APP && !shopDay && !shopQ && !shopPoint && shopSource === "erp" && sig.length < 1500000) {
+    try { localStorage.setItem(ERP_CACHE, sig); } catch (e) {}
+  }
+  shopNav();
+  if (quiet && (same || shopBusy() || shopTab === "sell" || shopTab === "catalog")) return;  // ничего не сбрасываем под руками
+  renderShop();
+}
+function shopNav() {
   const p = shopS.me.perms;
   if (shopTab === "sell" && !p.includes("sell")) shopTab = "home";
   document.querySelectorAll("#shop-nav [data-snav]").forEach(b => {
@@ -5523,8 +5581,9 @@ async function loadShop() {
   $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 5 : 4},1fr)`;
   if (cart.loyalty_value === null) cart.loyalty_value = shopS.settings.loyalty_pct;
   if (!cart.seller_id && shopS.me.role !== "owner" && shopS.sellers.find(x => x.id === shopS.me.id)) cart.seller_id = shopS.me.id;
-  renderShop();
 }
+/* Открыть вкладку: сразу из загруженного, обновить — в фоне */
+function shopGo() { window.scrollTo(0, 0); if (shopS) { shopNav(); renderShop(); loadShop(true); } else loadShop(); }
 function renderShop() {
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
   $("shop-sub").textContent = `${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все точки"}`;
@@ -5535,7 +5594,7 @@ function renderShop() {
   return shopMenu();
 }
 document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => {
-  shopTab = b.dataset.snav; shopSub = null; window.scrollTo(0, 0); loadShop();
+  shopTab = b.dataset.snav; shopSub = null; shopGo();
 });
 function sourceSwitch(id) {
   if (!shopS.owner_view || !shopS.billz_on) return "";
@@ -5976,7 +6035,7 @@ function shopMenu() {
     try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
   document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
     const k = b.dataset.mi; if (k === "x") return;
-    if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; window.scrollTo(0, 0); loadShop(); return; }
+    if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; shopGo(); return; }
     shopSub = k; shopSubPrev = null; renderShop(); window.scrollTo(0, 0); });
   if ($("mi-import")) $("mi-import").onclick = () => { toast("Загружаю из BILLZ…");
     api("/api/shop/settings", {action: "import_billz"}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
@@ -7297,7 +7356,18 @@ $("f-add").onclick = () => {
     .then(() => { $("f-reason").value = ""; $("f-amount").value = ""; }));
 };
 
-if (IS_APP) { if (appToken.get()) { load(true); setInterval(bgLoad, 30000); } else appLogin(); }
+/* RADI ERP: экран из памяти телефона сразу, а данные с сервера — параллельно (не ждём проверку входа) */
+function erpFastStart() {
+  let st = null; try { st = JSON.parse(localStorage.getItem(ERP_CACHE) || "null"); } catch (e) {}
+  if (st && st.me) {
+    shopS = st; shopSig = JSON.stringify(st); openedShop = true; view = "shop";
+    shopTab = st.me.role === "owner" || !st.me.perms.includes("sell") ? "home" : "sell";
+    $("loading").classList.add("hidden"); show("shop"); shopNav(); renderShop(); hideSplash(true);
+  }
+  if (st && st.me) loadShop(true);  // без сохранённого — как раньше, через load()
+}
+function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
+if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
