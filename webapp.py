@@ -938,6 +938,8 @@ def api_shop_client(uid, data):
     bad = _shop_guard(uid)
     if bad:
         return bad
+    if data.get("recent"):  # список под поиском: последние покупатели
+        return jsonify(items=shop.recent_clients(uid))
     if data.get("q") is not None:  # гибкий поиск: часть номера или имя
         return jsonify(items=shop.search_clients(data.get("q")))
     return jsonify(shop.find_client(data.get("phone")))
@@ -2692,6 +2694,39 @@ PAGE = r"""<!doctype html>
   @keyframes erpIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
   body.erp-ui .wsel { background: rgba(118,118,128,.24); }
   body.erp-ui .cl-ava { background: linear-gradient(180deg, #9b74ff, #6d28d9); box-shadow: 0 10px 26px rgba(124,58,237,.4); }
+  /* экран выбора клиента и «Новый клиент» (как в iPhone) */
+  .cs-search { display: flex; align-items: center; gap: 10px; background: var(--card2); border: 1.5px solid var(--accent, #8b5cf6); border-radius: 16px; padding: 0 14px; margin-bottom: 12px; }
+  .cs-search svg { width: 20px; height: 20px; color: var(--hint); flex: none; }
+  .cs-search input { border: 0 !important; background: none !important; padding: 14px 0 !important; margin: 0 !important; box-shadow: none !important; font-size: 16px; }
+  .cs-add, .nc-more { display: flex; align-items: center; gap: 12px; width: 100%; background: none; color: #a78bfa; font-weight: 600; font-size: 16px; padding: 14px 4px; text-align: left; }
+  .cs-add span, .nc-more span { font-size: 24px; line-height: 1; font-weight: 400; }
+  .cs-cap, .nc-cap { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 6px 4px 8px; }
+  .cs-list { padding: 0 !important; overflow: hidden; }
+  .cs-row { display: flex; align-items: center; gap: 12px; width: 100%; background: none; padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--line); color: var(--text); }
+  .cs-row:last-child { border-bottom: 0; }
+  .cs-row:active { background: rgba(255,255,255,.05); }
+  .cs-row .cl-ava { width: 40px; height: 40px; font-size: 17px; margin: 0; flex: none; }
+  .cs-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .cs-t b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cs-t span { font-size: 14px; color: var(--hint); }
+  .cs-p { color: var(--green); font-weight: 600; font-size: 14px; }
+  .cs-chev { color: var(--hint); font-size: 20px; }
+  .nc-sec { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+  .nc-sec input, .nc-sec textarea { margin: 0 !important; }
+  .nc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nc-phone { display: flex; align-items: stretch; background: var(--card2); border-radius: 14px; overflow: hidden; flex: 1; }
+  .nc-cc { display: flex; align-items: center; padding: 0 12px; font-weight: 600; white-space: nowrap; border-right: 1px solid var(--line); }
+  .nc-phone input { border: 0 !important; background: none !important; box-shadow: none !important; font-size: 16px; }
+  .nc-two { display: flex; gap: 8px; }
+  .nc-x { background: var(--card2); color: var(--hint); border-radius: 14px; width: 48px; flex: none; }
+  .nc-more { background: var(--card2); border-radius: 14px; justify-content: center; color: var(--text); }
+  .nc-more span { color: #a78bfa; }
+  .nc-field { display: flex; align-items: center; justify-content: space-between; width: 100%; background: var(--card2); border-radius: 14px; padding: 14px 16px; color: var(--text); font-size: 16px; text-align: left; }
+  .nc-field .nc-ph { color: var(--hint); }
+  .nc-field i { color: var(--red); font-style: normal; }
+  .nc-cal { width: 26px; height: 26px; color: #a78bfa; display: flex; }
+  .nc-cal svg { width: 26px; height: 26px; }
+  .nc-seg { margin: 0 !important; }
 </style>
 </head>
 <body>
@@ -5680,7 +5715,7 @@ document.addEventListener("click", e => { if (!document.body.classList.contains(
    в приложении RADI ERP последние данные хранятся в телефоне — при запуске экран появляется мгновенно. */
 const ERP_CACHE = "radi_erp_state";
 let shopSig = "", shopSeq = 0;
-const shopBusy = () => !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
+const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
 async function loadShop(quiet) {
   const my = ++shopSeq;
   let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
@@ -5718,7 +5753,7 @@ function renderShop() {
   return shopMenu();
 }
 document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => {
-  shopTab = b.dataset.snav; shopSub = null; shopGo();
+  shopTab = b.dataset.snav; shopSub = null; cfOpen = false; if (cart.step === "client") cart.step = "details"; shopGo();
 });
 function sourceSwitch(id) {
   if (!shopS.owner_view || !shopS.billz_on) return "";
@@ -5806,6 +5841,7 @@ function shopDayChart(days) {
 function shopSell() {
   if (cart.step === "details") return sellDetails();
   if (cart.step === "pay") return sellPay();
+  if (cart.step === "client") return sellClient();
   $("sh-title").textContent = "Корзина";
   const head = $("sh-head-btn"); head.style.visibility = shopS.drafts.length ? "visible" : "hidden";
   head.textContent = "⏸"; head.title = "Отложенные"; head.onclick = () => { shopTab = "menu"; shopSub = "drafts"; loadShop(); };
@@ -5993,53 +6029,48 @@ function valueSheet(title, modeKey, valKey, allowPct, hint) {
   $("is-ok").onclick = () => { const v = snum($("sv-v").value); if (mode === "pct" && v > 100) return toast("Не больше 100%");
     cart[modeKey] = mode; cart[valKey] = v; invSheetClose(); sellDetails(); };
 }
-function clientSheet(back) {
-  invSheet(`<h3>👤 Клиент</h3>
-    <input id="cs-q" placeholder="Номер (часть) или имя / фамилия" autocomplete="off" value="" style="margin-bottom:6px">
-    <div class="hint" style="font-size:12px;margin-bottom:8px">Например: <b>4567</b>, <b>90 123</b>, <b>Malika</b>, <b>Karimova</b></div>
-    <div id="cs-res" style="max-height:52vh;overflow-y:auto"></div>
-    <button class="btn btn-soft" style="width:100%;margin-top:8px" id="is-cancel">Отмена</button>`);
-  $("is-cancel").onclick = invSheetClose;
-  const SRC = {erp: "🧾", bot: "🤖", store: "🏪"};
+/* Выбор клиента в продаже — отдельный экран, как в iPhone: поиск, «Добавить нового клиента», последние клиенты */
+let csRecent = null;
+function clientSheet() { cart.step = "client"; window.scrollTo(0, 0); sellClient(); }
+function sellClient() {
+  $("sh-title").textContent = "Клиент";
+  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { cart.step = "details"; shopSell(); };
+  $("shop-body").innerHTML = `<div class="cs-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
+      <input id="cs-q" placeholder="Имя или номер клиента" autocomplete="off" inputmode="search"></div>
+    <button class="cs-add" id="cs-add"><span>＋</span>Добавить нового клиента</button>
+    <div class="cs-cap" id="cs-cap">Недавние клиенты</div>
+    <div class="card cs-list" id="cs-res"><div class="empty">Загрузка...</div></div>`;
+  const draw = (items, q) => {
+    const digits = (q || "").replace(/\D/g, "");
+    $("cs-cap").textContent = q ? (items.length ? "Найдено" : "") : "Недавние клиенты";
+    $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
+        <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
+        <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${esc(x.phone)}</span></span>
+        ${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<span class="cs-chev">›</span></button>`).join("")
+      : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
+    document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
+  };
   const pick = async phone => {
     let c; try { c = await api("/api/shop/client", {phone}); } catch (e) { return toast(e.message); }
     if (c.error) return toast(c.error);
-    showPicked(c);
+    if (!c.found) return clientEdit(Object.assign(c, {id: null}), {sale: true});  // есть в боте / в магазине, в ERP ещё нет
+    choose(c);
   };
-  const showPicked = c => {
-    $("cs-res").innerHTML = `<div class="cl-card"><b>${esc(c.name || "Новый клиент")}</b> ${c.in_bot ? '<span class="badge">в боте</span>' : ""}${c.tier ? `<span class="badge">${esc(c.tier)}</span>` : ""}
-      <div class="hint" style="font-size:12.5px">${esc(c.phone)} · 🎁 баллы: <b style="color:var(--green)">${sm(c.points)}</b>${c.frozen ? ` · 🧊 ${sm(c.frozen)}` : ""}</div>
-      ${!c.found ? `<input id="cs-name" maxlength="80" placeholder="Имя и фамилия" value="${esc(c.name || "")}" style="margin:8px 0 0">
-        <button class="btn btn-soft bd-btn" id="cs-birth" style="margin-top:8px">${c.birth ? "🎂 " + birthText(c.birth) : "🎂 Дата рождения *"}</button>` : ""}
-      ${c.note ? `<div class="hint" style="font-size:12px;margin-top:4px">📝 ${esc(c.note)}</div>` : ""}</div>
-      <button class="btn btn-main" style="width:100%" id="cs-ok">Выбрать клиента</button>`;
-    if ($("cs-birth")) $("cs-birth").onclick = () => { c.name = ($("cs-name").value || "").trim() || c.name; const keepC = c;
-      wheelDate(c.birth, v => { keepC.birth = v; clientSheet(keepC); }); };
-    $("cs-ok").onclick = () => { if (!c.found) c.name = ($("cs-name").value || "").trim() || c.name;
-      if (!c.found && !c.birth) return toast("Новый клиент: выберите дату рождения");
-      cart.client = c; if (snum(cart.spend) > c.points) cart.spend = 0; invSheetClose(); sellDetails(); };
-  };
+  const choose = c => { cart.client = c; if (snum(cart.spend) > c.points) cart.spend = 0; cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
   let t = null, seq = 0;
   const search = async () => {
     const q = $("cs-q").value.trim(), digits = q.replace(/\D/g, ""), my = ++seq;
-    if (digits.length < 3 && q.replace(/[\d\s+()-]/g, "").length < 2) { $("cs-res").innerHTML = ""; return; }
+    if (digits.length < 3 && q.replace(/[\d\s+()-]/g, "").length < 2) return draw(csRecent || [], "");
     let r; try { r = await api("/api/shop/client", {q}); } catch (e) { return toast(e.message); }
-    if (my !== seq) return;
-    const items = r.items || [], full = digits.length >= 9;
-    const exact = full && items.some(x => x.tail === digits.slice(-9));
-    $("cs-res").innerHTML = items.map(x => `<button class="card row-btn" data-cpick="${esc(x.phone)}" style="padding:12px 14px !important;margin-bottom:8px">
-        <span class="rt"><b style="font-size:15px">${esc(x.name || "Без имени")}</b><span style="color:var(--hint);font-weight:500">${esc(x.phone)} ${x.src.map(k => SRC[k]).join("")}</span></span>
-        ${x.points ? `<span class="ra" style="color:var(--green)">🎁 ${sm(x.points)}</span>` : '<span class="ra">›</span>'}</button>`).join("")
-      + (full && !exact ? `<button class="card row-btn" id="cs-new" style="padding:12px 14px !important"><span class="ri">➕</span><span class="rt"><b style="font-size:15px">Новый клиент</b><span>${esc(digits.length === 9 ? "+998" + digits : "+" + digits)}</span></span></button>` : "")
-      + (!items.length && !full ? `<div class="empty">Никого не нашли. Введите номер полностью, чтобы добавить нового клиента.</div>` : "");
-    document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
-    if ($("cs-new")) $("cs-new").onclick = () => pick(digits);
+    if (my === seq && cart.step === "client") draw(r.items || [], q);
   };
-  $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(search, 300); };
+  $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(search, 250); };
   $("cs-q").onkeydown = e => { if (e.key === "Enter") { clearTimeout(t); search(); } };
-  if (back) { $("cs-q").value = back.phone; showPicked(back); }
-  else if (cart.client) { $("cs-q").value = cart.client.phone; search(); }
-  setTimeout(() => $("cs-q").focus(), 100);
+  $("cs-add").onclick = () => { const q = $("cs-q").value.trim(), d = q.replace(/\D/g, "");
+    clientEdit({id: null, phone: d.length >= 9 ? d : "", name: d ? "" : q}, {sale: true}); };
+  if (csRecent) draw(csRecent, "");
+  api("/api/shop/client", {recent: 1}).then(r => { csRecent = r.items || []; if (cart.step === "client" && !$("cs-q").value.trim()) draw(csRecent, ""); }).catch(() => {});
+  if (!IS_APP || !/iPhone|iPad/.test(navigator.userAgent)) setTimeout(() => $("cs-q") && $("cs-q").focus(), 150);
 }
 /* --- продажа: 3) оплата --- */
 function sellPay() {
@@ -6214,20 +6245,67 @@ function wheelDate(cur, cb) {
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = () => { const v = val(); invSheetClose(); cb(v); };
 }
-function clientForm(c, keep) {
-  keep = keep || {}; const birth = keep.birth !== undefined ? keep.birth : (c ? c.birth : "");
-  invSheet(`<h3>${c ? "✏️ Данные клиента" : "＋ Новый клиент"}</h3>
-    <div class="f-lbl">Имя и фамилия</div><input id="cf-name" maxlength="80" value="${esc(c ? c.name : "")}" placeholder="Имя Фамилия">
-    <div class="f-lbl">Номер телефона</div><input id="cf-phone" inputmode="tel" value="${esc(c ? c.phone : "+998 ")}" placeholder="+998 90 123 45 67">
-    <div class="f-lbl">Дата рождения <span style="color:var(--red)">*</span></div><button class="btn btn-soft bd-btn" id="cf-birth">${birth ? "🎂 " + birthText(birth) : "🎂 Выбрать дату"}</button>
-    <div class="f-lbl">Заметка</div><textarea id="cf-note" rows="3" placeholder="Например: любит серебро, размер 17">${esc(c ? c.note : "")}</textarea>${sheetBtns("Сохранить")}`);
-  $("is-cancel").onclick = invSheetClose;
-  if (keep.name !== undefined) { $("cf-name").value = keep.name; $("cf-phone").value = keep.phone; $("cf-note").value = keep.note; }
-  $("cf-birth").onclick = () => { const k = {name: $("cf-name").value, phone: $("cf-phone").value, note: $("cf-note").value};
-    wheelDate(birth, v => clientForm(c, Object.assign(k, {birth: v}))); };
-  $("is-ok").onclick = () => !birth && !(c && c.birth) ? toast("Выберите дату рождения") : cpost({action: "save", id: c ? c.id : null, name: $("cf-name").value, phone: $("cf-phone").value, note: $("cf-note").value, birth})
-    .then(r => { toast(r.msg); if (r.ok) { invSheetClose(); if (c) shopClient(); else openClient(r.id); } else if (r.id && !c) { invSheetClose(); openClient(r.id); } })
-    .catch(e => toast(e.message));
+/* Новый клиент / данные клиента — отдельный экран: Основные (имя, фамилия, номер, ещё один номер) и Дополнительно
+   (день рождения — обязательно, пол, заметка). opt.sale — из продажи: после сохранения клиент сразу выбран. */
+let cfOpen = false;
+function clientForm(c) { clientEdit(c, {}); }
+function clientEdit(c, opt, f) {
+  c = c || {id: null}; opt = opt || {}; cfOpen = true;
+  const loc = p => { const d = String(p || "").replace(/\D/g, ""); return d.length === 12 && d.startsWith("998") ? d.slice(3) : d; };
+  if (!f) { const nm = (c.name || "").trim(), i = nm.indexOf(" ");
+    f = {first: i > 0 ? nm.slice(0, i) : nm, last: i > 0 ? nm.slice(i + 1).trim() : "", phone: loc(c.phone), phone2: loc(c.phone2),
+      more: !!c.phone2, birth: c.birth || "", gender: c.gender || "", note: c.note || ""}; }
+  const fmt = d => { d = String(d || "").replace(/\D/g, ""); if (d.length > 9) return "+" + d;
+    return [d.slice(0, 2), d.slice(2, 5), d.slice(5, 7), d.slice(7, 9)].filter(Boolean).join(" "); };
+  const full = d => { d = String(d || "").replace(/\D/g, ""); return d.length === 9 ? "+998" + d : d ? "+" + d : ""; };
+  const isNew = !c.id;
+  window.scrollTo(0, 0);
+  $("sh-title").textContent = isNew ? "Новый клиент" : "Данные клиента";
+  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹";
+  const back = () => { cfOpen = false; if (opt.sale) { cart.step = "client"; sellClient(); } else renderShop(); window.scrollTo(0, 0); };
+  head.onclick = back;
+  const ph = (id, v) => `<div class="nc-phone"><span class="nc-cc">🇺🇿 +998</span><input id="${id}" inputmode="tel" value="${esc(fmt(v))}" placeholder="(XX) XXX XX XX"></div>`;
+  $("shop-body").innerHTML = `
+    <div class="nc-cap">Основные</div>
+    <div class="card nc-sec">
+      <div class="nc-grid"><input id="nc-first" maxlength="40" value="${esc(f.first)}" placeholder="Имя"><input id="nc-last" maxlength="40" value="${esc(f.last)}" placeholder="Фамилия"></div>
+      ${ph("nc-phone", f.phone)}
+      ${f.more ? `<div class="nc-two">${ph("nc-phone2", f.phone2)}<button class="nc-x" id="nc-rm" aria-label="Убрать">✕</button></div>`
+        : `<button class="nc-more" id="nc-more"><span>＋</span>Добавить ещё один номер</button>`}
+    </div>
+    <div class="nc-cap">Дополнительно</div>
+    <div class="card nc-sec">
+      <button class="nc-field" id="nc-birth"><span class="${f.birth ? "" : "nc-ph"}">${f.birth ? birthText(f.birth) : "День рождения"}${!f.birth ? ' <i>*</i>' : ""}</span>
+        <span class="nc-cal">${ERP_ICONS.cake}</span></button>
+      <div class="seg nc-seg"><button data-g="m" class="${f.gender === "m" ? "on" : ""}">Мужчина</button><button data-g="f" class="${f.gender === "f" ? "on" : ""}">Женщина</button></div>
+      <textarea id="nc-note" rows="2" placeholder="Заметка: любит серебро, размер 17">${esc(f.note)}</textarea>
+    </div>
+    <div class="bottom-bar"><button class="btn btn-soft" id="nc-cancel">Отменить</button><button class="btn btn-main" id="nc-save">Сохранить</button></div>`;
+  const read = () => Object.assign(f, {first: $("nc-first").value.trim(), last: $("nc-last").value.trim(), phone: $("nc-phone").value.replace(/\D/g, ""),
+    phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note").value});
+  ["nc-phone", "nc-phone2"].forEach(id => { const el = $(id); if (el) el.oninput = () => { const d = el.value.replace(/\D/g, "").slice(0, 12); el.value = fmt(d); }; });
+  if ($("nc-more")) $("nc-more").onclick = () => { read(); f.more = true; clientEdit(c, opt, f); setTimeout(() => $("nc-phone2").focus(), 50); };
+  if ($("nc-rm")) $("nc-rm").onclick = () => { read(); f.more = false; f.phone2 = ""; clientEdit(c, opt, f); };
+  document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { f.gender = f.gender === b.dataset.g ? "" : b.dataset.g;
+    document.querySelectorAll("[data-g]").forEach(x => x.classList.toggle("on", x.dataset.g === f.gender)); });
+  $("nc-birth").onclick = () => { read(); wheelDate(f.birth, v => { f.birth = v; clientEdit(c, opt, f); }); };
+  $("nc-cancel").onclick = back;
+  $("nc-save").onclick = async () => {
+    read();
+    if (!f.first) return toast("Введите имя");
+    if (f.phone.length < 9) return toast("Введите номер полностью");
+    if (f.more && f.phone2 && f.phone2.length < 9) return toast("Второй номер введите полностью");
+    if (!f.birth && (isNew || !c.birth)) return toast("Выберите день рождения");
+    const btn = $("nc-save"); btn.disabled = true;
+    let r; try { r = await cpost({action: "save", id: c.id || null, name: [f.first, f.last].filter(Boolean).join(" "), phone: full(f.phone),
+      phone2: f.more ? full(f.phone2) : "", birth: f.birth, gender: f.gender, note: f.note}); } catch (e) { btn.disabled = false; return toast(e.message); }
+    btn.disabled = false; toast(r.msg);
+    if (!r.ok && !(r.id && isNew)) return;  // ошибка; «уже есть» — просто откроем этого клиента
+    cfOpen = false; csRecent = null;
+    if (opt.sale) { let k; try { k = await api("/api/shop/client", {phone: full(f.phone)}); } catch (e) { return toast(e.message); }
+      cart.client = k; if (snum(cart.spend) > k.points) cart.spend = 0; cart.step = "details"; shopSell(); window.scrollTo(0, 0); return; }
+    if (c.id) renderShop(); else openClient(r.id);
+  };
 }
 /* --- карточка клиента: Дашборд / Данные / История / Долги --- */
 async function shopClient() {
@@ -6242,7 +6320,7 @@ async function shopClient() {
       <div class="card"><div class="hint">Покупок</div><b>${c.count}</b></div>
       <div class="card"><div class="hint">Средний чек</div><b>${sm(c.avg)}</b></div></div>
     <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}
       ${c.note ? `<div class="tot">📝 ${esc(c.note)}</div>` : ""}
       ${shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings") ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="cc-edit">✏️ Изменить</button>` : ""}</div>`;
   if (cliTab === "hist") body = `<div class="card" style="padding:4px 16px">${c.sales.length ? c.sales.map(s => `<div class="tx" ${s.token ? `data-chk="${esc(s.token)}"` : ""}>

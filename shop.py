@@ -67,7 +67,8 @@ def init() -> None:
                   "value REAL, max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0, until TEXT, active INTEGER DEFAULT 1, created_at TEXT)")
         for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_sales", "promo", "TEXT"),
                               ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
-                              ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT")):
+                              ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT"),
+                              ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -359,14 +360,18 @@ def find_client(phone: str) -> dict:
     if len(tail) < 9:
         return {"found": False, "error": "Введите номер полностью"}
     with core.db() as c:
-        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
+        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone() or \
+            c.execute("SELECT * FROM shop_clients WHERE phone2 LIKE ?", ("%" + tail,)).fetchone()
+        if r:  # нашли по второму номеру — дальше работаем с основным
+            phone, tail = r["phone"], _tail(r["phone"])
         bot = c.execute("SELECT * FROM clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
         store = c.execute("SELECT * FROM billz_clients WHERE phone_tail=?", (tail,)).fetchone()
     name = (r and r["name"]) or (bot and core.client_full_name(dict(bot))) or \
         (store and " ".join(x for x in (store["first_name"], store["last_name"]) if x)) or ""
     res = {"found": bool(r), "id": r["id"] if r else None, "phone": _phone(phone), "name": name,
            "in_bot": bool(bot), "tier": core.tier_title(core.tier_of(dict(bot))) if bot else None,
-           "note": (r and r["note"]) or "", "birth": (r and r["birth"]) or ""}
+           "note": (r and r["note"]) or "", "birth": (r and r["birth"]) or "",
+           "gender": (r and r["gender"]) or "", "phone2": (r and r["phone2"]) or ""}
     if r:
         res["points"] = loyalty_balance(r["id"])
         fb = frozen_bonuses(r["id"])
@@ -412,7 +417,8 @@ def search_clients(q: str, limit: int = 20) -> list:
     with core.db() as c:
         if cond:
             w, a = cond("phone")
-            rows = c.execute(f"SELECT * FROM shop_clients WHERE {w} LIMIT 50", a).fetchall()
+            w2, a2 = cond("COALESCE(phone2, '')")
+            rows = c.execute(f"SELECT * FROM shop_clients WHERE {w} OR {w2} LIMIT 50", a + a2).fetchall()
         else:
             rows = [r for r in c.execute("SELECT * FROM shop_clients") if name_ok(r["name"])][:50]
         for r in rows:
@@ -442,6 +448,12 @@ def search_clients(q: str, limit: int = 20) -> list:
     # сначала точные совпадения номера, потом те, у кого есть имя
     out.sort(key=lambda o: (not (digits and o["tail"].endswith(digits[-9:])), not o["name"], o["name"].lower()))
     return out[:limit]
+
+
+def recent_clients(uid: int, limit: int = 30) -> list:
+    """Список под поиском клиента в продаже: последние покупатели (и новые клиенты) — сверху."""
+    import erp_clients
+    return [dict(o, tail=_tail(o["phone"]), src=["erp"]) for o in erp_clients.clients(uid, "", 0, limit)["items"]]
 
 
 def _client_id(c, phone: str, name: str) -> int:

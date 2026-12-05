@@ -112,6 +112,7 @@ def client(uid: int, cid: int):
     fb = shop.frozen_bonuses(int(cid))
     return {"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": r["note"] or "",
             "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
+            "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
             "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
@@ -139,21 +140,35 @@ def save_client(uid: int, d: dict):
         return False, "Введите номер полностью.", None
     if not birth and (not d.get("id") or d.get("birth")):
         return False, "Выберите дату рождения.", None
+    gender = d.get("gender") if d.get("gender") in ("m", "f") else ""
+    phone2 = shop._phone(d.get("phone2")) if str(d.get("phone2") or "").strip(" +998") else ""
+    if phone2 and len(shop._tail(phone2)) < 9:
+        return False, "Второй номер введите полностью.", None
+    if phone2 and shop._tail(phone2) == shop._tail(phone):
+        phone2 = ""
     with core.db() as c:
-        other = c.execute("SELECT id FROM shop_clients WHERE phone LIKE ?", ("%" + shop._tail(phone),)).fetchone()
+        if phone2:
+            t2 = "%" + shop._tail(phone2)
+            busy = c.execute("SELECT id FROM shop_clients WHERE (phone LIKE ? OR phone2 LIKE ?) AND id<>?",
+                             (t2, t2, int(d.get("id") or 0))).fetchone()
+            if busy:
+                return False, "Второй номер уже у другого клиента.", None
+        other = c.execute("SELECT id FROM shop_clients WHERE phone LIKE ? OR phone2 LIKE ?",
+                          ("%" + shop._tail(phone), "%" + shop._tail(phone))).fetchone()
         if d.get("id"):
             cid = int(d["id"])
             if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (cid,)).fetchone():
                 return False, "Клиент не найден.", None
             if other and other["id"] != cid:
                 return False, "Этот номер уже у другого клиента.", None
-            c.execute("UPDATE shop_clients SET name=?, phone=?, note=?, birth=COALESCE(NULLIF(?, ''), birth) WHERE id=?",
-                      (name or None, phone, note, birth, cid))
+            c.execute("UPDATE shop_clients SET name=?, phone=?, note=?, birth=COALESCE(NULLIF(?, ''), birth), gender=?, phone2=? "
+                      "WHERE id=?", (name or None, phone, note, birth, gender or None, phone2 or None, cid))
             return True, "✅ Клиент сохранён", cid
         if other:
             return False, "Клиент с этим номером уже есть.", other["id"]
         cid = shop._client_id(c, phone, name)
-        c.execute("UPDATE shop_clients SET note=?, birth=? WHERE id=?", (note, birth, cid))
+        c.execute("UPDATE shop_clients SET note=?, birth=?, gender=?, phone2=? WHERE id=?",
+                  (note, birth, gender or None, phone2 or None, cid))
     return True, "✅ Клиент добавлен", cid
 
 
