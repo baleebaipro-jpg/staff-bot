@@ -12,6 +12,7 @@ import time
 from waitress import serve
 
 import bot
+import erp_testbot
 import webapp
 
 RETRY_SECONDS = 30
@@ -39,4 +40,5 @@ def run_bot_forever():
 
 if __name__ == "__main__":
     threading.Thread(target=run_web, daemon=True).start()
+    erp_testbot.start()  # тестовый бот ERP — только если задан ERP_TEST_BOT_TOKEN
     run_bot_forever()
