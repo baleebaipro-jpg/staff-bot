@@ -46,6 +46,7 @@ T = {
         "thanks": "🛍 <b>Xaridingiz uchun rahmat, {name}!</b>\n\nSumma: <b>{sum}</b>\n{extra}Ballar: <b>{bal}</b>", "check_btn": "🧾 Chek",
         "earned": "➕ Ball: {sum}\n", "spent": "➖ Ball bilan to'landi: {sum}\n",
         "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
+        "rel": "🎉 <b>Bonusingiz muzdan chiqdi: {sum}</b>\nEndi xaridda ishlatishingiz mumkin. Ballar: <b>{bal}</b>",
         "speed": "⚡ {ms} ms", "speed_sale": "⚡ Xariddan {sec} s o'tib keldi",
         "cur": "so'm", "client": "Hurmatli mijoz", "app": "📱 Kabinet",
     },
@@ -71,6 +72,7 @@ T = {
         "thanks": "🛍 <b>Спасибо за покупку, {name}!</b>\n\nСумма: <b>{sum}</b>\n{extra}Баллы: <b>{bal}</b>", "check_btn": "🧾 Чек",
         "earned": "➕ Начислено: {sum}\n", "spent": "➖ Оплачено баллами: {sum}\n",
         "frz": "❄️ Бонус {sum} заморожен до {date}\n",
+        "rel": "🎉 <b>Бонус разморожен: {sum}</b>\nТеперь его можно потратить на покупку. Баллы: <b>{bal}</b>",
         "speed": "⚡ {ms} мс", "speed_sale": "⚡ Пришло через {sec} с после продажи",
         "cur": "сум", "client": "Дорогой клиент", "app": "📱 Кабинет",
     },
@@ -193,7 +195,7 @@ def thanks_text(sid: int):
         if not s:
             return []
         users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (s["client_id"],))]
-        b = c.execute("SELECT unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
+        b = c.execute("SELECT amount, unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
     res = []
     for u in users:
         lang = u["lang"] if u["lang"] in T else "uz"
@@ -203,8 +205,8 @@ def thanks_text(sid: int):
             extra += t["earned"].format(sum=_money(s["loyalty_amount"], lang))
         if s["points_spent"]:
             extra += t["spent"].format(sum=_money(s["points_spent"], lang))
-        if s["bonus_amount"] and s["bonus_frozen"] and b:
-            extra += t["frz"].format(sum=_money(s["bonus_amount"], lang), date=_date(b["unfreeze_at"]))
+        if b:
+            extra += t["frz"].format(sum=_money(b["amount"], lang), date=_date(b["unfreeze_at"]))
         if s["debt_amount"]:
             extra += t["debt_new"].format(sum=_money(s["debt_amount"], lang), due=_date(s["debt_due"] or "")) + "\n"
         name = html.escape((s["cname"] or "").split(" ")[0]) or t["client"]
@@ -322,6 +324,19 @@ def notify_repay(cid: int, amount: float) -> None:
         _send_bg(repay_texts(cid, amount))
     except Exception:  # noqa: BLE001 — погашение уже сохранено
         logging.exception("ERP тест-бот: сообщение о погашении")
+
+
+def notify_release(cid: int, amount: float) -> None:
+    """Из shop.unfreeze: замороженный бонус перешёл в баллы — клиенту в тестовый бот."""
+    import shop
+    with core.db() as c:
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
+    msgs = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        msgs.append((u["user_id"], T[lang]["rel"].format(sum=_money(amount, lang), bal=_money(shop.loyalty_balance(cid), lang))))
+    if msgs:
+        _send_bg(msgs)
 
 
 def notify_sale(sid: int) -> None:
@@ -577,17 +592,17 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
-  more: "Batafsil", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Uzum Nasiya / bo'lib to'lash bo'yicha bonuslar — muddati kelganda faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
+  more: "Batafsil", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
-  more: "Подробнее", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за Uzum Nasiya / рассрочку — станут активными в срок", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
+  more: "Подробнее", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
-  more: "Details", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Uzum Nasiya / installment bonuses — become active on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
+  more: "Details", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
