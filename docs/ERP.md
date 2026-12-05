@@ -49,6 +49,21 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 - Интерфейс повторяет порядок работы BILLZ (Главная: продажи / платежи / транзакции / топ продавцов; Продажа: сумма →
   детали → оплата), но в цветах и с логотипом RADI.
 
+## Каталог товаров (`catalog.py`)
+
+Копия товаров BILLZ у нас (этап 1). Товаров сотни тысяч — отдельный файл базы `DATA_DIR/catalog.db` (основная база и `/backup` не растут).
+- Полная загрузка: владелец — «Каталог» → «Загрузить каталог из BILLZ» (`/api/shop/settings` action `catalog_sync` →
+  `catalog.start_full`), `/v2/products` по 100 шт. в фоне; после перезапуска продолжает с той же страницы (`flag_json("catalog_sync")`).
+  Удалённые в BILLZ убираются только после полной загрузки.
+- Обновления: `shop.daily()` → `catalog.sync_due()` — раз в час изменённые товары (`last_updated_date`, UTC).
+- Таблицы: `products` (цена `price`, цены по магазинам `prices` — только если различаются, остаток `stock` и по магазинам `stocks`,
+  поле поиска `find` — нижний регистр), `shops` (короткий номер магазина BILLZ).
+- Поиск `catalog.search` (`/api/shop/catalog`): слова по названию / артикулу / штрихкоду; точный штрихкод или артикул — первым;
+  цена и остаток — по магазину точки сотрудника (`shop_points.billz_id`).
+- Кабинет: вкладка «Каталог» (Все / В наличии / Нет в наличии, поиск, «＋» — в корзину; Enter в поиске при точном штрихкоде —
+  сразу в корзину: так работает ручной сканер штрихкодов). Корзина: «Ввод суммы | Корзина», товары с количеством + произвольная сумма.
+- Товары продажи — `shop_sale_items` (`create_sale`, `items`); видны в «Транзакциях».
+
 ## Роли и права (`shop.py`)
 
 - `ROLES`: owner (Владелец — все руководители из `config.ADMINS`), senior (Старший), cashier (Кассир), seller (Продавец).
@@ -92,7 +107,7 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 
 `/api/shop/state` (всё для экрана: продажи, сводка, справочники, права), `/api/shop/client` (поиск / по телефону),
 `/api/shop/sale` (провести), `/api/shop/draft`, `/api/shop/unfreeze`, `/api/shop/settings`
-(action: point, pay_type, import_billz, mirror_billz, staff, login, settings); `/api/app/login_password`.
+(action: point, pay_type, import_billz, mirror_billz, staff, login, catalog_sync, settings); `/api/shop/catalog`; `/api/app/login_password`.
 
 ## Связь с другим
 

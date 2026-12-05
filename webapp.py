@@ -916,6 +916,22 @@ def api_shop_sale(uid, data):
     return jsonify(ok=ok, msg=msg, id=sid)
 
 
+@app.post("/api/shop/catalog")
+@need_user(staff=True)
+def api_shop_catalog(uid, data):
+    """ERP: каталог товаров (копия BILLZ) — поиск по названию, артикулу, штрихкоду."""
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    import catalog
+    try:
+        off = max(0, int(data.get("offset") or 0))
+    except (TypeError, ValueError):
+        off = 0
+    point = data.get("point_id") or shop.staff_row(uid).get("point_id")
+    return jsonify(catalog.search(data.get("q"), data.get("only") or "all", off, 30, point))
+
+
 @app.post("/api/shop/draft")
 @need_user(staff=True)
 def api_shop_draft(uid, data):
@@ -954,6 +970,12 @@ def api_shop_settings(uid, data):
             ok, msg = True, f"🅱️ Из BILLZ загружено транзакций: {n}"
         except erp.BillzError as e:
             ok, msg = False, f"Не удалось загрузить продажи из BILLZ: {e}"
+    elif act == "catalog_sync":
+        import catalog
+        if catalog.start_full():
+            ok, msg = True, "📦 Загрузка каталога из BILLZ началась — идёт в фоне (долго: товаров много). Прогресс — в «Каталоге»."
+        else:
+            ok, msg = False, "Загрузка уже идёт или BILLZ не подключён."
     elif act == "login":
         if not (shop.staff_row(uid).get("role") == "owner"):
             return jsonify(ok=False, msg="Логины и пароли задаёт только владелец.")
@@ -2283,6 +2305,16 @@ PAGE = r"""<!doctype html>
   .kv:first-of-type { border-top: none; }
   .kv b { color: #b9a2ff; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .dot-c { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 8px; vertical-align: -1px; }
+  .cat-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .cat-row:first-child { border-top: 0; }
+  .cat-img { width: 58px; height: 58px; flex: 0 0 58px; border-radius: 16px; border: 1px solid var(--line); object-fit: cover;
+    display: flex; align-items: center; justify-content: center; font-size: 24px; background: rgba(255,255,255,.04); }
+  .cat-info { flex: 1; min-width: 0; } .cat-info b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cat-price { color: #b9a2ff; font-weight: 700; margin: 2px 0; }
+  .cat-add { width: 44px; height: 44px; border-radius: 14px; border: 0; background: #8b5cf6; color: #fff; font-size: 22px; }
+  .cat-cart { position: sticky; bottom: 96px; width: 100%; padding: 16px; border-radius: 20px; font-size: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+  .qty { display: flex; align-items: center; gap: 8px; } .qty span { min-width: 18px; text-align: center; font-weight: 700; }
+  .qty button { width: 34px; height: 34px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: inherit; font-size: 18px; }
   .pad-sum { text-align: center; font-size: 46px; font-weight: 800; padding: 22px 0 6px; font-variant-numeric: tabular-nums; }
   .pad-sum small { font-size: 22px; color: var(--hint); }
   .pad-parts { text-align: center; color: var(--hint); font-size: 13px; min-height: 18px; margin-bottom: 12px; }
@@ -2996,6 +3028,7 @@ PAGE = r"""<!doctype html>
 </nav>
 <nav class="tabbar hidden" id="shop-nav" style="grid-template-columns:repeat(4,1fr)">
   <button data-snav="home"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 2.5 11h2.7v9h5.3v-6h3v6h5.3v-9h2.7z"/></svg>Главная</button>
+  <button data-snav="catalog"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 4h2.6l2.3 10.2a1.6 1.6 0 0 0 1.6 1.3h8.8a1.6 1.6 0 0 0 1.6-1.2L21 7H6.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="19.5" r="1.7"/><circle cx="17" cy="19.5" r="1.7"/></svg>Каталог</button>
   <button data-snav="sell"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><rect x="6" y="9" width="12" height="7" rx="2" fill="currentColor" stroke="none"/></svg>Продажа</button>
   <button data-snav="list"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 9h8M8 13h8M8 17h5" stroke="#15112a" stroke-width="2"/></svg>Транзакции</button>
   <button data-snav="menu"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2.5"/><rect x="13" y="3" width="8" height="8" rx="2.5" opacity=".55"/><rect x="3" y="13" width="8" height="8" rx="2.5"/><rect x="13" y="13" width="8" height="8" rx="2.5"/></svg>Меню</button>
@@ -5286,9 +5319,11 @@ const todayISO = () => { const t = new Date(); return new Date(t.getTime() - t.g
 const POINT_COLORS = ["#60a5fa", "#a855f7", "#f59e0b", "#f97316", "#34d399", "#f472b6", "#22d3ee"];
 const newCart = () => ({amount: "", parts: [], step: "amount", client: null, name: "", seller_id: "", discount_mode: "sum", discount_value: 0,
   loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, exchange: false, note: "",
-  mixed: false, single: null, pays: {}, draft_id: null, point_id: null});
+  mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad"});
 let cart = newCart();
-const cartTotal = () => cart.parts.reduce((a, x) => a + x, 0) + snum(cart.amount);
+const cartItemsSum = () => (cart.items || []).reduce((a, x) => a + x.price * x.qty, 0);
+const cartCount = () => (cart.items || []).reduce((a, x) => a + x.qty, 0) + cart.parts.length + (snum(cart.amount) ? 1 : 0);
+const cartTotal = () => cart.parts.reduce((a, x) => a + x, 0) + snum(cart.amount) + cartItemsSum();
 const cartDiscount = () => cart.discount_mode === "pct" ? cartTotal() * snum(cart.discount_value) / 100 : snum(cart.discount_value);
 const cartToPay = () => Math.max(0, cartTotal() - cartDiscount());
 async function loadShop() {
@@ -5300,7 +5335,7 @@ async function loadShop() {
     b.classList.toggle("on", b.dataset.snav === shopTab);
     b.style.display = b.dataset.snav === "sell" && !p.includes("sell") ? "none" : "";
   });
-  $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 4 : 3},1fr)`;
+  $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 5 : 4},1fr)`;
   if (cart.loyalty_value === null) cart.loyalty_value = shopS.settings.loyalty_pct;
   if (!cart.seller_id && shopS.me.role !== "owner" && shopS.sellers.find(x => x.id === shopS.me.id)) cart.seller_id = shopS.me.id;
   renderShop();
@@ -5311,6 +5346,7 @@ function renderShop() {
   if (shopTab === "home") return shopHome();
   if (shopTab === "sell") return shopSell();
   if (shopTab === "list") return shopList();
+  if (shopTab === "catalog") return shopCatalog();
   return shopMenu();
 }
 document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => {
@@ -5406,13 +5442,41 @@ function shopSell() {
   const head = $("sh-head-btn"); head.style.visibility = shopS.drafts.length ? "visible" : "hidden";
   head.textContent = "⏸"; head.title = "Отложенные"; head.onclick = () => { shopTab = "menu"; shopSub = "drafts"; loadShop(); };
   const total = cartTotal();
-  $("shop-body").innerHTML = `<div class="card">
+  if (!cart.items) cart.items = [];
+  const tabs = `<div class="seg" style="margin-bottom:10px"><button data-cv="pad" class="${cart.view !== "cart" ? "on" : ""}">Ввод суммы</button>
+    <button data-cv="cart" class="${cart.view === "cart" ? "on" : ""}">Корзина${cartCount() ? " · " + cartCount() : ""}</button></div>`;
+  const foot = `<div style="display:grid;grid-template-columns:64px 1fr;gap:8px">
+    <button class="btn btn-soft" style="border-radius:20px;font-size:22px" id="pad-find" title="Каталог">🔍</button>
+    <button class="btn btn-main" style="padding:18px;border-radius:20px;font-size:17px" id="pad-next" ${total ? "" : "disabled"}>
+      ${total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"}</button></div>`;
+  const bindFoot = () => {
+    document.querySelectorAll("[data-cv]").forEach(b => b.onclick = () => { cart.view = b.dataset.cv; shopSell(); });
+    $("pad-find").onclick = () => { shopTab = "catalog"; loadShop(); };
+    $("pad-next").onclick = () => { cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
+  };
+  if (cart.view === "cart") {
+    const free = [...cart.parts, ...(snum(cart.amount) ? [snum(cart.amount)] : [])];
+    $("shop-body").innerHTML = tabs + `<div class="card">${cart.items.length || free.length ? `
+      ${cart.items.map((x, i) => `<div class="cat-row">${catImg(x)}<div class="cat-info"><b>${esc(x.name)}</b>
+          <div class="cat-price">${sm(x.price)} UZS${x.qty > 1 ? ` × ${x.qty} = ${sm(x.price * x.qty)}` : ""}</div>
+          <div class="hint" style="font-size:12px">${esc([x.sku, x.barcode].filter(Boolean).join(" / "))}</div></div>
+        <div class="qty"><button data-qm="${i}">−</button><span>${x.qty}</span><button data-qp="${i}">+</button></div></div>`).join("")}
+      ${free.map(v => `<div class="cat-row"><div class="cat-img">💵</div><div class="cat-info"><b>Произвольная сумма</b><div class="cat-price">${sm(v)} UZS</div></div></div>`).join("")}
+      <button class="link" style="margin-top:10px;color:#f87171" id="cart-clear">🗑 Очистить корзину</button>`
+      : `<div class="empty" style="padding:40px 10px"><div style="font-size:44px;opacity:.5">▥</div><b>В корзине ничего нет</b>
+        <div class="hint" style="margin-top:6px">Найдите товар в каталоге (🔍) или введите сумму</div></div>`}</div>` + foot;
+    document.querySelectorAll("[data-qp]").forEach(b => b.onclick = () => { cart.items[+b.dataset.qp].qty++; shopSell(); });
+    document.querySelectorAll("[data-qm]").forEach(b => b.onclick = () => { const it = cart.items[+b.dataset.qm];
+      if (it.qty > 1) it.qty--; else cart.items.splice(+b.dataset.qm, 1); shopSell(); });
+    if ($("cart-clear")) $("cart-clear").onclick = () => tg.showConfirm("Очистить корзину?", ok => { if (ok) { cart.items = []; cart.parts = []; cart.amount = ""; shopSell(); } });
+    return bindFoot();
+  }
+  $("shop-body").innerHTML = tabs + `<div class="card">
       <div class="pad-sum">${sm(snum(cart.amount))} <small>UZS</small></div>
       <div class="pad-parts">${cart.parts.length ? cart.parts.map(sm).join(" + ") + " + … = " + sm(total) : (shopS.drafts.length ? `⏸ отложенных: ${shopS.drafts.length}` : "&nbsp;")}</div>
       <div class="numpad">${["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0", "⌫"].map(k =>
-        `<button data-k="${k}" class="${k === "+" || k === "⌫" ? "fn" : ""}">${k}</button>`).join("")}</div></div>
-    <button class="btn btn-main" style="width:100%;padding:18px;border-radius:20px;font-size:17px" id="pad-next" ${total ? "" : "disabled"}>
-      ${total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"}</button>`;
+        `<button data-k="${k}" class="${k === "+" || k === "⌫" ? "fn" : ""}">${k}</button>`).join("")}</div>
+      ${cart.items.length ? `<div class="hint" style="text-align:center;font-size:13px;margin-top:10px">🛒 товары: ${cart.items.length} на ${sm(cartItemsSum())} UZS</div>` : ""}</div>` + foot;
   document.querySelectorAll("[data-k]").forEach(b => b.onclick = () => {
     const k = b.dataset.k;
     if (k === "⌫") { if (cart.amount) cart.amount = cart.amount.slice(0, -1); else if (cart.parts.length) cart.amount = String(cart.parts.pop()); }
@@ -5421,7 +5485,58 @@ function shopSell() {
     if (tg.HapticFeedback && tg.HapticFeedback.selectionChanged) tg.HapticFeedback.selectionChanged();
     shopSell();
   });
-  $("pad-next").onclick = () => { cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
+  bindFoot();
+}
+/* --- каталог товаров (копия BILLZ) --- */
+let catQ = "", catOnly = "all", catRes = null, catTimer = null;
+const catImg = x => x.image ? `<img class="cat-img" src="${esc(x.image)}" loading="lazy" onerror="this.outerHTML='<div class=cat-img>💍</div>'">` : `<div class="cat-img">💍</div>`;
+async function catLoad(more = false) {
+  const r = await api("/api/shop/catalog", {q: catQ, only: catOnly, offset: more && catRes ? catRes.items.length : 0});
+  const counts = r.counts && r.counts.all !== undefined ? r.counts : (catRes || {}).counts || {};  // счётчики — только без поиска
+  if (more && catRes) { catRes.items = catRes.items.concat(r.items); catRes.more = r.more; } else catRes = Object.assign({}, r, {counts});
+  return r;
+}
+function shopCatalog(fresh = true) {
+  $("sh-title").textContent = "Каталог";
+  if (fresh) { $("shop-body").innerHTML = `<div class="card empty">Загрузка…</div>`; catLoad().then(() => shopCatalog(false)).catch(e => toast(e.message)); return; }
+  const S = catRes, st = S.status || {}, owner = shopS.me.role === "owner", canSell = shopS.me.perms.includes("sell"), cnt = S.counts || {};
+  const sync = st.running ? `<div class="card"><b>📦 Загрузка каталога из BILLZ…</b><div class="hint" style="font-size:13px;margin-top:4px">
+      ${sm(st.loaded)}${st.total ? " из " + sm(st.total) : ""} товаров. Идёт в фоне — можно работать.</div></div>`
+    : st.error ? `<div class="card"><b>⚠️ Загрузка каталога остановилась</b><div class="hint" style="font-size:12.5px;margin-top:4px">${esc(st.error)}</div>
+      ${owner ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="cat-sync">Продолжить загрузку</button>` : ""}</div>` : "";
+  const empty = !S.items.length && !catQ && catOnly === "all";
+  $("shop-body").innerHTML = sync + (empty && !st.running ? `<div class="card"><b>📦 Каталог пока пуст</b>
+      <div class="hint" style="font-size:13px;margin:6px 0 10px">Товары копируются из BILLZ к нам — один раз полностью (долго: товаров много, идёт в фоне), потом раз в час только изменения.</div>
+      ${owner ? `<button class="btn btn-main" style="width:100%" id="cat-sync">Загрузить каталог из BILLZ</button>` : `<div class="hint">Загрузку запускает владелец.</div>`}</div>` : `
+    <div class="chips" style="margin-bottom:10px">${[["all", "Все" + (cnt.all !== undefined ? " (" + sm(cnt.all) + ")" : "")], ["stock", "В наличии" + (cnt.stock !== undefined ? " (" + sm(cnt.stock) + ")" : "")], ["empty", "Нет в наличии"]]
+      .map(([k, t]) => `<button class="${catOnly === k ? "on" : ""}" data-co="${k}">${t}</button>`).join("")}</div>
+    <input id="cat-q" placeholder="🔎 Поиск: название, артикул, штрихкод" value="${esc(catQ)}" autocomplete="off" style="margin-bottom:10px">
+    <div class="card">${S.items.length ? S.items.map((x, i) => `<div class="cat-row" data-ci="${i}">${catImg(x)}<div class="cat-info"><b>${esc(x.name)}</b>
+        <div class="cat-price">${sm(x.price)} UZS</div>
+        <div class="hint" style="font-size:12px">${x.stock > 0 ? sm(x.stock) + " " + esc(x.unit) : "нет в наличии"}${x.sku ? " / " + esc(x.sku) : ""}${x.barcode ? " / " + esc(x.barcode) : ""}</div></div>
+        ${canSell ? `<button class="cat-add" data-ca="${i}">＋</button>` : ""}</div>`).join("")
+      : `<div class="empty">Ничего не найдено</div>`}
+      ${S.more ? `<button class="btn btn-soft" style="width:100%;margin-top:10px" id="cat-more">Показать ещё</button>` : ""}</div>
+    ${cartCount() && canSell ? `<button class="btn btn-main cat-cart" id="cat-cart">🛒 Корзина · ${sm(cartTotal())} UZS</button>` : ""}`);
+  if ($("cat-sync")) $("cat-sync").onclick = () => api("/api/shop/settings", {action: "catalog_sync"}).then(r => { toast(r.msg); setTimeout(() => shopCatalog(), 1500); }).catch(e => toast(e.message));
+  document.querySelectorAll("[data-co]").forEach(b => b.onclick = () => { catOnly = b.dataset.co; shopCatalog(); });
+  const q = $("cat-q");
+  if (q) {
+    q.oninput = () => { clearTimeout(catTimer); catTimer = setTimeout(() => { catQ = q.value.trim(); catLoad().then(() => { shopCatalog(false); const n = $("cat-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 400); };
+    q.onkeydown = e => { if (e.key !== "Enter") return;  // сканер штрихкода «печатает» код и жмёт Enter — сразу в корзину
+      clearTimeout(catTimer); catQ = q.value.trim();
+      catLoad().then(r => { if (r.exact && r.items.length && canSell) { catAdd(r.items[0]); catQ = ""; } shopCatalog(false); const n = $("cat-q"); n.focus(); }); };
+  }
+  document.querySelectorAll("[data-ca]").forEach(b => b.onclick = e => { e.stopPropagation(); catAdd(S.items[+b.dataset.ca]); shopCatalog(false); });
+  if ($("cat-more")) $("cat-more").onclick = () => catLoad(true).then(() => shopCatalog(false));
+  if ($("cat-cart")) $("cat-cart").onclick = () => { shopTab = "sell"; cart.view = "cart"; cart.step = "amount"; loadShop(); };
+}
+function catAdd(x) {
+  if (!cart.items) cart.items = [];
+  const it = cart.items.find(y => y.id === x.id);
+  if (it) it.qty++; else cart.items.push({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: 1, image: x.image});
+  if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+  toast(`🛒 ${x.name} — в корзине`);
 }
 /* --- продажа: 2) детали --- */
 function sellDetails() {
@@ -5569,7 +5684,8 @@ function cartBody() {
     point_id: +cart.point_id || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
     loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
-    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id};
+    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
+    items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
 async function submitSale() {
   try { const r = await api("/api/shop/sale", cartBody()); toast(r.msg);
@@ -5594,7 +5710,7 @@ function shopList() {
       <div class="inv-top" style="margin-top:6px"><b>${x.time}</b><span class="hint" style="font-size:13px"><span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>${esc(x.point || "—")}</span></div>
       <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
-      ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
+      ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${(x.items || []).map(it => `🛍 ${esc(it.name)}${it.sku ? " · " + esc(it.sku) : ""}: <b>${sm(it.price)}${it.qty > 1 ? " × " + it.qty : ""}</b>`).join("<br>")}${(x.items || []).length ? "<br>" : ""}${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
         ${x.points_spent ? `<br>🎁 Баллами: <b>${sm(x.points_spent)}</b>` : ""}${x.discount ? `<br>％ Скидка: <b>${sm(x.discount)}</b> (сумма ${sm(x.amount)})` : ""}
         <br>🧑‍💼 Продавец: <b>${esc(x.seller)}</b> · касса: ${esc(x.cashier)}
         ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}

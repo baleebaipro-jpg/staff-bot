@@ -126,7 +126,7 @@
 - **CRM в кабинете** (переписки рабочих аккаунтов, ответы, голосовые, кружки, заметки, задачи): `crm.py`, `/api/crm/*`.
   RADI Chat / Messenger (отдельное приложение) — `msgr.py`, `tgnumbers.py`, `docs/RADI_MESSENGER.md`.
 - **Фотограф → группы Silver / Bronza** с ценами: `relay.py` (`RELAY_*`).
-- **ERP / свой учёт продаж и баллов:** `shop.py`. **Инвестиции** сотрудников: `invest.py` (`INVEST_ENABLED=False`).
+- **ERP / свой учёт продаж и баллов:** `shop.py`, каталог товаров (копия BILLZ, `catalog.db`) — `catalog.py`. **Инвестиции** сотрудников: `invest.py` (`INVEST_ENABLED=False`).
 - **Приложение RADI Team** (Android `android/`, iOS `ios/`) — вход через бот: `appauth.py`.
 - **Приложение RADI ERP** (Android `android-erp/`, только раздел ERP, `?app=erp`) — вход через бот или по логину и паролю
   от владельца; см. `docs/ERP.md`.
