@@ -1,0 +1,125 @@
+"""Продажа из чата в RADI ERP (вторая тема группы; первая тема — в BILLZ, savdo.py).
+
+Сообщение менеджера — в том же формате, что и для BILLZ (savdo.parse): продавец (оплата), «Фамилия Имя», дата рождения,
+«shartnoma: …», сумма, «bonus omagan / berilgan», телефон. Пока только Uzum Nasiya («Hojayin sizsiz Eplomayman!!» на остальное).
+После «✅ Пробить» руководителя — продажа в ERP (shop.create_sale) в компании SALE_ERP_COMPANY (по умолчанию RADI):
+оплата Uzum Nasiya, бонус 29% — замороженный на 210 дней (если «bonus omagan»), номер договора, текст — в заметку продажи.
+Тема привязывается командой /erp_savdo в этой теме (руководитель). Очередь — та же таблица chat_sales (plan["erp"] = True).
+"""
+import re
+
+import config
+import core
+import savdo
+import shop
+
+
+def topic() -> dict:
+    return core.flag_json("savdo_erp_topic") or {}
+
+
+def set_topic(chat: int, thread) -> None:
+    core.flag_json("savdo_erp_topic", {"chat": chat, "thread": thread})
+
+
+def is_topic(chat: int, thread) -> bool:
+    t = topic()
+    return bool(t) and t.get("chat") == chat and t.get("thread") == thread
+
+
+def company_id() -> int:
+    """Компания ERP для продаж из чата: config.SALE_ERP_COMPANY (название), по умолчанию RADI."""
+    want = str(getattr(config, "SALE_ERP_COMPANY", "RADI") or "RADI").strip().lower()
+    cos = shop.companies()
+    hit = [c for c in cos if (c["title"] or "").strip().lower() == want]
+    return (hit or cos or [{"id": 1}])[0]["id"]
+
+
+def _key(s: str) -> str:
+    return re.sub(r"[^a-zа-я]", "", (s or "").lower().replace("x", "h").replace("kh", "h"))
+
+
+def _seller(word: str, poster: int):
+    """Продавец ERP — сотрудник RADI TEAM по имени («mohinur» → Moxinur …); несколько похожих — тот, кто написал."""
+    key = _key(word)
+    if not key:
+        return poster if core.employee(poster) else None
+    emps = [u for u, e in config.EMPLOYEES.items()
+            if (k := _key((e.get("name") or "").split()[0] if e.get("name") else "")) and (k.startswith(key) or key.startswith(k))]
+    if len(emps) > 1 and poster in emps:
+        return poster
+    return emps[0] if emps else None
+
+
+def _nasiya():
+    types = [t for t in shop.pay_types() if t.get("active", 1) and t.get("kind") == "nasiya"]
+    uz = [t for t in types if "uzum" in (t["title"] or "").lower()]
+    return (uz or types or [None])[0]
+
+
+def plan(text: str, poster: int = 0) -> dict:
+    """Что будет пробито в ERP. Ничего не создаёт."""
+    p = savdo.parse(text)
+    p["text"], p["erp"], p["problems"] = text, True, list(p["problems"])
+    with shop.company_ctx(company_id()):
+        s = _seller(p["seller"], poster)
+        p["seller_uid"], p["seller_name"] = (s, core.name(s)) if s else (None, "")
+        if p["seller"] and not s:
+            p["problems"].append(f"продавец «{p['seller']}» не найден среди сотрудников RADI TEAM")
+        pay = _nasiya()
+        p["pay_id"], p["pay_name"] = (pay["id"], pay["title"]) if pay else (None, "")
+        if not pay:
+            p["problems"].append("в ERP нет типа оплаты «Uzum Nasiya» (Настройки → Типы оплат)")
+        cl = shop.find_client(p["phone"]) if p["phone"] else {}
+        p["client_known"] = bool(cl.get("found"))
+        p["client_now"] = cl.get("name") or "" if cl.get("found") else ""
+        if not p["client_known"]:
+            if not p.get("words"):
+                p["problems"].append("не нашёл имя клиента (строка «Фамилия Имя»)")
+            if not p["birth"]:
+                p["problems"].append("новый клиент — нужна дата рождения")
+        p["company"] = next((c["title"] for c in shop.companies() if c["id"] == shop.company()), "")
+    p["bonus_add"] = round(p["total"] * savdo.BONUS_PCT / 100) if p.get("bonus") else 0
+    return p
+
+
+def can_run(p: dict) -> bool:
+    return bool(p.get("seller_uid") and p.get("pay_id") and p.get("total") and p.get("phone")
+                and (p.get("client_known") or (p.get("words") and p.get("birth"))))
+
+
+def preview(p: dict, poster_name: str = "") -> str:
+    m = savdo.money
+    lines = [f"🧾 <b>Продажа из чата → RADI ERP</b>{' · от ' + poster_name if poster_name else ''}",
+             f"🏢 Компания: {p.get('company') or '—'}",
+             f"👤 Продавец: {p.get('seller_name') or '❓ ' + (p['seller'] or '—')}",
+             f"💳 Оплата: {p.get('pay_name') or '❓'}",
+             f"🙍 Клиент: {' '.join(p.get('words') or []) or '—'} · {p['phone'] or '❓'}"
+             + (f"\n    в ERP: {p['client_now'] or 'есть'}" if p.get("client_known") else "\n    в ERP нет — будет создан"),
+             f"🎂 {p['birth'][8:10]}.{p['birth'][5:7]}.{p['birth'][:4]}" if p["birth"] else "🎂 —",
+             f"📄 Договор: {p['contract'] or '—'}",
+             f"💰 Сумма: <b>{m(p['total'])}</b>",
+             (f"❄️ Бонус клиенту: +{m(p['bonus_add'])} ({savdo.BONUS_PCT}%) — заморожен на {shop.FREEZE_DAYS} дней" if p.get("bonus")
+              else "🎁 Бонус: не начисляется" + (f" («{p['bonus_line']}»)" if p.get("bonus") is False
+                                                 else " — ⚠️ в сообщении нет строки «bonus omagan / berilgan»"))]
+    if p["problems"]:
+        lines.append("\n⚠️ " + "\n⚠️ ".join(p["problems"]))
+    return "\n".join(lines)
+
+
+def run(sid: int, confirmer: int):
+    """Пробить в ERP (после «✅ Пробить»). Кассир — тот, кто подтвердил. Возвращает (ok, текст)."""
+    s = savdo.get(sid)
+    p = s["plan"] or {}
+    with shop.company_ctx(company_id()):
+        ok, msg, sale_id = shop.create_sale(confirmer, {
+            "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "",
+            "amount": p["total"], "seller_id": p["seller_uid"],
+            "payments": [{"type_id": p["pay_id"], "amount": p["total"]}],
+            "loyalty_on": False, "frozen_bonus": p.get("bonus_add") or 0, "contract": p.get("contract") or "",
+            "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]})
+    if not ok:
+        savdo.finish(sid, "error", msg)
+        return False, "⚠️ " + msg
+    savdo.finish(sid, "ok", msg, str(sale_id), str(sale_id))
+    return True, msg

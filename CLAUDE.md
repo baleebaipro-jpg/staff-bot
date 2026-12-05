@@ -115,6 +115,7 @@
 - **Продажи из чата в BILLZ:** `savdo.py` + `bot.py` (`savdo_message`, `savdo_button`, `/savdo`). Тема `SALE_CHAT_ID`/`SALE_THREAD_ID`,
   только магазин `SALE_SHOP`, только `SALE_ONLY_PAY` (Uzum Nasiya), товар `SALE_PRODUCT_BARCODE`, бонус `SALE_BONUS_PCT` (если
   «bonus omagan»), подтверждает только `SALE_CONFIRMERS`; «dumi bor» и другие оплаты — ответ «Hojayin sizsiz Eplomayman!!».
+  Вторая тема (`/erp_savdo` в ней) — те же сообщения пробиваются в **RADI ERP**: `savdo_erp.py` (компания RADI, бонус замороженный, см. `docs/ERP.md`).
 - **Контроль переписок** (Telegram Business, рабочие аккаунты): `bizwatch.py` — удалённые / изменённые сообщения → группа
   «Bot control» (`BIZ_NOTIFY_CHAT`, темы по аккаунтам `BIZ_NOTIFY_ROUTES`). Бот ничего не удаляет и в бизнес-чатах молчит —
   кроме **автоответов** по словам: `autoreply.py` (таблица `crm_autoreplies`, кабинет → CRM → «🤖 Автоответы», `/api/crm/autoreplies`;
