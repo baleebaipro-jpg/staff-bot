@@ -818,7 +818,7 @@ def api_sellers(uid, data):
     if data.get("view") == "emp":  # связь без продаж: сотрудник → как записан в BILLZ
         return jsonify(ok=ok, msg=msg, emps=sellers.by_employee())
     return jsonify(ok=ok, msg=msg, items=sellers.overview(), diag=sellers.diagnose(),
-                   team=[{"id": e, "name": core.name(e)} for e in config.EMPLOYEES],
+                   team=[{"id": e, "name": core.name(e), "role": core.employee(e).get("role", "")} for e in config.EMPLOYEES],
                    mirror=(core.flag_json("billz_mirror") or {}).get("at", ""))
 
 
@@ -939,8 +939,8 @@ def api_shop_state(uid, data):
                        if s["role"] != "none"] + [{"id": a, "name": core.name(a) + " (руководитель)", "point_id": None}
                                                   for a in config.ADMINS],
            "sales": rows, "summary": shop.summary(rows), "debt_left": ec_debt_left(uid) if source == "erp" else 0, "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
-           "billz_on": erp.enabled() and co == shop.BILLZ_COMPANY, "source": source, "owner_view": owner_view}
-    if owner_view and erp.enabled() and co == shop.BILLZ_COMPANY:  # сверка: BILLZ и наш учёт за тот же период и точку
+           "billz_on": erp.enabled() and co == shop.billz_company(), "source": source, "owner_view": owner_view}
+    if owner_view and erp.enabled() and co == shop.billz_company():  # сверка: BILLZ и наш учёт за тот же период и точку
         b = shop.summary(shop.billz_sales_list(*args, point_id=data.get("point_id") or None)) if source != "billz" else res["summary"]
         e = shop.summary(erp_rows)
         res["recon"] = {"billz_count": b["sales_n"], "billz_total": b["gross"], "erp_count": e["sales_n"], "erp_total": e["gross"],
@@ -1170,12 +1170,39 @@ def api_shop_unfreeze(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+def _company_action(uid, act, data):
+    """Страница компании (владелец): данные, сотрудники с доступами, филиалы — для компании company_id."""
+    if act == "company_get":
+        co = next((x for x in shop.companies() if x["id"] == shop.company()), None)
+        if not co:
+            return jsonify(ok=False, msg="Компания не найдена."), 404
+        staff = [x for x in shop.staff_list() if x["role"] != "none"]
+        return jsonify(ok=True, company=dict(co, billz=shop.billz_company() == co["id"]), points=shop.points(), staff=staff,
+                       team=[{"id": e, "name": core.name(e), "role": core.employee(e).get("role", "")} for e in config.EMPLOYEES], roles=shop.ROLES, perm_titles=shop.PERMS,
+                       billz_on=erp.enabled())
+    if act == "point":
+        ok, msg = shop.save_point(data.get("id"), data.get("title"), data.get("address"), data.get("active", True))
+    else:
+        ok, msg = shop.set_staff(uid, int(data.get("user_id") or 0), data.get("role"), data.get("point_id"), data.get("kpi_pct"),
+                                 data.get("senior_id"), data.get("senior_pct"), data.get("perms"))
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/shop/settings")
 @need_user(staff=True)
 def api_shop_settings(uid, data):
     if not shop.can(uid, "settings"):
         return jsonify(ok=False, msg="Нет права менять настройки ERP.")
     act = data.get("action")
+    owner = shop.staff_row(uid).get("role") == "owner"
+    if act in ("company", "company_get", "staff", "point", "billz_company") and not owner:  # доступы и компании — только владелец
+        return jsonify(ok=False, msg="Компании, филиалы и доступы сотрудников меняет только владелец.")
+    if act in ("company_get", "staff", "point") and data.get("company_id"):
+        with shop.company_ctx(int(data["company_id"])):
+            return _company_action(uid, act, data)
+    if act == "billz_company":
+        shop.set_billz_company(int(data.get("id") or 0))
+        return jsonify(ok=True, msg="BILLZ подключён к этой компании" if data.get("id") else "BILLZ отключён")
     if act == "settings":
         ok, msg = shop.save_settings(data)
     elif act == "point":
@@ -1186,8 +1213,8 @@ def api_shop_settings(uid, data):
         if not (shop.staff_row(uid).get("role") == "owner"):
             return jsonify(ok=False, msg="Компании меняет только владелец.")
         ok, msg = shop.save_company(data.get("id"), data.get("title"), data.get("active", True))
-    elif act in ("import_billz", "mirror_billz", "catalog_sync") and shop.company() != shop.BILLZ_COMPANY:
-        ok, msg = False, "BILLZ подключён только у XUPING."
+    elif act in ("import_billz", "mirror_billz", "catalog_sync") and shop.company() != shop.billz_company():
+        ok, msg = False, "BILLZ подключён к другой компании."
     elif act == "import_billz":
         ok, msg = shop.import_from_billz()
     elif act == "mirror_billz":
@@ -6331,7 +6358,7 @@ function shopMenu() {
     clients: ["Все клиенты", shopClients], client: ["Клиент", shopClient], debts: ["Долги клиентов", shopDebts],
     "rep-svod": ["Сводный отчёт", () => shopReport("svod")], "rep-clients": ["Отчёт: клиенты", () => shopReport("clients")],
     "rep-items": ["Продажи по товарам", () => shopReport("items")], "rep-sellers": ["Отчёт: продавцы", () => shopReport("sellers")],
-    slides: ["Слайдер рекламы", shopSlides]};
+    slides: ["Слайдер рекламы", shopSlides], companies: ["Компании", shopCompanies], company: ["Компания", shopCompanyPage]};
   if (shopSub && subs[shopSub]) { $("sh-title").textContent = subs[shopSub][0]; backToMenu(); return subs[shopSub][1](); }
   $("sh-title").textContent = "Все модули";
   const btn = (k, t, off) => `<button class="card ${off ? "mod-off" : ""}" data-mi="${k}" ${off ? "disabled" : ""}>${t}${off ? `<small>${MOD_SOON}</small>` : ""}</button>`;
@@ -6344,7 +6371,8 @@ function shopMenu() {
     + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов")])
     + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
     + ((p.includes("unfreeze") || p.includes("settings")) ? sec("⚙️", "Управление", [p.includes("unfreeze") ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
-      p.includes("settings") ? btn("set", "Настройки") : "", p.includes("settings") ? btn("slides", "Слайдер рекламы") : ""].filter(Boolean)) : "")
+      p.includes("settings") ? btn("set", "Настройки") : "", p.includes("settings") ? btn("slides", "Слайдер рекламы") : "",
+      shopS.me.role === "owner" ? btn("companies", "Компании и доступы") : ""].filter(Boolean)) : "")
     + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
       <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
   if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
@@ -6360,9 +6388,90 @@ function shopMenu() {
     api("/api/shop/settings", {action: "import_billz"}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
 }
 function backToMenu() { const h = $("sh-head-btn"); h.style.visibility = "visible"; h.textContent = "‹";
-  h.onclick = () => { shopSub = shopSub === "client" && shopSubPrev ? shopSubPrev : null; shopSubPrev = null; renderShop(); window.scrollTo(0, 0); }; }
+  h.onclick = () => { const back = {company: "companies"}[shopSub];
+    shopSub = back || (shopSub === "client" || shopSub === "companies") && shopSubPrev ? back || shopSubPrev : null; if (!back) shopSubPrev = null;
+    renderShop(); window.scrollTo(0, 0); }; }
 const cpost = body => api("/api/shop/clients", body);
 const openClient = id => { shopSubPrev = shopSub; shopSub = "client"; shopCid = id; cliTab = "dash"; renderShop(); window.scrollTo(0, 0); };
+/* --- Компании (только владелец): список → страница компании: BILLZ, филиалы, сотрудники из RADI TEAM с доступами --- */
+let shopCoPage = null;
+function shopCompanies() {
+  const list = shopS.all_companies || shopS.companies || [];
+  $("shop-body").innerHTML = `<div class="hint" style="font-size:13px;margin:0 4px 10px">У каждой компании свои филиалы, сотрудники с доступами и продажи. Доступы выдаёте только вы.</div>
+    <div class="card cs-list">${list.map(c => `<button class="cs-row" data-cop="${c.id}"><span class="cl-ava">${esc(c.title.trim().slice(0, 1).toUpperCase())}</span>
+      <span class="cs-t"><b>${esc(c.title)}</b><span>${c.id === shopS.company ? "открыта сейчас" : "настроить"}</span></span><span class="cs-chev">›</span></button>`).join("")}</div>
+    <div class="add-row" style="margin-top:12px"><input id="nco" placeholder="Новая компания" style="margin:0"><button class="btn btn-main" id="nco-add">＋</button></div>`;
+  document.querySelectorAll("[data-cop]").forEach(b => b.onclick = () => { shopCoPage = +b.dataset.cop; shopSub = "company"; renderShop(); window.scrollTo(0, 0); });
+  $("nco-add").onclick = () => api("/api/shop/settings", {action: "company", title: $("nco").value})
+    .then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
+}
+async function shopCompanyPage() {
+  const cid = shopCoPage, P = body => api("/api/shop/settings", Object.assign({company_id: cid}, body));
+  let d; try { d = await P({action: "company_get"}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "company" || shopCoPage !== cid) return;
+  $("sh-title").textContent = d.company.title;
+  const opt = (list, cur, empty) => (empty ? `<option value="">${empty}</option>` : "") + list.map(([v, t]) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""}>${esc(t)}</option>`).join("");
+  const done = r => { toast(r.msg); if (r.ok) { shopCompanyPage(); loadShop(true); } };
+  const fail = e => toast(e.message);
+  const ptT = id => (d.points.find(p => p.id === id) || {}).title || "все филиалы";
+  $("shop-body").innerHTML = `
+    <div class="nc-cap">Компания</div>
+    <div class="card nc-sec"><div class="add-row"><input id="cp-title" value="${esc(d.company.title)}" style="margin:0"><button class="btn btn-soft btn-sm" id="cp-save">Сохранить</button></div>
+      ${d.billz_on ? `<div class="card row-btn" style="cursor:default;margin:0;box-shadow:none"><span class="ri">🔄</span><span class="rt"><b>BILLZ подключён</b><span>${d.company.billz ? "копия продаж, точек и каталога идёт сюда" : "сейчас подключён к другой компании"}</span></span>
+        <label class="sw"><input type="checkbox" id="cp-billz" ${d.company.billz ? "checked" : ""}><span></span></label></div>` : ""}</div>
+    <div class="nc-cap">Филиалы</div>
+    <div class="card cs-list">${d.points.map(p => `<button class="cs-row" data-pe="${p.id}"><span class="cs-t"><b>${esc(p.title)}</b><span>${esc(p.address || "")}${p.active ? "" : " · не работает"}</span></span><span class="cs-chev">›</span></button>`).join("")}
+      <button class="cs-row" id="cp-padd"><span class="cs-t"><b style="color:#a78bfa">＋ Добавить филиал</b></span></button></div>
+    <div class="nc-cap">Сотрудники · ${d.staff.length}</div>
+    <div class="card cs-list">${d.staff.map(x => `<button class="cs-row" data-se="${x.id}"><span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
+        <span class="cs-t"><b>${esc(x.name)}</b><span>${esc(d.roles[x.role] || x.role)} · ${esc(ptT(x.point_id))}${x.login ? " · 🔑 " + esc(x.login) : ""}</span></span><span class="cs-chev">›</span></button>`).join("")
+      || `<div class="empty">Сотрудников пока нет</div>`}
+      <button class="cs-row" id="cp-sadd"><span class="cs-t"><b style="color:#a78bfa">＋ Добавить сотрудника из RADI TEAM</b></span></button></div>`;
+  $("cp-save").onclick = () => api("/api/shop/settings", {action: "company", id: cid, title: $("cp-title").value}).then(r => { done(r); }).catch(fail);
+  if ($("cp-billz")) $("cp-billz").onchange = e => tg.showConfirm(e.target.checked ? `Подключить BILLZ к «${d.company.title}»? Копия продаж, точек и каталога пойдёт в эту компанию.` : "Отключить BILLZ от этой компании?",
+    ok => ok ? api("/api/shop/settings", {action: "billz_company", id: e.target.checked ? cid : 0}).then(done).catch(fail) : shopCompanyPage());
+  const pointSheet = p => { invSheet(`<h3>${p ? "Филиал" : "Новый филиал"}</h3><div class="f-lbl">Название</div><input id="pe-t" value="${esc(p ? p.title : "")}">
+      <div class="f-lbl">Адрес</div><input id="pe-a" value="${esc(p ? p.address || "" : "")}">
+      ${p ? `<label class="chk"><input type="checkbox" id="pe-on" ${p.active ? "checked" : ""}>работает</label>` : ""}${sheetBtns("Сохранить")}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = () => P({action: "point", id: p ? p.id : null, title: $("pe-t").value, address: $("pe-a").value, active: p ? $("pe-on").checked : true})
+      .then(r => { if (r.ok) invSheetClose(); done(r); }).catch(fail); };
+  document.querySelectorAll("[data-pe]").forEach(b => b.onclick = () => pointSheet(d.points.find(p => p.id === +b.dataset.pe)));
+  $("cp-padd").onclick = () => pointSheet(null);
+  const staffSheet = x => {
+    invSheet(`<h3>${esc(x.name)}</h3>
+      <div class="f-lbl">Роль</div><select id="se-role">${opt(Object.entries(d.roles).filter(([k]) => k !== "owner"), x.role === "none" ? "cashier" : x.role)}</select>
+      <div class="f-lbl">Филиал</div><select id="se-point">${opt(d.points.filter(p => p.active).map(p => [p.id, p.title]), x.point_id, "— все филиалы —")}</select>
+      <div class="two"><div><div class="f-lbl">KPI, %</div><input id="se-kpi" inputmode="decimal" value="${x.kpi_pct || 0}"></div>
+        <div><div class="f-lbl">KPI старшего, %</div><input id="se-spct" inputmode="decimal" value="${x.senior_pct || 0}"></div></div>
+      <div class="f-lbl">Старший</div><select id="se-sen">${opt(d.staff.filter(y => y.id !== x.id).map(y => [y.id, y.name]), x.senior_id, "— без старшего —")}</select>
+      <div class="f-lbl">Доступы</div><div class="perm-chk">${Object.entries(d.perm_titles).map(([k, t]) => `<label><input type="checkbox" data-sp value="${k}" ${(x.perms || []).includes(k) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
+      <div class="f-lbl">🔑 Вход в RADI ERP по логину и паролю${x.login ? " · сейчас: " + esc(x.login) : ""}</div>
+      <div class="two"><input id="se-login" value="${esc(x.login || "")}" placeholder="логин" autocapitalize="none" style="margin:0"><input id="se-pass" placeholder="${x.login ? "новый пароль" : "пароль (от 6)"}" autocomplete="off" style="margin:0"></div>
+      ${sheetBtns("Сохранить")}
+      ${x.role !== "none" ? `<button class="btn btn-soft" style="width:100%;margin-top:8px;color:var(--red)" id="se-del">Убрать из компании</button>` : ""}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = async () => {
+      try {
+        const r = await P({action: "staff", user_id: x.id, role: $("se-role").value, point_id: $("se-point").value, kpi_pct: $("se-kpi").value,
+          senior_id: $("se-sen").value, senior_pct: $("se-spct").value, perms: [...document.querySelectorAll("[data-sp]:checked")].map(i => i.value)});
+        if (!r.ok) return toast(r.msg);
+        const lg = $("se-login").value.trim(), pw = $("se-pass").value;
+        if (lg !== (x.login || "") || pw) { const l = await api("/api/shop/settings", {action: "login", user_id: x.id, login: lg, password: pw}); if (!l.ok) return toast(l.msg); }
+        invSheetClose(); done(r);
+      } catch (e) { fail(e); } };
+    if ($("se-del")) $("se-del").onclick = () => tg.showConfirm(`Убрать ${x.name} из «${d.company.title}»? Доступ к этой компании закроется.`, ok => ok &&
+      P({action: "staff", user_id: x.id, role: "none"}).then(r => { invSheetClose(); done(r); }).catch(fail));
+  };
+  document.querySelectorAll("[data-se]").forEach(b => b.onclick = () => staffSheet(d.staff.find(x => x.id === +b.dataset.se)));
+  $("cp-sadd").onclick = () => { const have = new Set(d.staff.map(x => x.id)), free = d.team.filter(t => !have.has(t.id));
+    if (!free.length) return toast("Все сотрудники RADI TEAM уже в этой компании");
+    invSheet(`<h3>👥 Сотрудник из RADI TEAM</h3>${free.map(t => `<button class="card row-btn" data-tm="${t.id}" style="padding:14px 16px !important"><span class="rt"><b style="font-size:15px">${esc(t.name)}</b><span>${esc(t.role || "")}</span></span></button>`).join("")}
+      <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+    $("is-cancel").onclick = invSheetClose;
+    document.querySelectorAll("[data-tm]").forEach(b => b.onclick = () => { const t = d.team.find(y => y.id === +b.dataset.tm);
+      staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
+}
 /* --- все клиенты --- */
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
@@ -6678,15 +6787,7 @@ function shopSettings() {
       <div class="sw-row" style="border-top:1px solid var(--line)"><div><b>ERP — основной для клиентов</b><div class="hint" style="font-size:12px">«Спасибо за покупку» и баллы в кабинете клиента — из ERP. На тестовый месяц оставьте выключенным.</div></div>
         <label class="sw"><input type="checkbox" id="ss-live" ${st.client_live ? "checked" : ""}><span></span></label></div>
       <button class="btn btn-main" style="width:100%;margin-top:10px" id="ss-save">Сохранить</button></div>
-    ${S.all_companies ? `<div class="card"><h3>🏢 Компании</h3>
-      <div class="hint" style="font-size:12px;margin-bottom:6px">У каждой компании свои филиалы, сотрудники с доступами и продажи. Сотрудник после входа выбирает компанию.</div>
-      ${S.all_companies.map(c => `<div class="add-row" style="margin-bottom:6px"><input data-cotitle="${c.id}" value="${esc(c.title)}" style="margin:0"><button class="btn btn-soft btn-sm" data-cosave="${c.id}">Сохранить</button></div>`).join("")}
-      <div class="add-row" style="margin-top:8px"><input id="nco" placeholder="Новая компания" style="margin:0"><button class="btn btn-main" id="nco-add">＋</button></div></div>` : ""}
-    <div class="card"><h3>📍 Филиалы · ${esc(((S.companies || []).find(x => x.id === S.company) || {}).title || "")}</h3>
-      ${S.points.map(p => `<div class="st-row"><div class="two"><input data-ptitle="${p.id}" value="${esc(p.title)}" style="margin:0"><input data-paddr="${p.id}" value="${esc(p.address || "")}" placeholder="адрес" style="margin:0"></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-pact="${p.id}" ${p.active ? "checked" : ""}>работает</label>
-        <button class="btn btn-soft btn-sm" data-psave="${p.id}">Сохранить</button></div></div>`).join("")}
-      <div class="add-row" style="margin-top:8px"><input id="np-point" placeholder="Новый филиал" style="margin:0"><button class="btn btn-main" id="np-point-add">＋</button></div></div>
+    ${shopS.me.role === "owner" ? `<button class="card row-btn" id="ss-cos"><span class="ri">🏢</span><span class="rt"><b>Компании, филиалы и сотрудники</b><span>доступы выдаёт только владелец</span></span><span class="ra">›</span></button>` : ""}
     <div class="card"><h3>🏷 Промокоды</h3>
       <div class="hint" style="font-size:12px;margin-bottom:6px">Кассир вводит промокод в продаже — скидка считается сама. Лимит 0 — без ограничений.</div>
       ${(S.promos || []).map(x => `<div class="st-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
@@ -6702,30 +6803,11 @@ function shopSettings() {
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-tact="${t.id}" ${t.active ? "checked" : ""}>включён</label>
         <button class="btn btn-soft btn-sm" data-tsave="${t.id}">Сохранить</button></div></div>`).join("")}
       <div style="display:grid;grid-template-columns:56px 1fr auto;gap:6px;margin-top:8px"><input id="nt-icon" value="💳" style="margin:0;text-align:center"><input id="nt-title" placeholder="Новый тип оплаты" style="margin:0"><button class="btn btn-main" id="nt-add">＋</button></div></div>
-    <div class="card"><h3>👥 Сотрудники, роли и KPI</h3>
-      <div class="hint" style="font-size:12px;margin-bottom:6px">Кассир вводит продажи. Продавец видит только свои. Старший — свои и прямых помощников (KPI старшего — % от их продаж).</div>
-      ${S.staff.map(x => `<div class="st-row"><b>${esc(x.name)}</b>
-        <div class="two" style="margin-top:6px"><select data-srole="${x.id}" style="margin:0">${opt([["none", "— нет доступа —"], ...Object.entries(S.roles).filter(([k]) => k !== "owner")], x.role)}</select>
-          <select data-spoint="${x.id}" style="margin:0">${opt(S.points.map(p => [p.id, p.title]), x.point_id, "— точка —")}</select></div>
-        <div class="two" style="margin-top:6px"><input data-skpi="${x.id}" inputmode="decimal" value="${x.kpi_pct}" placeholder="KPI %" style="margin:0">
-          <select data-ssen="${x.id}" style="margin:0">${opt(S.staff.filter(y => y.id !== x.id).map(y => [y.id, "старший: " + y.name]), x.senior_id, "— без старшего —")}</select></div>
-        <div class="two" style="margin-top:6px"><div class="hint" style="font-size:12px;align-self:center">KPI старшего с продаж этого сотрудника, %</div><input data-sspct="${x.id}" inputmode="decimal" value="${x.senior_pct}" style="margin:0"></div>
-        <div class="perm-chk">${Object.entries(S.perm_titles).map(([k, t]) => `<label><input type="checkbox" data-sperm="${x.id}" value="${k}" ${x.perms.includes(k) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
-        <button class="btn btn-soft btn-sm" style="margin-top:8px" data-ssave="${x.id}">Сохранить</button>
-        ${shopS.me.role === "owner" && x.role !== "none" ? `<div class="hint" style="font-size:12px;margin-top:10px">🔑 Вход в приложение RADI ERP${x.login ? ` · логин <b>${esc(x.login)}</b>` : " · не задан"}</div>
-        <div class="two" style="margin-top:6px"><input data-slogin="${x.id}" value="${esc(x.login)}" placeholder="логин" autocapitalize="none" style="margin:0">
-          <input data-spass="${x.id}" type="text" placeholder="${x.login ? "новый пароль" : "пароль (от 6)"}" autocomplete="off" style="margin:0"></div>
-        <div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-soft btn-sm" data-slsave="${x.id}">Сохранить логин</button>
-          ${x.login ? `<button class="btn btn-soft btn-sm" data-sloff="${x.id}">Закрыть вход по паролю</button>` : ""}</div>` : ""}</div>`).join("")}</div>`;
+`;
   const post = body => api("/api/shop/settings", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
     loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked});
-  document.querySelectorAll("[data-psave]").forEach(b => b.onclick = () => { const i = b.dataset.psave;
-    post({action: "point", id: +i, title: document.querySelector(`[data-ptitle="${i}"]`).value, address: document.querySelector(`[data-paddr="${i}"]`).value,
-      active: document.querySelector(`[data-pact="${i}"]`).checked}); });
-  $("np-point-add").onclick = () => post({action: "point", title: $("np-point").value});
-  document.querySelectorAll("[data-cosave]").forEach(b => b.onclick = () => post({action: "company", id: +b.dataset.cosave, title: document.querySelector(`[data-cotitle="${b.dataset.cosave}"]`).value}));
-  if ($("nco-add")) $("nco-add").onclick = () => post({action: "company", title: $("nco").value});
+  if ($("ss-cos")) $("ss-cos").onclick = () => { shopSubPrev = "set"; shopSub = "companies"; renderShop(); window.scrollTo(0, 0); };
   document.querySelectorAll("[data-tsave]").forEach(b => b.onclick = () => { const i = b.dataset.tsave;
     post({action: "pay_type", id: +i, title: document.querySelector(`[data-ttitle="${i}"]`).value, icon: document.querySelector(`[data-ticon="${i}"]`).value,
       kind: document.querySelector(`[data-tkind="${i}"]`).value, active: document.querySelector(`[data-tact="${i}"]`).checked}); });
@@ -6733,13 +6815,6 @@ function shopSettings() {
   $("np-add").onclick = () => promoPost({code: $("np-code").value, value: $("np-val").value, mode: $("np-mode").value, max_uses: $("np-max").value, until: $("np-until").value});
   document.querySelectorAll("[data-prdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить промокод?", ok => ok && promoPost({id: +b.dataset.prdel, delete: true})));
   $("nt-add").onclick = () => post({action: "pay_type", title: $("nt-title").value, icon: $("nt-icon").value, kind: "normal"});
-  document.querySelectorAll("[data-slsave]").forEach(b => b.onclick = () => { const i = b.dataset.slsave;
-    post({action: "login", user_id: +i, login: document.querySelector(`[data-slogin="${i}"]`).value, password: document.querySelector(`[data-spass="${i}"]`).value}); });
-  document.querySelectorAll("[data-sloff]").forEach(b => b.onclick = () => tg.showConfirm("Закрыть вход по логину и паролю?", ok => {
-    if (ok) post({action: "login", user_id: +b.dataset.sloff, login: ""}); }));
-  document.querySelectorAll("[data-ssave]").forEach(b => b.onclick = () => { const i = b.dataset.ssave, q = k => document.querySelector(`[data-${k}="${i}"]`);
-    post({action: "staff", user_id: +i, role: q("srole").value, point_id: q("spoint").value, kpi_pct: q("skpi").value, senior_id: q("ssen").value,
-      senior_pct: q("sspct").value, perms: [...document.querySelectorAll(`[data-sperm="${i}"]:checked`)].map(x => x.value)}); });
 }
 const SOON = "💰 Раздел «Инвестиции» скоро появится ⏳";
 $("go-shop").onclick = () => { show("shop"); loadShop(); };
