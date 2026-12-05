@@ -1109,6 +1109,8 @@ def sale_check(token):
     if d["points_spent"]:
         rows.append(("Оплачено баллами", "−" + m(d["points_spent"])))
     rows += [(h(p["title"] or "Оплата"), m(p["amount"])) for p in d["pays"]]
+    if d.get("contract"):
+        rows.append(("Договор", "№" + h(d["contract"])))
     if shop.settings()["client_live"]:  # баллы ERP клиенту — только когда ERP основной (пока основной — BILLZ)
         if d["loyalty_amount"]:
             rows.append(("Начислено баллов", "+" + m(d["loyalty_amount"])))
@@ -5769,7 +5771,7 @@ const snum = v => +String(v || "").replace(/[^\d.,]/g, "").replace(",", ".") || 
 const todayISO = () => { const t = new Date(); return new Date(t.getTime() - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const POINT_COLORS = ["#60a5fa", "#a855f7", "#f59e0b", "#f97316", "#34d399", "#f472b6", "#22d3ee"];
 const newCart = () => ({amount: "", parts: [], step: "amount", client: null, name: "", seller_id: "", discount_mode: "sum", discount_value: 0,
-  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, exchange: false, note: "",
+  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, contract: "", exchange: false, note: "",
   mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad", promo: null});
 let cart = newCart();
 const cartItemsSum = () => (cart.items || []).reduce((a, x) => a + x.price * x.qty, 0);
@@ -6272,7 +6274,9 @@ function sellPay() {
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
     ${cartNasiya() ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">❄︎</span>
       <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение</span></span></div>
-      <input id="sp-frz" inputmode="numeric" value="${snum(cart.frozen_bonus) || ""}" placeholder="сумма бонуса, 0 — без бонуса" style="margin:10px 0 0"></div>` : ""}
+      <input id="sp-frz" inputmode="numeric" value="${snum(cart.frozen_bonus) || ""}" placeholder="сумма бонуса, 0 — без бонуса" style="margin:10px 0 0">
+      <div class="f-lbl" style="margin-top:10px">📄 Номер договора</div>
+      <input id="sp-contract" value="${esc(cart.contract || "")}" placeholder="необязательно" autocomplete="off" maxlength="40" style="margin:0"></div>` : ""}
     <div class="to-pay" style="color:${Math.abs(left) < 0.5 && need ? "var(--green)" : "var(--red)"}">${Math.abs(left) < 0.5 ? (need ? "✅ Всё оплачено" : "Оплата баллами") : left > 0 ? "К оплате: " + sm(left) + " UZS" : "Лишние: " + sm(-left) + " UZS"}</div>
     <div class="bottom-bar"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить</button></div>`;
   $("sp-mixed").onchange = e => { cart.mixed = e.target.checked; if (cart.mixed && cart.single) cart.pays = {[cart.single]: need}; if (!cart.mixed) cart.pays = {}; sellPay(); };
@@ -6286,6 +6290,7 @@ function sellPay() {
   });
   document.querySelectorAll("[data-tamt]").forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { cart.pays[+i.dataset.tamt] = snum(i.value); sellPay(); }; });
   if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
+  if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
   $("sp-later").onclick = postpone;
   $("sp-pay").onclick = async () => { const b = $("sp-pay"); if (b.disabled) return; b.disabled = true; b.textContent = "Провожу…";
     await submitSale(); if ($("sp-pay")) { $("sp-pay").disabled = false; $("sp-pay").textContent = "Оплатить"; } };
@@ -6297,7 +6302,7 @@ function cartBody() {
     point_id: +cart.point_id || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
     loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
-    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
+    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
     promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
@@ -6348,7 +6353,7 @@ function shopList() {
       ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${(x.items || []).map(it => `🛍 ${esc(it.name)}${it.sku ? " · " + esc(it.sku) : ""}: <b>${sm(it.price)}${it.qty > 1 ? " × " + it.qty : ""}</b>`).join("<br>")}${(x.items || []).length ? "<br>" : ""}${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
         ${x.points_spent ? `<br>🎁 Баллами: <b>${sm(x.points_spent)}</b>` : ""}${x.discount ? `<br>％ Скидка: <b>${sm(x.discount)}</b> (сумма ${sm(x.amount)})` : ""}
         <br>🧑‍💼 Продавец: <b>${esc(x.seller)}</b> · касса: ${esc(x.cashier)}
-        ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
+        ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.contract ? `<br>📄 Договор: <b>${esc(x.contract)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
         ${x.note ? `<br>📝 ${esc(x.note)}` : ""}</div>` : ""}</div>`).join("")}</div>`).join("")
     : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
