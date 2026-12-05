@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import logging
 import time
 from functools import wraps
 from urllib.parse import parse_qsl
@@ -900,6 +901,16 @@ def api_task_done(uid, data):
 
 # ---------- ERP: учёт продаж ----------
 
+def ec_debt_left(uid) -> float:
+    """«⏳ Ожидается из долгов»: сколько клиенты ещё должны (видимые сотруднику продажи текущей компании)."""
+    import erp_clients
+    try:
+        return erp_clients.debts(uid, "open")["left"]
+    except Exception:  # noqa: BLE001 — главная не должна ломаться из-за этого блока
+        logging.exception("ERP: долги для главной")
+        return 0
+
+
 def _shop_guard(uid):
     if not shop.has_access(uid):
         return jsonify(ok=False, msg="Нет доступа к продажам — попросите руководителя выдать роль."), 403
@@ -927,12 +938,12 @@ def api_shop_state(uid, data):
            "sellers": [{"id": s["id"], "name": s["name"], "point_id": s["point_id"]} for s in shop.staff_list()
                        if s["role"] != "none"] + [{"id": a, "name": core.name(a) + " (руководитель)", "point_id": None}
                                                   for a in config.ADMINS],
-           "sales": rows, "summary": shop.summary(rows), "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
+           "sales": rows, "summary": shop.summary(rows), "debt_left": ec_debt_left(uid) if source == "erp" else 0, "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
            "billz_on": erp.enabled() and co == shop.BILLZ_COMPANY, "source": source, "owner_view": owner_view}
     if owner_view and erp.enabled() and co == shop.BILLZ_COMPANY:  # сверка: BILLZ и наш учёт за тот же период и точку
         b = shop.summary(shop.billz_sales_list(*args, point_id=data.get("point_id") or None)) if source != "billz" else res["summary"]
         e = shop.summary(erp_rows)
-        res["recon"] = {"billz_count": b["count"], "billz_total": b["total"], "erp_count": e["count"], "erp_total": e["total"],
+        res["recon"] = {"billz_count": b["sales_n"], "billz_total": b["gross"], "erp_count": e["sales_n"], "erp_total": e["gross"],
                         "mirror": core.flag_json("billz_mirror") or {}}
     if me["role"] == "owner" or "settings" in me["perms"]:
         res["staff"] = shop.staff_list()
@@ -5769,7 +5780,7 @@ const ERP_ICONS = {
 };
 const ERP_EMOJI = {"👤": "person", "📍": "pin", "🧑‍💼": "seller", "％": "percent", "%": "percent", "🏷": "tag", "🏷️": "tag", "🎁": "gift", "⭐": "star",
   "🎀": "sparkles", "🔁": "swap", "📝": "note", "📊": "chart", "💵": "cash", "🧾": "receipt", "🛒": "cart", "⚙️": "gear", "💳": "card", "📱": "phone",
-  "🟣": "installment", "🎂": "cake", "🧊": "snow", "📈": "chart", "🏪": "pin", "👥": "people", "🔄": "arrows"};
+  "🟣": "installment", "🎂": "cake", "🧊": "snow", "📈": "chart", "🏪": "pin", "👥": "people", "🔄": "arrows", "⏳": "installment"};
 function erpIcons(root) {
   if (!document.body.classList.contains("erp-ui") || !root || !root.querySelectorAll) return;
   root.querySelectorAll(".ri, .f-ic, .mod-h span, .pay-tile .pi").forEach(el => {
@@ -5947,7 +5958,9 @@ function shopHome() {
   $("shop-body").innerHTML = sourceSwitch("hs") + pointChips("hp") + `
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start">
       <div><b style="font-size:19px">Продажи</b><div class="big-sum">${sm(S.total)} <small>UZS</small></div>
-      <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div></div>
+      <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div>
+      ${S.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">в том числе 💳 погашения долгов ${sm(S.repaid)}</div>` : ""}
+      ${S.debt_new ? `<div class="hint" style="font-size:12.5px;color:var(--red)">не входит: 📝 выдано в долг ${sm(S.debt_new)}</div>` : ""}</div>
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">📊</div></div>
       ${S.by_day.length > 1 ? shopDayChart(S.by_day) : `<div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
       <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>`}
@@ -5962,7 +5975,9 @@ function shopHome() {
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">🧾</div></div>
       <div class="kv"><span>Продажи</span><b>${S.tx.sale} шт.</b></div>
       <div class="kv"><span>Возвраты</span><b>${S.tx.return} шт.</b></div>
-      <div class="kv"><span>Обмены</span><b>${S.tx.exchange} шт.</b></div></div>
+      <div class="kv"><span>Обмены</span><b>${S.tx.exchange} шт.</b></div>
+      ${S.tx.repay ? `<div class="kv"><span>Погашения долгов</span><b>${S.tx.repay} шт.</b></div>` : ""}</div>
+    ${shopS.debt_left ? `<button class="card row-btn" id="hm-debts"><span class="ri">⏳</span><span class="rt"><b>Ожидается из долгов</b><span>ещё не получено — в продажи войдёт после оплаты</span></span><span class="ra" style="color:var(--red);font-weight:700">${sm(shopS.debt_left)} ›</span></button>` : ""}
     <div class="card"><b style="font-size:19px">Топ продавцов</b><div class="hint" style="font-size:12.5px;margin-bottom:4px">по сумме продаж</div>
       ${S.by_seller.length ? S.by_seller.slice(0, 10).map(([n, v], i) => `<div class="kv"><span><span class="pill" style="padding:3px 9px;margin-right:6px">${i + 1}</span>${esc(n)}</span><b>${sm(v)}</b></div>`).join("") : `<div class="empty">Продаж пока нет</div>`}</div>
     <div class="card"><b style="font-size:19px">Баллы и бонусы</b>
@@ -5970,6 +5985,7 @@ function shopHome() {
       <div class="kv"><span>➖ Оплачено баллами</span><b>${sm(S.points_spent)}</b></div>
       <div class="kv"><span>🎁 Бонусы</span><b>${sm(S.bonus)}</b></div></div>` + reconCard() + dateBar();
   bindPointChips("hp"); bindDateBar(); bindSourceSwitch("hs"); bindRecon();
+  if ($("hm-debts")) $("hm-debts").onclick = () => { shopTab = "menu"; shopSub = "debts"; shopNav(); renderShop(); window.scrollTo(0, 0); };
 }
 /* График продаж по дням (если выбран период) — столбики с датами */
 function shopDayChart(days) {
@@ -6290,9 +6306,9 @@ function shopList() {
   const groups = {};
   shopS.sales.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
   $("shop-body").innerHTML = sourceSwitch("ts") + `<div class="card" style="padding:10px 12px"><input id="tx-q" placeholder="🔍 ID, клиент, продавец" value="${esc(shopQ)}" style="margin:0"></div>`
-    + pointChips("tp") + (Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -1 : x.status === "exchange" ? 0 : 1) * (x.amount - (x.discount || 0)), 0))}</span></div>
+    + pointChips("tp") + (Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -(x.amount - (x.discount || 0)) : x.status === "exchange" ? 0 : x.net !== undefined ? x.net : x.amount - (x.discount || 0)), 0))}</span></div>
     <div class="card" style="padding:4px 16px">${list.map(x => `<div class="tx" data-tx="${esc(String(x.id))}">
-      <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : "Продажа"} #${esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
+      <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : x.status === "repay" ? "color:var(--green)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : x.status === "repay" ? "💳 Погашение долга" : "Продажа"} ${x.status === "repay" ? "· продажа №" + esc(String(x.sale_id)) + " от " + esc(x.sale_date.slice(0, 5)) : "#" + esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
       <div class="inv-top" style="margin-top:6px"><b>${x.time}</b><span class="hint" style="font-size:13px"><span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>${esc(x.point || "—")}</span></div>
       <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
@@ -6608,19 +6624,21 @@ async function shopReport(kind) {
   if (kind === "svod") h = `<div class="cl-stats"><div class="card"><div class="hint">Выручка</div><b>${sm(r.total)}</b></div><div class="card"><div class="hint">Продаж</div><b>${r.count}</b></div>
       <div class="card"><div class="hint">Средний чек</div><b>${sm(r.avg)}</b></div><div class="card"><div class="hint">Клиентов</div><b>${r.clients}</b></div></div>
     <div class="card">${kv("Сумма без скидок", sm(r.amount))}${kv("Скидки", sm(r.discount))}${kv("Оплачено баллами", sm(r.points_spent))}${kv("Начислено баллов", sm(r.loyalty))}
-      ${kv("Бонусы", sm(r.bonus))}${kv("Продано товаров, шт.", r.units)}${kv("Выдано в долг", `<span style="color:var(--red)">${sm(r.debt)}</span>`)}${kv("Погашено долгов", `<span style="color:var(--green)">${sm(r.repaid)}</span>`)}${kv("Возвратов", r.returns)}</div>
+      ${kv("Бонусы", sm(r.bonus))}${kv("Продано товаров, шт.", r.units)}${kv("Выдано в долг (не в выручке)", `<span style="color:var(--red)">${sm(r.debt)}</span>`)}${kv("Погашено долгов", `<span style="color:var(--green)">${sm(r.repaid)}</span>`)}${kv("Возвратов", r.returns)}</div>
     ${r.by_pay.length ? `<div class="card"><b>💳 По оплатам</b>${bars(r.by_pay)}</div>` : ""}
     ${r.by_point.length ? `<div class="card"><b>🏪 По магазинам</b>${bars(r.by_point)}</div>` : ""}
     ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}`;
   if (kind === "sellers") h = r.items.length ? r.items.map((x, i) => `<div class="card"><div class="inv-top"><b style="font-size:16px">${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.total)}</b></div>
       <div class="pmeta" style="margin-top:6px"><span>${x.count} продаж · ср. чек ${sm(x.avg)}</span><span>${x.clients} клиентов</span></div>
-      ${x.debt ? `<div class="hint" style="font-size:12.5px">📝 в долг ${sm(x.debt)}</div>` : ""}</div>`).join("") : `<div class="card empty">Продаж за период нет</div>`;
+      ${x.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">💳 в том числе погашения долгов ${sm(x.repaid)}</div>` : ""}
+      ${x.debt ? `<div class="hint" style="font-size:12.5px;color:var(--red)">📝 в долг ${sm(x.debt)} — не засчитано, ждёт оплаты</div>` : ""}</div>`).join("") : `<div class="card empty">Продаж за период нет</div>`;
   if (kind === "clients") h = `<div class="cl-stats"><div class="card"><div class="hint">Покупали</div><b>${r.count}</b></div><div class="card"><div class="hint">Новые / повторные</div><b>${r.new} / ${r.repeat}</b></div></div>
     <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map((x, i) => `<div class="tx" data-rcid="${x.id}"><div class="inv-top"><b>${i + 1}. ${esc(x.name || x.phone)}</b><b class="tx-a">${sm(x.total)}</b></div>
       <div class="pmeta"><span>${esc(x.phone)}</span><span>${x.count} пок. · ср. ${sm(x.avg)}</span></div></div>`).join("") : '<div class="empty">Покупок за период нет</div>'}</div>`;
   if (kind === "items") h = `<div class="cl-stats"><div class="card"><div class="hint">Продано товаров</div><b>${r.qty}</b></div><div class="card"><div class="hint">На сумму</div><b>${sm(r.total)}</b></div></div>
     <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map((x, i) => `<div class="sale"><div class="inv-top"><b>${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.sum)}</b></div>
       <div class="pmeta"><span>${esc(x.sku || "")}</span><span>${x.qty} шт.</span></div></div>`).join("") : '<div class="empty">Товаров из каталога за период не продавали</div>'}
+      ${r.repaid ? `<div class="sale"><div class="inv-top"><b>💳 Погашения долгов</b><b class="tx-a">${sm(r.repaid)}</b></div></div>` : ""}
       ${r.free.qty ? `<div class="sale"><div class="inv-top"><b>Без товара (ввод суммой)</b><b class="tx-a">${sm(r.free.sum)}</b></div><div class="pmeta"><span>${r.free.qty} продаж</span></div></div>` : ""}</div>`;
   $("rp-body").innerHTML = h;
   document.querySelectorAll("[data-rcid]").forEach(b => b.onclick = () => openClient(+b.dataset.rcid));
