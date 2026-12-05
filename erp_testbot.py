@@ -471,6 +471,10 @@ def me_data(uid: int) -> dict:
         paid = erp_clients._paid_map(c)
         loy = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? ORDER BY id DESC LIMIT 100", (cid,))]
         pays = [dict(r) for r in c.execute("SELECT * FROM shop_debt_pays WHERE client_id=? ORDER BY id DESC", (cid,))]
+        inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
+            "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst "
+            "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
+            "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' ORDER BY s.id DESC", (cid,))]
     net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
     fb = shop.frozen_bonuses(cid)
     debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
@@ -494,6 +498,8 @@ def me_data(uid: int) -> dict:
            "frz": [{"s": b["sale_id"], "a": b["amount"], "u": _date(b["unfreeze_at"]),
                     "c": next((r.get("contract") or "" for r in rows if r["id"] == b["sale_id"]), ""),
                     "d": next((_date(r["created_at"]) for r in rows if r["id"] == b["sale_id"]), "")} for b in fb],
+           "inst": [{"s": x["id"], "d": _date(x["created_at"]), "c": x.get("contract") or "", "a": x["amount"], "p": x["title"] or "",
+                     "b": x["bonus"] or 0, "u": _date(x["unfreeze_at"]) if x["unfreeze_at"] else "", "fz": x["bst"] == "frozen"} for x in inst],
            "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
                             if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
                            + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
@@ -573,7 +579,10 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .bonus .more{color:#fff}.debt .more{color:#ff3b30;border-top:.5px solid rgba(60,60,67,.12);padding-top:12px}
 .back{border:0;background:none;color:var(--rose);font:600 16px inherit;font-family:inherit;padding:4px 0 10px;cursor:pointer}
 .pg{font-size:30px;font-weight:700;letter-spacing:-.03em;margin:0 4px 14px}.dh{font-size:13px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin:18px 4px 8px}
-.pos{color:#34c759}.frzc{background:linear-gradient(135deg,#bfe3ff 0%,#7fbef5 55%,#4f97e0 100%);box-shadow:0 18px 40px rgba(79,151,224,.3)}
+.pos{color:#34c759}
+.dcard{background:linear-gradient(135deg,#ffb4a8 0%,#ff7a6b 50%,#e8505b 100%);box-shadow:0 18px 40px rgba(232,80,91,.3)}
+.icard{background:linear-gradient(135deg,#c9b6ff 0%,#9d7bf5 50%,#7a55e0 100%);box-shadow:0 18px 40px rgba(122,85,224,.3)}
+.dcard .num,.icard .num{font-size:34px}.tag{display:inline-block;font-size:12px;font-weight:600;padding:3px 8px;border-radius:8px;background:rgba(122,85,224,.1);color:#6a47d1;margin-top:4px}.frzc{background:linear-gradient(135deg,#bfe3ff 0%,#7fbef5 55%,#4f97e0 100%);box-shadow:0 18px 40px rgba(79,151,224,.3)}
 .ms{text-align:center;color:var(--sub);font-size:12px;margin-top:22px}.ms b{color:#34c759;font-weight:600}
 .e{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.6;font-size:15px}
 .load{display:grid;place-items:center;height:70vh}.load img{width:120px;height:120px;border-radius:50%;animation:pulse 1.4s ease-in-out infinite;box-shadow:var(--shadow)}
@@ -593,19 +602,21 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
-  more: "Batafsil", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
+  more: "Batafsil", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
-  more: "Подробнее", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
+  more: "Подробнее", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
-  more: "Details", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
+  more: "Details", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const pl = (n, f) => !Array.isArray(f) ? f : f.length === 2 ? f[n === 1 ? 0 : 1]
+  : f[n % 10 === 1 && n % 100 !== 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2];
 const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
 const open = u => { try { if (/^https:\/\/t\.me\//.test(u)) return tg.openTelegramLink(u); tg.openLink(u); } catch (e) { location.href = u; } };
 const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
@@ -654,10 +665,20 @@ function renderDebt(t) {
    ${D.dhist.length ? byDay(D.dhist, x => `<div class="row" style="cursor:default"><div class="rt"><b>${x.k === "buy" ? t.d_buy : t.d_pay}</b><div>${x.t} · ${t.sale} №${x.s}</div></div>
      <div class="am ${x.k === "buy" ? "neg" : "pos"}">${x.k === "buy" ? "+" : "−"}${m(x.a)}</div></div>`) : `<div class="card e" style="padding:30px 10px">${t.noh}</div>`}`;
 }
+function renderInst(t) {
+  const sum = D.inst.reduce((a, x) => a + x.a, 0);
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.inst}</div>
+   <div class="card bonus icard"><div class="ic">📄</div><div class="cap">${t.inst}</div><div class="num">${m(sum)} <small>${t.cur}</small></div>
+    <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)} · ${t.instH}</div></div>
+   <div class="card list">${D.inst.map(x => `<div class="row" style="cursor:default"><div class="rt">
+     <b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</b><div>${x.d} · ${esc(x.p)}</div>
+     ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : "🎁 +" + m(x.b)}</span>` : ""}</div>
+     <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
+}
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
     A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
     return;
@@ -675,13 +696,13 @@ function render() {
     <div class="more">${t.more}<span>›</span></div></div>
    <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
     <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
-   ${D.debt ? `<div class="card debt tap" data-v="debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
-     <div class="mini">${t.dact}</div>
-     <div class="dl">${D.debts.map(x => `<div class="dr ${x.overdue ? "late" : ""}"><div class="dt"><b>№${x.sale_id} · ${x.date}</b>
-       <span>${t.due} ${x.due}${x.overdue ? " · " + t.late : ""}</span></div>
-       <div class="da"><b>${m(x.left)}</b>${x.paid ? `<span>${t.of.replace("{a}", m(x.amount))} · ${t.paid} ${m(x.paid)}</span>` : `<span>${t.cur}</span>`}</div>
-       ${x.paid ? `<i style="width:${Math.min(100, Math.round(x.paid / x.amount * 100))}%"></i>` : ""}</div>`).join("")}</div>
-     <div class="more">${t.byday}<span>›</span></div></div>` : ""}
+   ${D.debt ? `<div class="card bonus dcard tap" data-v="debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div>
+     <div class="num">${m(D.debt)} <small>${t.cur}</small></div>
+     <div class="mini">${D.debts.length} ${pl(D.debts.length, t.dcount)}${D.debts.length ? " · " + t.nearest + " " + D.debts.map(x => x.due).sort((a, b) => a.split(".").reverse().join("").localeCompare(b.split(".").reverse().join("")))[0] : ""}</div>
+     <div class="more">${t.more}<span>›</span></div></div>` : ""}
+   ${D.inst.length ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
+     <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
+     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
    <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
