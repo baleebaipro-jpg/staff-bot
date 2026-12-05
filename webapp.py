@@ -917,6 +917,22 @@ def api_shop_sale(uid, data):
     return jsonify(ok=ok, msg=msg, id=sid, receipt=(request.host_url + "check/" + shop.sale_token(sid)) if ok else "")
 
 
+@app.get("/erptest")
+def erptest_page():
+    """Мини-приложение тестового бота «XUPING Bonus TEST» (данные RADI ERP)."""
+    import erp_testbot
+    return app.response_class(erp_testbot.PAGE, mimetype="text/html")
+
+
+@app.post("/api/erptest/me")
+def api_erptest_me():
+    import erp_testbot
+    uid = erp_testbot.check_init((request.get_json(silent=True) or {}).get("initData") or "")
+    if not uid:
+        return jsonify(ok=False, msg="Откройте через бот"), 403
+    return jsonify(erp_testbot.me_data(uid))
+
+
 @app.post("/api/shop/clients")
 @need_user(staff=True)
 def api_shop_clients(uid, data):
