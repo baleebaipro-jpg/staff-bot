@@ -7,8 +7,11 @@
 Клиент ERP — по номеру телефона (shop_clients), связан с клиентом бота (clients.user_id),
 если тот зарегистрирован с этим номером. Баланс баллов — сумма проводок shop_loyalty.
 """
+import hashlib
+import hmac
 import json
 import re
+import secrets
 from datetime import datetime, timedelta
 
 import config
@@ -62,6 +65,8 @@ def init() -> None:
                               ("shop_pay_types", "billz_id", "TEXT")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_logins(user_id INTEGER PRIMARY KEY, login TEXT UNIQUE COLLATE NOCASE, "
+                  "salt TEXT, hash TEXT, fails INTEGER DEFAULT 0, locked_until TEXT, set_at TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS shop_drafts(id INTEGER PRIMARY KEY, cashier_id INTEGER, data TEXT, title TEXT, "
                   "created_at TEXT)")
         if not c.execute("SELECT 1 FROM shop_pay_types").fetchone():
@@ -129,6 +134,8 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
     if role == "none":
         with core.db() as c:
             c.execute("DELETE FROM shop_staff WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM shop_logins WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform LIKE 'erp%'", (uid,))
             c.execute("UPDATE shop_staff SET senior_id=NULL WHERE senior_id=?", (uid,))
             import staff_text as st
             c.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, 'staff_kb', 'staff')",
@@ -170,13 +177,81 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
 def staff_list() -> list:
     with core.db() as c:
         rows = {r["user_id"]: dict(r) for r in c.execute("SELECT * FROM shop_staff")}
+        logins = {r["user_id"]: r["login"] for r in c.execute("SELECT user_id, login FROM shop_logins")}
     out = []
     for uid in config.EMPLOYEES:
         r = rows.get(uid) or {}
         out.append({"id": uid, "name": core.name(uid), "role": r.get("role") or "none", "point_id": r.get("point_id"),
                     "kpi_pct": r.get("kpi_pct") or 0, "senior_id": r.get("senior_id"), "senior_pct": r.get("senior_pct") or 0,
-                    "perms": json.loads(r.get("perms") or "[]")})
+                    "perms": json.loads(r.get("perms") or "[]"), "login": logins.get(uid) or ""})
     return out
+
+
+# ---------- вход в приложение RADI ERP по логину и паролю ----------
+# Логин и пароль задаёт владелец (Настройки ERP → сотрудник). Пароль хранится только как хэш.
+# 5 неверных паролей подряд — вход по этому логину закрыт на 15 минут.
+
+LOGIN_FAILS, LOGIN_LOCK_MIN = 5, 15
+
+
+def _hash(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
+
+
+def set_login(uid: int, login: str, password: str):
+    """Владелец задаёт сотруднику логин и пароль. Пустой логин — вход по паролю закрыт."""
+    login = str(login or "").strip().lower()
+    password = str(password or "")
+    if not login:
+        with core.db() as c:
+            c.execute("DELETE FROM shop_logins WHERE user_id=?", (uid,))
+        return True, f"{core.name(uid)}: вход по паролю закрыт"
+    if not has_access(uid):
+        return False, "Сначала дайте сотруднику роль в ERP."
+    if not re.fullmatch(r"[a-z0-9._-]{3,32}", login):
+        return False, "Логин — от 3 до 32 латинских букв / цифр (можно . _ -)."
+    with core.db() as c:
+        other = c.execute("SELECT user_id FROM shop_logins WHERE login=? AND user_id<>?", (login, uid)).fetchone()
+        if other:
+            return False, "Такой логин уже занят."
+        old = c.execute("SELECT * FROM shop_logins WHERE user_id=?", (uid,)).fetchone()
+        if not password:
+            if not old:
+                return False, "Введите пароль (не короче 6 символов)."
+            c.execute("UPDATE shop_logins SET login=? WHERE user_id=?", (login, uid))
+            return True, f"{core.name(uid)}: логин изменён"
+        if len(password) < 6:
+            return False, "Пароль — не короче 6 символов."
+        salt = secrets.token_hex(16)
+        c.execute("INSERT OR REPLACE INTO shop_logins(user_id, login, salt, hash, fails, locked_until, set_at) "
+                  "VALUES(?, ?, ?, ?, 0, NULL, ?)", (uid, login, salt, _hash(password, salt), core.now().strftime(core.FMT)))
+        # новый пароль — старые входы по паролю выходят
+        c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform='erp-pass'", (uid,))
+    return True, f"{core.name(uid)}: логин и пароль сохранены"
+
+
+def check_login(login: str, password: str):
+    """(uid, None) — верно; (None, текст ошибки) — нет."""
+    login = str(login or "").strip().lower()
+    bad = "Неверный логин или пароль · Login yoki parol noto'g'ri"
+    if not login or not password:
+        return None, bad
+    now = core.now()
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_logins WHERE login=?", (login,)).fetchone()
+        if not r:
+            return None, bad
+        if r["locked_until"] and r["locked_until"] > now.strftime(core.FMT):
+            return None, f"Слишком много попыток — подождите {LOGIN_LOCK_MIN} минут · {LOGIN_LOCK_MIN} daqiqa kuting"
+        if not hmac.compare_digest(_hash(str(password), r["salt"]), r["hash"]):
+            fails = (r["fails"] or 0) + 1
+            lock = (now + timedelta(minutes=LOGIN_LOCK_MIN)).strftime(core.FMT) if fails >= LOGIN_FAILS else None
+            c.execute("UPDATE shop_logins SET fails=?, locked_until=? WHERE user_id=?", (0 if lock else fails, lock, r["user_id"]))
+            return None, bad
+        c.execute("UPDATE shop_logins SET fails=0, locked_until=NULL WHERE user_id=?", (r["user_id"],))
+    if not has_access(r["user_id"]):
+        return None, "Доступ к ERP закрыт · ERP ga kirish yopiq"
+    return r["user_id"], None
 
 
 def team_of(uid: int) -> list:
@@ -657,7 +732,13 @@ def summary(rows: list) -> dict:
         by_seller[r["seller"]] = by_seller.get(r["seller"], 0) + r["amount"] - (r["discount"] or 0)
         by_hour[int(r["time"][:2])] += r["amount"] - (r["discount"] or 0)
     tot = sum(r["amount"] - (r["discount"] or 0) for r in ok)
-    return {"count": len(ok), "total": tot, "avg": tot / len(ok) if ok else 0, "discount": sum(r["discount"] or 0 for r in ok),
+    by_day = {}
+    for r in ok:  # «ДД.ММ.ГГГГ» → сумма за день (для графика за период)
+        by_day[r["date"]] = by_day.get(r["date"], 0) + r["amount"] - (r["discount"] or 0)
+    by_day = sorted(by_day.items(), key=lambda x: x[0][6:] + x[0][3:5] + x[0][:2])
+    tx = {"sale": len(ok), "return": sum(1 for r in rows if r["status"] == "return"),
+          "exchange": sum(1 for r in rows if r["status"] == "exchange" or (r["status"] == "ok" and r.get("exchange")))}
+    return {"by_day": by_day, "tx": tx, "tx_total": len(rows),"count": len(ok), "total": tot, "avg": tot / len(ok) if ok else 0, "discount": sum(r["discount"] or 0 for r in ok),
             "by_point": sorted(by_point.items(), key=lambda x: -x[1]), "by_seller": sorted(by_seller.items(), key=lambda x: -x[1]),
             "by_hour": by_hour, "amount": sum(r["amount"] for r in ok), "revenue": sum(r["revenue"] for r in ok),
             "points_spent": sum(r["points_spent"] for r in ok), "loyalty": sum(r["loyalty_amount"] for r in ok),
