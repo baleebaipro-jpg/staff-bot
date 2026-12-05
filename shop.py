@@ -828,7 +828,16 @@ def visible_sellers(uid: int):
     return ids
 
 
-def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 300, q: str = "", point_id=None) -> list:
+def sale_net(r) -> float:
+    """Сколько денег продажа принесла (в продажи магазина и продавца): без скидки и без части «в долг».
+    Погашение долга — его сумма (в день погашения)."""
+    if r.get("status") == "repay":
+        return r["amount"]
+    return (r["amount"] or 0) - (r.get("discount") or 0) - (r.get("debt_amount") or 0)
+
+
+def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 300, q: str = "", point_id=None,
+               repays_on: bool = True) -> list:
     t = core.now()
     day_from = day_from or t.strftime("%Y-%m-%d")
     day_to = day_to or day_from
@@ -840,9 +849,16 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
             "WHERE s.company_id=? AND substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT ?",
             (company(), day_from, day_to, limit))]
         pays = {}
-        for r in c.execute("SELECT sp.*, t.title, t.icon FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
+        for r in c.execute("SELECT sp.*, t.title, t.icon, t.kind FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
                            "WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows) if rows else "SELECT 1 WHERE 0"):
-            pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"]})
+            pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"], "kind": r["kind"]})
+        # погашения долгов за период — это деньги, полученные в день погашения (продажа в долг до оплаты продажей не считается)
+        repays = [dict(r) for r in c.execute(
+            "SELECT d.id AS pay_id, d.amount AS pay_amount, d.created_at AS pay_at, d.by_uid, d.note AS pay_note, t.title AS ptitle, "
+            "t.icon AS picon, s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point FROM shop_debt_pays d "
+            "JOIN shop_sales s ON s.id=d.sale_id LEFT JOIN shop_pay_types t ON t.id=d.pay_type_id "
+            "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
+            "WHERE s.company_id=? AND substr(d.created_at, 1, 10) BETWEEN ? AND ?", (company(), day_from, day_to))] if repays_on else []
         items = {}
         if rows:
             for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows)):
@@ -860,9 +876,30 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         r["items"] = items.get(r["id"], [])
         r["time"] = r["created_at"][11:16]
         r["date"] = r["created_at"][8:10] + "." + r["created_at"][5:7] + "." + r["created_at"][:4]
+        r["net"] = sale_net(r) if r["status"] == "ok" else 0
         if q and q not in f"{r['id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} {r['cashier']}".lower():
             continue
         out.append(r)
+    for d in repays:
+        if who is not None and d["seller_id"] not in who and d["cashier_id"] != uid:
+            continue
+        if point_id and d["point_id"] != int(point_id):
+            continue
+        r = {"id": "П" + str(d["pay_id"]), "status": "repay", "sale_id": d["id"], "sale_date": d["created_at"][8:10] + "." + d["created_at"][5:7]
+             + "." + d["created_at"][:4], "amount": d["pay_amount"], "discount": 0, "debt_amount": 0, "points_spent": 0, "loyalty_amount": 0,
+             "bonus_amount": 0, "bonus_frozen": 0, "exchange": 0, "revenue": d["pay_amount"], "seller_id": d["seller_id"],
+             "cashier_id": d["by_uid"], "client_id": d["client_id"], "client_name": d["client_name"], "client_phone": d["client_phone"],
+             "point_id": d["point_id"], "point": d["point"], "created_at": d["pay_at"], "note": d["pay_note"] or "",
+             "pays": [{"title": d["ptitle"] or "", "icon": d["picon"] or "💵", "amount": d["pay_amount"], "kind": "normal"}], "items": []}
+        r["seller"] = core.name(r["seller_id"]) if r["seller_id"] else "—"
+        r["cashier"] = core.name(r["cashier_id"]) if r["cashier_id"] else "—"
+        r["time"], r["date"] = d["pay_at"][11:16], d["pay_at"][8:10] + "." + d["pay_at"][5:7] + "." + d["pay_at"][:4]
+        r["net"] = r["amount"]
+        if q and q not in f"{r['sale_id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} долг погашение".lower():
+            continue
+        out.append(r)
+    if repays:
+        out.sort(key=lambda r: r["created_at"], reverse=True)
     return out
 
 
@@ -969,28 +1006,40 @@ def save_note(phone: str, note: str, name: str = ""):
 
 
 def summary(rows: list) -> dict:
+    """Итоги за период. Продажи магазина и продавцов — только полученные деньги: продажа без части «в долг»
+    + погашения долгов в день погашения. Часть «в долг» — отдельно (debt_new), к продажам не прибавляется."""
     ok = [r for r in rows if r["status"] == "ok"]
+    act = [r for r in rows if r["status"] in ("ok", "repay")]
+    net = lambda r: r["net"] if "net" in r else sale_net(r)
     by_pay = {}
-    for r in ok:
+    for r in act:
         for p in r["pays"]:
+            if p.get("kind") == "debt":  # «в долг» — не деньги, они придут погашением
+                continue
             by_pay[p["icon"] + " " + p["title"]] = by_pay.get(p["icon"] + " " + p["title"], 0) + p["amount"]
-    by_point, by_seller, by_hour = {}, {}, [0] * 24
-    for r in ok:
-        by_point[r["point"] or "—"] = by_point.get(r["point"] or "—", 0) + r["amount"] - (r["discount"] or 0)
-        by_seller[r["seller"]] = by_seller.get(r["seller"], 0) + r["amount"] - (r["discount"] or 0)
-        by_hour[int(r["time"][:2])] += r["amount"] - (r["discount"] or 0)
-    tot = sum(r["amount"] - (r["discount"] or 0) for r in ok)
-    by_day = {}
-    for r in ok:  # «ДД.ММ.ГГГГ» → сумма за день (для графика за период)
-        by_day[r["date"]] = by_day.get(r["date"], 0) + r["amount"] - (r["discount"] or 0)
+    by_point, by_seller, by_hour, by_day = {}, {}, [0] * 24, {}
+    for r in act:
+        v = net(r)
+        if abs(v) < 0.005:
+            continue
+        by_point[r["point"] or "—"] = by_point.get(r["point"] or "—", 0) + v
+        by_seller[r["seller"]] = by_seller.get(r["seller"], 0) + v
+        by_hour[int(r["time"][:2])] += v
+        by_day[r["date"]] = by_day.get(r["date"], 0) + v  # «ДД.ММ.ГГГГ» → сумма за день (для графика за период)
+    tot = sum(net(r) for r in act)
+    n = sum(1 for r in act if net(r) >= 0.5)
     by_day = sorted(by_day.items(), key=lambda x: x[0][6:] + x[0][3:5] + x[0][:2])
-    tx = {"sale": len(ok), "return": sum(1 for r in rows if r["status"] == "return"),
+    repays = [r for r in rows if r["status"] == "repay"]
+    tx = {"sale": len(ok), "return": sum(1 for r in rows if r["status"] == "return"), "repay": len(repays),
           "exchange": sum(1 for r in rows if r["status"] == "exchange" or (r["status"] == "ok" and r.get("exchange")))}
-    return {"by_day": by_day, "tx": tx, "tx_total": len(rows),"count": len(ok), "total": tot, "avg": tot / len(ok) if ok else 0, "discount": sum(r["discount"] or 0 for r in ok),
+    return {"by_day": by_day, "tx": tx, "tx_total": len(rows), "count": n, "total": tot, "avg": tot / n if n else 0,
+            "discount": sum(r["discount"] or 0 for r in ok),
             "by_point": sorted(by_point.items(), key=lambda x: -x[1]), "by_seller": sorted(by_seller.items(), key=lambda x: -x[1]),
             "by_hour": by_hour, "amount": sum(r["amount"] for r in ok), "revenue": sum(r["revenue"] for r in ok),
             "points_spent": sum(r["points_spent"] for r in ok), "loyalty": sum(r["loyalty_amount"] for r in ok),
-            "bonus": sum(r["bonus_amount"] for r in ok), "by_pay": by_pay}
+            "bonus": sum(r["bonus_amount"] for r in ok), "by_pay": by_pay,
+            "debt_new": sum(r.get("debt_amount") or 0 for r in ok), "repaid": sum(r["amount"] for r in repays),
+            "gross": sum(r["amount"] - (r["discount"] or 0) for r in ok), "sales_n": len(ok)}
 
 
 # ---------- отложенные продажи ----------

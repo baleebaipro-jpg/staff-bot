@@ -298,14 +298,15 @@ def set_due(uid: int, sale_id: int, due: str):
 def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_id=None) -> dict:
     rows = shop.sales_list(uid, day_from, day_to, limit=100000, point_id=point_id)
     ok = [r for r in rows if r["status"] == "ok"]
-    net = lambda r: r["amount"] - (r["discount"] or 0)
+    act = [r for r in rows if r["status"] in ("ok", "repay")]  # погашения долгов — деньги в день погашения
+    net = shop.sale_net
     if kind == "items":
         agg = {}
         free = {"qty": 0, "sum": 0}
         for r in ok:
             items = r.get("items") or []
             isum = sum(i["price"] * i["qty"] for i in items)
-            k = net(r) / r["amount"] if r["amount"] else 1  # скидка чека — пропорционально на товары
+            k = net(r) / r["amount"] if r["amount"] else 1  # скидка и часть «в долг» — пропорционально на товары
             for i in items:
                 key = i["sku"] or i["name"]
                 a = agg.setdefault(key, {"name": i["name"], "sku": i["sku"], "qty": 0, "sum": 0, "n": 0})
@@ -316,29 +317,38 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
                 free["qty"] += 1
                 free["sum"] += (r["amount"] - isum) * k
         items = sorted(agg.values(), key=lambda a: -a["sum"])
-        return {"items": items[:500], "free": free, "total": round(sum(a["sum"] for a in items) + free["sum"], 2),
-                "qty": sum(a["qty"] for a in items)}
+        repaid = round(sum(r["amount"] for r in rows if r["status"] == "repay"), 2)
+        return {"items": items[:500], "free": free, "repaid": repaid,
+                "total": round(sum(a["sum"] for a in items) + free["sum"] + repaid, 2), "qty": sum(a["qty"] for a in items)}
     if kind == "sellers":
         agg = {}
-        for r in ok:
-            a = agg.setdefault(r["seller_id"], {"name": r["seller"], "n": 0, "sum": 0, "loyalty": 0, "debt": 0, "clients": set()})
-            a["n"] += 1
+        with core.db() as c:
+            paid = _paid_map(c)
+        for r in act:
+            a = agg.setdefault(r["seller_id"], {"name": r["seller"], "n": 0, "sum": 0, "loyalty": 0, "debt": 0, "repaid": 0, "clients": set()})
+            if net(r) >= 0.5:
+                a["n"] += 1
             a["sum"] += net(r)
             a["loyalty"] += r["loyalty_amount"] or 0
-            a["debt"] += r["debt_amount"] or 0
+            if r["status"] == "ok":  # ещё не оплаченная часть «в долг»
+                a["debt"] += max(0, (r["debt_amount"] or 0) - (paid.get(r["id"]) or 0))
+            if r["status"] == "repay":
+                a["repaid"] += r["amount"]
             a["clients"].add(r["client_id"])
-        out = [{"name": a["name"], "count": a["n"], "total": round(a["sum"], 2), "avg": round(a["sum"] / a["n"], 2),
-                "loyalty": a["loyalty"], "debt": a["debt"], "clients": len(a["clients"])} for a in agg.values()]
+        out = [{"name": a["name"], "count": a["n"], "total": round(a["sum"], 2), "avg": round(a["sum"] / a["n"], 2) if a["n"] else 0,
+                "loyalty": a["loyalty"], "debt": a["debt"], "repaid": round(a["repaid"], 2), "clients": len(a["clients"])}
+               for a in agg.values()]
         return {"items": sorted(out, key=lambda a: -a["total"])}
     if kind == "clients":
         agg = {}
-        for r in ok:
+        for r in act:
             a = agg.setdefault(r["client_id"], {"id": r["client_id"], "name": r["client_name"] or "", "phone": r["client_phone"] or "",
                                                 "n": 0, "sum": 0})
-            a["n"] += 1
+            if r["status"] == "ok":
+                a["n"] += 1
             a["sum"] += net(r)
         out = [{"id": a["id"], "name": a["name"], "phone": a["phone"], "count": a["n"], "total": round(a["sum"], 2),
-                "avg": round(a["sum"] / a["n"], 2)} for a in agg.values()]
+                "avg": round(a["sum"] / a["n"], 2) if a["n"] else 0} for a in agg.values()]
         out.sort(key=lambda a: -a["total"])
         with core.db() as c:
             first = {r[0]: r[1] for r in c.execute("SELECT client_id, MIN(created_at) FROM shop_sales WHERE status='ok' AND company_id=? "
@@ -351,7 +361,7 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
     rep = repayments(uid, day_from or core.now().strftime("%Y-%m-%d"), day_to or day_from or core.now().strftime("%Y-%m-%d"))
     return {"count": s["count"], "total": s["total"], "avg": s["avg"], "discount": s["discount"], "amount": s["amount"],
             "points_spent": s["points_spent"], "loyalty": s["loyalty"], "bonus": s["bonus"],
-            "debt": sum(r["debt_amount"] or 0 for r in ok), "repaid": rep["total"],
+            "debt": s["debt_new"], "repaid": rep["total"], "gross": s["gross"], "sales_n": s["sales_n"],
             "clients": len({r["client_id"] for r in ok}), "units": sum(sum(i["qty"] for i in (r.get("items") or [])) for r in ok),
             "by_pay": sorted(s["by_pay"].items(), key=lambda x: -x[1]), "by_point": s["by_point"], "by_seller": s["by_seller"],
             "by_day": s["by_day"], "returns": s["tx"]["return"]}
