@@ -14,6 +14,7 @@ import logging
 import re
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import config
@@ -141,7 +142,27 @@ def save_settings(data: dict):
 # Текущая компания — на время одного запроса (кабинет присылает её в заголовке X-Co, см. webapp.bind_company).
 # Без запроса (фоновые задачи) — компания 1 (XUPING).
 _ctx = threading.local()
-BILLZ_COMPANY = 1  # BILLZ подключён у XUPING
+
+
+def billz_company() -> int:
+    """К какой компании подключён BILLZ (выбирает владелец на странице компании; 0 — ни к какой). Сначала — XUPING (1)."""
+    v = core.flag_json("billz_company")
+    return int(v.get("id", 1)) if isinstance(v, dict) else 1
+
+
+def set_billz_company(cid: int) -> None:
+    core.flag_json("billz_company", {"id": int(cid or 0)})
+
+
+@contextmanager
+def company_ctx(cid):
+    """Временно работать с другой компанией (страница компании у владельца)."""
+    old = getattr(_ctx, "co", None)
+    _ctx.co = int(cid)
+    try:
+        yield
+    finally:
+        _ctx.co = old
 
 
 def set_company(req) -> None:
@@ -905,7 +926,7 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
 
 def billz_sales_list(day_from: str = None, day_to: str = None, q: str = "", point_id=None) -> list:
     """Продажи из BILLZ (копия) в том же виде, что и наши, — для транзакций, главной и сверки."""
-    if company() != BILLZ_COMPANY:  # копия BILLZ — это магазины XUPING
+    if company() != billz_company():  # копия BILLZ — только у компании, к которой подключён BILLZ
         return []
     t = core.now()
     day_from = day_from or t.strftime("%Y-%m-%d")
@@ -1096,18 +1117,19 @@ def import_from_billz():
             if s.get("deleted_at") or not s.get("name"):
                 continue
             r = c.execute("SELECT id FROM shop_points WHERE billz_id=?", (s["id"],)).fetchone() or next(
-                (x for x in c.execute("SELECT id, title FROM shop_points WHERE billz_id IS NULL AND company_id=1").fetchall()
+                (x for x in c.execute("SELECT id, title FROM shop_points WHERE billz_id IS NULL AND company_id=?", (billz_company(),)).fetchall()
                  if (x["title"] or "").strip().lower() == s["name"].strip().lower()), None)
             if r:
                 c.execute("UPDATE shop_points SET title=?, billz_id=?, address=COALESCE(NULLIF(?, ''), address) WHERE id=?",
                           (s["name"], s["id"], s.get("address") or "", r["id"]))
             else:
-                c.execute("INSERT INTO shop_points(title, address, billz_id) VALUES(?, ?, ?)", (s["name"], s.get("address") or "", s["id"]))
+                c.execute("INSERT INTO shop_points(title, address, billz_id, company_id) VALUES(?, ?, ?, ?)",
+                          (s["name"], s.get("address") or "", s["id"], billz_company()))
                 np += 1
         # «Основной магазин» по умолчанию больше не нужен, если пришли настоящие и по нему нет продаж
         if shops:
-            c.execute("UPDATE shop_points SET active=0 WHERE billz_id IS NULL AND company_id=1 AND title='Основной магазин' AND "
-                      "id NOT IN (SELECT DISTINCT point_id FROM shop_sales WHERE point_id IS NOT NULL)")
+            c.execute("UPDATE shop_points SET active=0 WHERE billz_id IS NULL AND company_id=? AND title='Основной магазин' AND "
+                      "id NOT IN (SELECT DISTINCT point_id FROM shop_sales WHERE point_id IS NOT NULL)", (billz_company(),))
         for t in sorted(ptypes, key=lambda x: x.get("sequence_number") or 0):
             if t.get("dont_show_in_make_payment") or not t.get("name"):
                 continue
