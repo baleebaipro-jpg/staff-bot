@@ -61,7 +61,10 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS shop_bonus(id INTEGER PRIMARY KEY, client_id INTEGER, sale_id INTEGER, amount REAL,
                 unfreeze_at TEXT, status TEXT DEFAULT 'frozen', released_at TEXT, released_by INTEGER, reminded INTEGER DEFAULT 0);
         """)
-        for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_points", "billz_id", "TEXT"),
+        c.execute("CREATE TABLE IF NOT EXISTS shop_promos(id INTEGER PRIMARY KEY, code TEXT UNIQUE COLLATE NOCASE, mode TEXT, "
+                  "value REAL, max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0, until TEXT, active INTEGER DEFAULT 1, created_at TEXT)")
+        for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_sales", "promo", "TEXT"),
+                              ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
                               ("shop_pay_types", "billz_id", "TEXT")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
@@ -443,6 +446,57 @@ def _num(v) -> float:
     return round(float(str(v or 0).replace(" ", "").replace(",", ".")), 2)
 
 
+# ---------- промокоды ----------
+# Владелец создаёт промокод (скидка % или сумма, срок, лимит использований); кассир вводит его в продаже.
+
+def promos() -> list:
+    with core.db() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM shop_promos ORDER BY active DESC, id DESC")]
+
+
+def save_promo(d: dict):
+    code = re.sub(r"\s+", "", str(d.get("code") or "")).upper()[:32]
+    if d.get("id") and d.get("delete"):
+        with core.db() as c:
+            c.execute("DELETE FROM shop_promos WHERE id=?", (int(d["id"]),))
+        return True, "Промокод удалён"
+    if not re.fullmatch(r"[A-Z0-9А-ЯЁ_-]{3,32}", code):
+        return False, "Промокод — от 3 букв / цифр, без пробелов."
+    mode = "pct" if d.get("mode") == "pct" else "sum"
+    try:
+        value, max_uses = float(d.get("value") or 0), int(d.get("max_uses") or 0)
+    except (TypeError, ValueError):
+        return False, "Проверьте числа."
+    if value <= 0 or (mode == "pct" and value > 100) or max_uses < 0:
+        return False, "Скидка: больше 0 (процент — до 100)."
+    until = str(d.get("until") or "")[:10] or None
+    with core.db() as c:
+        other = c.execute("SELECT id FROM shop_promos WHERE code=? AND id<>?", (code, int(d.get("id") or 0))).fetchone()
+        if other:
+            return False, "Такой промокод уже есть."
+        if d.get("id"):
+            c.execute("UPDATE shop_promos SET code=?, mode=?, value=?, max_uses=?, until=?, active=? WHERE id=?",
+                      (code, mode, value, max_uses, until, int(bool(d.get("active", True))), int(d["id"])))
+        else:
+            c.execute("INSERT INTO shop_promos(code, mode, value, max_uses, until, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                      (code, mode, value, max_uses, until, core.now().strftime(core.FMT)))
+    return True, f"Промокод {code} сохранён"
+
+
+def check_promo(code: str):
+    """(промокод, None) — можно применить; (None, причина) — нет."""
+    code = re.sub(r"\s+", "", str(code or "")).upper()
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_promos WHERE code=?", (code,)).fetchone()
+    if not r or not r["active"]:
+        return None, "Промокод не найден."
+    if r["until"] and r["until"] < core.now().strftime("%Y-%m-%d"):
+        return None, "Срок промокода истёк."
+    if r["max_uses"] and r["uses"] >= r["max_uses"]:
+        return None, "Промокод уже использован максимальное число раз."
+    return dict(r), None
+
+
 def create_sale(uid: int, d: dict):
     """Кассир вводит продажу. Возвращает (ok, msg, sale_id)."""
     me = staff_row(uid)
@@ -470,6 +524,13 @@ def create_sale(uid: int, d: dict):
             return False, "Проверьте товары в корзине.", None
     if any(it["price"] < 0 or it["qty"] <= 0 for it in items) or sum(it["price"] * it["qty"] for it in items) > amount + 0.5:
         return False, "Проверьте товары в корзине.", None
+    promo = None
+    if d.get("promo"):  # скидку по промокоду считает сервер — подменить её в кабинете нельзя
+        promo, why = check_promo(d.get("promo"))
+        if not promo:
+            return False, why, None
+        d = dict(d, discount_mode=promo["mode"], discount_value=promo["value"])
+        disc_val = promo["value"]
     discount = round(amount * disc_val / 100, 2) if d.get("discount_mode") == "pct" else disc_val
     if discount < 0 or discount > amount:
         return False, "Скидка не может быть больше суммы.", None
@@ -519,11 +580,14 @@ def create_sale(uid: int, d: dict):
             return False, raise_msg, None
         sid = c.execute(
             "INSERT INTO shop_sales(point_id, cashier_id, seller_id, client_id, amount, points_spent, revenue, loyalty_on, "
-            "loyalty_pct, loyalty_amount, bonus_amount, bonus_frozen, exchange, debt_amount, kpi_mode, note, created_at, discount) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "loyalty_pct, loyalty_amount, bonus_amount, bonus_frozen, exchange, debt_amount, kpi_mode, note, created_at, discount, "
+            "promo, rtoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (point_id, uid, seller, cid, amount, spent, revenue, int(loyalty_on), pct, loyalty_amount, bonus_amount,
              int(freeze and bonus_amount > 0), int(bool(d.get("exchange"))), debt, "pending" if debt else "now",
-             str(d.get("note") or "")[:300], now.strftime(core.FMT), discount)).lastrowid
+             str(d.get("note") or "")[:300], now.strftime(core.FMT), discount, promo["code"] if promo else None,
+             secrets.token_urlsafe(12))).lastrowid
+        if promo:
+            c.execute("UPDATE shop_promos SET uses=uses+1 WHERE id=?", (promo["id"],))
         for t, a in pays:
             c.execute("INSERT INTO shop_sale_pay(sale_id, pay_type_id, amount) VALUES(?, ?, ?)", (sid, t, a))
         for it in items:
@@ -549,6 +613,33 @@ def create_sale(uid: int, d: dict):
     if settings()["client_live"] and bot_uid:
         _notify_sale(bot_uid, sid)
     return True, f"🧾 Продажа №{sid} сохранена", sid
+
+
+def sale_token(sid: int) -> str:
+    with core.db() as c:
+        r = c.execute("SELECT rtoken FROM shop_sales WHERE id=?", (int(sid),)).fetchone()
+    return (r["rtoken"] or "") if r else ""
+
+
+def receipt(token: str):
+    """Чек продажи по секретной ссылке (для клиента): магазин, товары, суммы, оплаты, баллы."""
+    if not token or len(token) < 10:
+        return None
+    with core.db() as c:
+        r = c.execute("SELECT s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point, p.address FROM shop_sales s "
+                      "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
+                      "WHERE s.rtoken=?", (str(token),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["items"] = [dict(x) for x in c.execute("SELECT * FROM shop_sale_items WHERE sale_id=?", (d["id"],))]
+        d["pays"] = [dict(x) for x in c.execute("SELECT sp.amount, t.title FROM shop_sale_pay sp LEFT JOIN shop_pay_types t "
+                                                 "ON t.id=sp.pay_type_id WHERE sale_id=?", (d["id"],))]
+        d["balance"] = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (d["client_id"],)).fetchone()[0]
+    d["seller"] = core.name(d["seller_id"]) if d["seller_id"] else ""
+    ph = d.get("client_phone") or ""
+    d["client_phone"] = ph[:-7] + "***" + ph[-4:] if len(ph) > 8 else ph  # в чеке номер скрыт
+    return d
 
 
 def _add_months(t: datetime, n: int) -> datetime:
