@@ -2,7 +2,7 @@
 
 Точки продаж, роли и права сотрудников, типы оплаты, настройки лояльности,
 ввод продажи кассиром, баллы лояльности (1 балл = 1 сум) и бонусы
-(для Uzum Nasiya / рассрочки — заморожены на 6 месяцев, размораживает владелец вручную).
+(рассрочка — Uzum Nasiya, Variant, Iman, Anor Bank: заморожены на 210 дней, потом сами переходят в баллы).
 
 Клиент ERP — по номеру телефона (shop_clients), связан с клиентом бота (clients.user_id),
 если тот зарегистрирован с этим номером. Баланс баллов — сумма проводок shop_loyalty.
@@ -31,8 +31,9 @@ PERMS = {
     "debts": "Принимать погашение долгов",
 }
 ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
-PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "Рассрочка / Uzum Nasiya (бонус замораживается)"}
-FREEZE_MONTHS = 6
+PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
+FREEZE_DAYS = 210  # замороженный бонус за рассрочку: 7 месяцев, потом сам переходит в баллы клиента
+NASIYA_RE = r"nasiya|насия|рассроч|imanum|iman|muddatli|installment|variant|anor"
 DEFAULT_SETTINGS = {
     "loyalty_pct": 2.0,          # % баллов лояльности по умолчанию
     "loyalty_expire_days": 0,    # сгорание баллов после N дней без покупок (0 — не сгорают)
@@ -642,6 +643,7 @@ def create_sale(uid: int, d: dict):
         pays = [(int(p["type_id"]), _num(p["amount"])) for p in (d.get("payments") or []) if _num(p.get("amount"))]
         loyalty_val = _num(d.get("loyalty_value"))
         bonus_val = _num(d.get("bonus_value"))
+        frozen_val = _num(d.get("frozen_bonus"))
     except (TypeError, ValueError, KeyError):
         return False, "Проверьте суммы.", None
     try:
@@ -707,7 +709,12 @@ def create_sale(uid: int, d: dict):
         pct, loyalty_amount = None, 0.0
     bonus_mode = d.get("bonus_mode") or "sum"
     bonus_amount = round(total * bonus_val / 100, 2) if bonus_mode == "pct" else bonus_val
-    freeze = any(types[t]["kind"] == "nasiya" for t, _ in pays) or bool(d.get("bonus_freeze"))
+    # замороженный бонус — только при оплате рассрочкой (тип оплаты «❄︎ Рассрочка»: Uzum Nasiya, Variant, Iman, Anor Bank)
+    nasiya = any(types[t]["kind"] == "nasiya" for t, _ in pays)
+    if frozen_val < 0 or (frozen_val and not nasiya):
+        return False, "Замороженный бонус — только при оплате рассрочкой (Uzum Nasiya, Variant, Iman, Anor Bank).", None
+    freeze = frozen_val > 0
+    bonus_amount = round(bonus_amount + frozen_val, 2)
     debt = sum(a for t, a in pays if types[t]["kind"] == "debt")
     debt_due = str(d.get("debt_due") or "")[:10]
     if debt and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", debt_due):
@@ -748,14 +755,12 @@ def create_sale(uid: int, d: dict):
         if loyalty_amount:
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'earn', ?, ?)",
                       (cid, loyalty_amount, sid, now.strftime(core.FMT)))
-        if bonus_amount:
-            if freeze:  # Uzum Nasiya / рассрочка — заморожен на 6 месяцев, разморозка вручную
-                until = _add_months(now, FREEZE_MONTHS)
-                c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at) VALUES(?, ?, ?, ?)",
-                          (cid, sid, bonus_amount, until.strftime(core.FMT)))
-            else:  # обычный бонус сразу становится баллами
-                c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'bonus', ?, ?)",
-                          (cid, bonus_amount, sid, now.strftime(core.FMT)))
+        if freeze:  # рассрочка — заморожен на 210 дней, потом сам переходит в баллы (daily → auto_unfreeze)
+            c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at) VALUES(?, ?, ?, ?)",
+                      (cid, sid, frozen_val, (now + timedelta(days=FREEZE_DAYS)).strftime(core.FMT)))
+        if bonus_amount - frozen_val > 0.005:  # обычный бонус сразу становится баллами
+            c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'bonus', ?, ?)",
+                      (cid, round(bonus_amount - frozen_val, 2), sid, now.strftime(core.FMT)))
         bot_uid = c.execute("SELECT bot_uid FROM shop_clients WHERE id=?", (cid,)).fetchone()["bot_uid"]
         if d.get("draft_id"):  # провели отложенную — черновик больше не нужен
             c.execute("DELETE FROM shop_drafts WHERE id=?", (int(d["draft_id"]),))
@@ -826,10 +831,10 @@ def _notify_sale(bot_uid: int, sid: int) -> None:
         extra.append(i18n.t(lang, "erp_earned", sum=_money(s["loyalty_amount"], lang)))
     if s["points_spent"]:
         extra.append(i18n.t(lang, "erp_spent", sum=_money(s["points_spent"], lang)))
-    if s["bonus_amount"] and s["bonus_frozen"]:
-        with core.db() as c:
-            b = c.execute("SELECT unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
-        extra.append(i18n.t(lang, "erp_frozen", sum=_money(s["bonus_amount"], lang), date=b["unfreeze_at"][8:10] + "." +
+    with core.db() as c:
+        b = c.execute("SELECT amount, unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
+    if b:
+        extra.append(i18n.t(lang, "erp_frozen", sum=_money(b["amount"], lang), date=b["unfreeze_at"][8:10] + "." +
                             b["unfreeze_at"][5:7] + "." + b["unfreeze_at"][:4]))
     if extra:
         text += "\n" + "\n".join(extra)
@@ -1134,7 +1139,7 @@ def import_from_billz():
             if t.get("dont_show_in_make_payment") or not t.get("name"):
                 continue
             name, low = t["name"], t["name"].lower()
-            kind = "nasiya" if re.search(r"nasiya|насия|рассроч|imanum|muddatli|installment", low) else \
+            kind = "nasiya" if re.search(NASIYA_RE, low) else \
                 "debt" if re.search(r"долг|qarz|debt", low) else "normal"
             icon = "💵" if t.get("is_cash_payment_type") or "налич" in low or "naqd" in low else "🟣" if kind == "nasiya" else \
                 "📝" if kind == "debt" else "💳"
@@ -1167,7 +1172,7 @@ def bonuses_due(limit: int = 100) -> list:
 
 
 def unfreeze(uid: int, bonus_id: int):
-    if not can(uid, "unfreeze"):
+    if uid and not can(uid, "unfreeze"):
         return False, "Нет права размораживать бонусы."
     with core.db() as c:
         b = c.execute("SELECT * FROM shop_bonus WHERE id=? AND status='frozen'", (bonus_id,)).fetchone()
@@ -1184,12 +1189,49 @@ def unfreeze(uid: int, bonus_id: int):
         with core.db() as c:
             c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (bot_uid, i18n.t(
                 lang, "erp_released", sum=_money(b["amount"], lang), bal=_money(loyalty_balance(b["client_id"]), lang))))
+    try:  # тестовый бот «XUPING Bonus TEST»
+        import erp_testbot
+        erp_testbot.notify_release(b["client_id"], b["amount"])
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP тест-бот: разморозка")
     return True, f"🔓 Бонус {b['amount']:,.0f} разморожен — переведён в баллы".replace(",", " ")
 
 
 # ---------- ежедневно: напоминания о разморозке и сгорание баллов ----------
 
+def auto_unfreeze() -> list:
+    """Наступил срок (210 дней) — замороженный бонус сам переходит в баллы клиента, клиенту приходит сообщение."""
+    now = core.now().strftime(core.FMT)
+    with core.db() as c:
+        due = [dict(r) for r in c.execute("SELECT b.*, sc.name, sc.phone FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
+                                          "WHERE b.status='frozen' AND b.unfreeze_at<=?", (now,))]
+    done = [r for r in due if unfreeze(0, r["id"])[0]]
+    if done:
+        lines = [f"• {r['name'] or r['phone']}: {r['amount']:,.0f} (продажа №{r['sale_id']})".replace(",", " ") for r in done[:30]]
+        with core.db() as c:
+            core.notify_admins(c, "🔓 Замороженные бонусы разморожены автоматически (7 месяцев прошло):\n" + "\n".join(lines))
+    return done
+
+
+def _fix_freeze_dates() -> None:
+    """Один раз: срок у уже замороженных бонусов — 210 дней от покупки (было 6 месяцев)."""
+    if not core.flag_once("shop_freeze_210"):
+        return
+    with core.db() as c:
+        for b in c.execute("SELECT b.id, s.created_at FROM shop_bonus b JOIN shop_sales s ON s.id=b.sale_id WHERE b.status='frozen'").fetchall():
+            t = datetime.strptime(b["created_at"][:19], core.FMT) + timedelta(days=FREEZE_DAYS)
+            c.execute("UPDATE shop_bonus SET unfreeze_at=? WHERE id=?", (t.strftime(core.FMT), b["id"]))
+        for t in c.execute("SELECT id, title FROM shop_pay_types WHERE kind='normal'").fetchall():
+            if re.search(NASIYA_RE, (t["title"] or "").lower()):
+                c.execute("UPDATE shop_pay_types SET kind='nasiya' WHERE id=?", (t["id"],))
+
+
 def daily() -> None:
+    try:
+        _fix_freeze_dates()
+        auto_unfreeze()
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: разморозка бонусов")
     try:
         import catalog
         catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары
@@ -1199,14 +1241,6 @@ def daily() -> None:
     t = core.now()
     if not core.flag_once(f"shop_daily:{t:%Y-%m-%d}"):
         return
-    with core.db() as c:
-        due = c.execute("SELECT b.*, sc.name, sc.phone FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
-                        "WHERE b.status='frozen' AND b.reminded=0 AND b.unfreeze_at<=?", (t.strftime(core.FMT),)).fetchall()
-        if due:
-            lines = [f"• {r['name'] or r['phone']}: {r['amount']:,.0f} (продажа №{r['sale_id']})".replace(",", " ") for r in due[:30]]
-            core.notify_admins(c, "🔓 Пора проверить рассрочку и разморозить бонусы (ERP → Бонусы):\n" + "\n".join(lines))
-            c.execute("UPDATE shop_bonus SET reminded=1 WHERE status='frozen' AND reminded=0 AND unfreeze_at<=?",
-                      (t.strftime(core.FMT),))
     days = settings()["loyalty_expire_days"]
     if days:
         edge = (t - timedelta(days=days)).strftime(core.FMT)
