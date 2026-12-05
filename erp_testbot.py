@@ -39,7 +39,7 @@ T = {
         "check": "chek",
         "nodebt": "✅ Qarz yo'q.",
         "debt_t": "📝 Qarz: <b>{sum}</b>",
-        "thanks": "🛍 <b>Xaridingiz uchun rahmat, {name}!</b>\n\nSumma: <b>{sum}</b>\n{extra}Ballar: <b>{bal}</b>\n\n🧾 {url}",
+        "thanks": "🛍 <b>Xaridingiz uchun rahmat, {name}!</b>\n\nSumma: <b>{sum}</b>\n{extra}Ballar: <b>{bal}</b>", "check_btn": "🧾 Chek",
         "earned": "➕ Ball: {sum}\n", "spent": "➖ Ball bilan to'landi: {sum}\n",
         "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
         "speed": "⚡ {ms} ms", "speed_sale": "⚡ Xariddan {sec} s o'tib keldi",
@@ -60,7 +60,7 @@ T = {
         "check": "чек",
         "nodebt": "✅ Долга нет.",
         "debt_t": "📝 Долг: <b>{sum}</b>",
-        "thanks": "🛍 <b>Спасибо за покупку, {name}!</b>\n\nСумма: <b>{sum}</b>\n{extra}Баллы: <b>{bal}</b>\n\n🧾 {url}",
+        "thanks": "🛍 <b>Спасибо за покупку, {name}!</b>\n\nСумма: <b>{sum}</b>\n{extra}Баллы: <b>{bal}</b>", "check_btn": "🧾 Чек",
         "earned": "➕ Начислено: {sum}\n", "spent": "➖ Оплачено баллами: {sum}\n",
         "frz": "❄️ Бонус {sum} заморожен до {date}\n",
         "speed": "⚡ {ms} мс", "speed_sale": "⚡ Пришло через {sec} с после продажи",
@@ -179,8 +179,8 @@ def thanks_text(sid: int):
             extra += t["frz"].format(sum=_money(s["bonus_amount"], lang), date=_date(b["unfreeze_at"]))
         name = html.escape((s["cname"] or "").split(" ")[0]) or t["client"]
         res.append((u["user_id"], lang, t["thanks"].format(name=name, sum=_money(s["amount"] - (s["discount"] or 0), lang),
-                                                            extra=extra, bal=_money(shop.loyalty_balance(s["client_id"]), lang),
-                                                            url=_url(s["rtoken"]))))
+                                                            extra=extra, bal=_money(shop.loyalty_balance(s["client_id"]), lang)),
+                    _url(s["rtoken"])))
     return res
 
 
@@ -262,7 +262,6 @@ def notify_sale(sid: int) -> None:
     app, loop = _st["app"], _st["loop"]
     if not app or not loop or loop.is_closed():
         return
-    t_saved = time.time()  # продажа только что сохранена
     try:
         msgs = thanks_text(sid)
     except Exception:  # noqa: BLE001 — продажа уже сохранена, тест-бот не должен ей мешать
@@ -270,11 +269,11 @@ def notify_sale(sid: int) -> None:
         return
 
     async def send():
-        for uid, lang, text in msgs:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        for uid, lang, text, url in msgs:  # чек — кнопкой под сообщением, без длинной ссылки
             try:
-                sec = time.time() - t_saved
-                await app.bot.send_message(uid, text + "\n\n" + T[lang]["speed_sale"].format(sec=f"{max(sec, 0):.1f}"),
-                                           parse_mode="HTML", disable_web_page_preview=True)
+                kb = InlineKeyboardMarkup([[InlineKeyboardButton(T[lang]["check_btn"], url=url)]]) if url.startswith("http") else None
+                await app.bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=kb)
             except Exception as e:  # noqa: BLE001
                 logging.warning("ERP тест-бот: не отправилось %s: %s", uid, e)
     asyncio.run_coroutine_threadsafe(send(), loop)
