@@ -1,0 +1,337 @@
+"""ERP: клиенты, долги и погашения, отчёты (как в BILLZ: Меню → Клиенты / Долги клиентов / Отчёт).
+
+Видимость — как в транзакциях: владелец (и «Настройки ERP») видит всех; остальные — клиентов и долги своих продаж
+(старший — ещё своей команды; кассир — ещё продаж, которые сам ввёл).
+Долг — по продаже: сумма «В долг» (shop_sales.debt_amount) минус погашения (shop_debt_pays). Срок — shop_sales.debt_due.
+"""
+from datetime import timedelta
+
+import core
+import shop
+
+DEBT_DAYS = 30  # срок долга по умолчанию
+
+
+def init() -> None:
+    with core.db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS shop_debt_pays(id INTEGER PRIMARY KEY, sale_id INTEGER, client_id INTEGER, "
+                  "amount REAL, pay_type_id INTEGER, by_uid INTEGER, note TEXT, created_at TEXT)")
+        if "debt_due" not in {r[1] for r in c.execute("PRAGMA table_info(shop_sales)")}:
+            c.execute("ALTER TABLE shop_sales ADD COLUMN debt_due TEXT")
+
+
+def default_due() -> str:
+    return (core.now() + timedelta(days=DEBT_DAYS)).strftime("%Y-%m-%d")
+
+
+def _owner_view(uid) -> bool:
+    me = shop.staff_row(uid)
+    return me.get("role") == "owner" or "settings" in me.get("perms", [])
+
+
+def _sale_ok(uid, who, s) -> bool:
+    return who is None or s["seller_id"] in who or s["cashier_id"] == uid
+
+
+def _visible_sales(c, uid, where="1", args=()):
+    who = None if _owner_view(uid) else shop.visible_sellers(uid)
+    rows = c.execute(f"SELECT * FROM shop_sales WHERE {where}", args).fetchall()
+    return [dict(r) for r in rows if _sale_ok(uid, who, r)]
+
+
+def _paid_map(c) -> dict:
+    return {r[0]: r[1] for r in c.execute("SELECT sale_id, SUM(amount) FROM shop_debt_pays GROUP BY sale_id")}
+
+
+def _dmy(s) -> str:
+    s = str(s or "")
+    return f"{s[8:10]}.{s[5:7]}.{s[:4]}" if len(s) >= 10 else ""
+
+
+# ---------- клиенты ----------
+
+def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50) -> dict:
+    q = str(q or "").strip().lower()
+    digits = "".join(ch for ch in q if ch.isdigit())
+    with core.db() as c:
+        sales = _visible_sales(c, uid, "status='ok'")
+        paid = _paid_map(c)
+        agg = {}
+        for s in sales:
+            a = agg.setdefault(s["client_id"], {"n": 0, "sum": 0, "last": "", "debt": 0})
+            a["n"] += 1
+            a["sum"] += s["amount"] - (s["discount"] or 0)
+            a["last"] = max(a["last"], s["created_at"])
+            a["debt"] += max(0, (s["debt_amount"] or 0) - (paid.get(s["id"]) or 0))
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC")]
+        bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
+    owner = _owner_view(uid)
+    out = []
+    for r in rows:
+        a = agg.get(r["id"])
+        if not owner and not a:
+            continue
+        if q:
+            words = [w for w in q.split() if not w.isdigit()]
+            ph = "".join(ch for ch in (r["phone"] or "") if ch.isdigit())
+            name = (r["name"] or "").lower()
+            if len(digits) >= 3 and digits not in ph:
+                continue
+            if words and not all(w in name for w in words):
+                continue
+            if len(digits) < 3 and not words:
+                continue
+        a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
+        out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
+                    "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
+                    "_last": a["last"] or r["created_at"] or ""})
+    out.sort(key=lambda x: x["_last"], reverse=True)
+    for o in out:
+        o.pop("_last")
+    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit}
+
+
+def client(uid: int, cid: int):
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not r:
+            return None
+        sales = _visible_sales(c, uid, "client_id=?", (int(cid),))
+        if not sales and not _owner_view(uid):
+            return None
+        paid = _paid_map(c)
+        pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")}
+        pays = [dict(x) for x in c.execute("SELECT d.*, t.title, t.icon FROM shop_debt_pays d LEFT JOIN shop_pay_types t "
+                                            "ON t.id=d.pay_type_id WHERE d.client_id=? ORDER BY d.id DESC", (int(cid),))]
+        bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + shop._tail(r["phone"]),)).fetchone() \
+            if shop._tail(r["phone"]) else None
+    ok = [s for s in sales if s["status"] == "ok"]
+    total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
+    sales.sort(key=lambda s: s["id"], reverse=True)
+    debts = [_debt_row(s, paid, pts, r) for s in ok if (s["debt_amount"] or 0) > 0]
+    fb = shop.frozen_bonuses(int(cid))
+    return {"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": r["note"] or "",
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot),
+            "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
+            "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
+            "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
+            "debt": round(sum(d["left"] for d in debts), 2),
+            "sales": [{"id": s["id"], "date": _dmy(s["created_at"]), "time": s["created_at"][11:16], "status": s["status"],
+                       "amount": s["amount"] - (s["discount"] or 0), "point": pts.get(s["point_id"], ""),
+                       "seller": core.name(s["seller_id"]) if s["seller_id"] else "", "loyalty": s["loyalty_amount"] or 0,
+                       "token": s["rtoken"] or ""} for s in sales[:100]],
+            "debts": debts,
+            "pays": [{"id": p["id"], "sale_id": p["sale_id"], "amount": p["amount"], "date": _dmy(p["created_at"]),
+                      "time": p["created_at"][11:16], "type": f"{p['icon'] or ''} {p['title'] or ''}".strip(),
+                      "by": core.name(p["by_uid"]) if p["by_uid"] else ""} for p in pays]}
+
+
+def save_client(uid: int, d: dict):
+    """Новый клиент или правка (имя, номер, заметка). Правит тот, кто вводит продажи, или владелец."""
+    me = shop.staff_row(uid)
+    if not ({"sell", "settings"} & set(me.get("perms", []))):
+        return False, "Нет права менять клиентов.", None
+    name = str(d.get("name") or "").strip()[:80]
+    phone = shop._phone(d.get("phone"))
+    note = str(d.get("note") or "").strip()[:1000]
+    if len(shop._tail(phone)) < 9:
+        return False, "Введите номер полностью.", None
+    with core.db() as c:
+        other = c.execute("SELECT id FROM shop_clients WHERE phone LIKE ?", ("%" + shop._tail(phone),)).fetchone()
+        if d.get("id"):
+            cid = int(d["id"])
+            if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (cid,)).fetchone():
+                return False, "Клиент не найден.", None
+            if other and other["id"] != cid:
+                return False, "Этот номер уже у другого клиента.", None
+            c.execute("UPDATE shop_clients SET name=?, phone=?, note=? WHERE id=?", (name or None, phone, note, cid))
+            return True, "✅ Клиент сохранён", cid
+        if other:
+            return False, "Клиент с этим номером уже есть.", other["id"]
+        cid = shop._client_id(c, phone, name)
+        c.execute("UPDATE shop_clients SET note=? WHERE id=?", (note, cid))
+    return True, "✅ Клиент добавлен", cid
+
+
+# ---------- долги и погашения ----------
+
+def _debt_row(s, paid, pts, cl=None) -> dict:
+    amt = s["debt_amount"] or 0
+    p = paid.get(s["id"]) or 0
+    left = round(max(0, amt - p), 2)
+    due = s.get("debt_due") or (s["created_at"][:10] if s.get("created_at") else "")
+    today = core.now().strftime("%Y-%m-%d")
+    state = "paid" if left < 0.5 else "overdue" if due and due < today else "partial" if p > 0.5 else "open"
+    d = {"sale_id": s["id"], "client_id": s["client_id"], "amount": amt, "paid": round(p, 2), "left": left, "due": _dmy(due),
+         "due_iso": due, "state": state, "date": _dmy(s["created_at"]), "point": pts.get(s["point_id"], "")}
+    if cl is not None:
+        d["name"], d["phone"] = cl["name"] or "", cl["phone"] or ""
+    return d
+
+
+def debts(uid: int, flt: str = "all", q: str = "") -> dict:
+    """flt: all — все непогашенные и погашенные, overdue — просроченные, open — не погашенные, partial — частично, paid — погашенные."""
+    q = str(q or "").strip().lower()
+    with core.db() as c:
+        sales = _visible_sales(c, uid, "status='ok' AND debt_amount>0")
+        paid = _paid_map(c)
+        pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")}
+        cls = {r["id"]: dict(r) for r in c.execute("SELECT * FROM shop_clients")}
+    rows = [_debt_row(s, paid, pts, cls.get(s["client_id"], {"name": "", "phone": ""})) for s in sales]
+    if flt == "overdue":
+        rows = [r for r in rows if r["state"] == "overdue"]
+    elif flt == "open":
+        rows = [r for r in rows if r["state"] != "paid"]
+    elif flt == "partial":
+        rows = [r for r in rows if r["state"] != "paid" and r["paid"] > 0.5]
+    elif flt == "paid":
+        rows = [r for r in rows if r["state"] == "paid"]
+    if q:
+        rows = [r for r in rows if q in f"{r['name']} {r['phone']} {r['point']} {r['sale_id']}".lower()]
+    rows.sort(key=lambda r: (r["state"] == "paid", r["due_iso"]))
+    open_rows = [r for r in rows if r["state"] != "paid"]
+    return {"items": rows[:300], "left": round(sum(r["left"] for r in open_rows), 2), "count": len(open_rows),
+            "overdue": round(sum(r["left"] for r in open_rows if r["state"] == "overdue"), 2)}
+
+
+def repayments(uid: int, day_from: str = None, day_to: str = None) -> dict:
+    t = core.now().strftime("%Y-%m-%d")
+    day_from = day_from or (core.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    day_to = day_to or t
+    with core.db() as c:
+        ok_ids = {s["id"] for s in _visible_sales(c, uid, "debt_amount>0")}
+        rows = [dict(r) for r in c.execute(
+            "SELECT d.*, t.title, t.icon, sc.name, sc.phone FROM shop_debt_pays d LEFT JOIN shop_pay_types t ON t.id=d.pay_type_id "
+            "LEFT JOIN shop_clients sc ON sc.id=d.client_id WHERE substr(d.created_at, 1, 10) BETWEEN ? AND ? ORDER BY d.id DESC",
+            (day_from, day_to))]
+    rows = [r for r in rows if r["sale_id"] in ok_ids]
+    items = [{"id": r["id"], "sale_id": r["sale_id"], "client_id": r["client_id"], "name": r["name"] or "", "phone": r["phone"] or "",
+              "amount": r["amount"], "type": f"{r['icon'] or ''} {r['title'] or ''}".strip(), "date": _dmy(r["created_at"]),
+              "time": r["created_at"][11:16], "by": core.name(r["by_uid"]) if r["by_uid"] else "", "note": r["note"] or ""}
+             for r in rows]
+    return {"items": items, "total": round(sum(r["amount"] for r in rows), 2), "from": day_from, "to": day_to}
+
+
+def repay(uid: int, d: dict):
+    """Погасить долг: одной продажи (sale_id) или клиента целиком (client_id — сначала самые старые). Можно частично."""
+    if not shop.can(uid, "debts"):
+        return False, "Нет права принимать погашения долгов."
+    try:
+        amount = shop._num(d.get("amount"))
+        ptype = int(d.get("pay_type_id") or 0)
+    except (TypeError, ValueError):
+        return False, "Проверьте сумму."
+    if amount <= 0:
+        return False, "Введите сумму погашения."
+    types = {t["id"]: t for t in shop.pay_types()}
+    if ptype not in types or types[ptype]["kind"] == "debt":
+        return False, "Выберите, чем клиент платит."
+    note = str(d.get("note") or "").strip()[:200]
+    now = core.now().strftime(core.FMT)
+    with core.db() as c:
+        if d.get("sale_id"):
+            sales = _visible_sales(c, uid, "id=? AND status='ok' AND debt_amount>0", (int(d["sale_id"]),))
+        elif d.get("client_id"):
+            sales = _visible_sales(c, uid, "client_id=? AND status='ok' AND debt_amount>0 ORDER BY COALESCE(debt_due, created_at), id",
+                                   (int(d["client_id"]),))
+        else:
+            return False, "Не выбран долг."
+        paid = _paid_map(c)
+        open_ = [(s, round(s["debt_amount"] - (paid.get(s["id"]) or 0), 2)) for s in sales]
+        open_ = [(s, left) for s, left in open_ if left >= 0.5]
+        total_left = sum(left for _, left in open_)
+        if not open_:
+            return False, "Долга нет — уже погашен."
+        if amount > total_left + 0.5:
+            return False, f"Долг только {total_left:,.0f} — больше принять нельзя.".replace(",", " ")
+        rest = amount
+        for s, left in open_:
+            if rest < 0.5:
+                break
+            part = round(min(rest, left), 2)
+            c.execute("INSERT INTO shop_debt_pays(sale_id, client_id, amount, pay_type_id, by_uid, note, created_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?)", (s["id"], s["client_id"], part, ptype, uid, note, now))
+            if part >= left - 0.5:  # долг по продаже закрыт — KPI продавца больше не ждёт
+                c.execute("UPDATE shop_sales SET kpi_mode='now' WHERE id=? AND kpi_mode='pending'", (s["id"],))
+            rest -= part
+    left_after = total_left - amount
+    return True, ("✅ Долг погашен полностью" if left_after < 0.5 else
+                  f"✅ Принято {amount:,.0f}. Осталось {left_after:,.0f}".replace(",", " "))
+
+
+def set_due(uid: int, sale_id: int, due: str):
+    if not _owner_view(uid) and not shop.can(uid, "debts"):
+        return False, "Нет права."
+    try:
+        from datetime import datetime
+        datetime.strptime(str(due), "%Y-%m-%d")
+    except ValueError:
+        return False, "Неверная дата."
+    with core.db() as c:
+        if not _visible_sales(c, uid, "id=? AND debt_amount>0", (int(sale_id),)):
+            return False, "Долг не найден."
+        c.execute("UPDATE shop_sales SET debt_due=? WHERE id=?", (due, int(sale_id)))
+    return True, "📅 Срок изменён"
+
+
+# ---------- отчёты ----------
+
+def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_id=None) -> dict:
+    rows = shop.sales_list(uid, day_from, day_to, limit=100000, point_id=point_id)
+    ok = [r for r in rows if r["status"] == "ok"]
+    net = lambda r: r["amount"] - (r["discount"] or 0)
+    if kind == "items":
+        agg = {}
+        free = {"qty": 0, "sum": 0}
+        for r in ok:
+            items = r.get("items") or []
+            isum = sum(i["price"] * i["qty"] for i in items)
+            k = net(r) / r["amount"] if r["amount"] else 1  # скидка чека — пропорционально на товары
+            for i in items:
+                key = i["sku"] or i["name"]
+                a = agg.setdefault(key, {"name": i["name"], "sku": i["sku"], "qty": 0, "sum": 0, "n": 0})
+                a["qty"] += i["qty"]
+                a["sum"] += i["price"] * i["qty"] * k
+                a["n"] += 1
+            if r["amount"] - isum > 0.5:  # продажа суммой без товара
+                free["qty"] += 1
+                free["sum"] += (r["amount"] - isum) * k
+        items = sorted(agg.values(), key=lambda a: -a["sum"])
+        return {"items": items[:500], "free": free, "total": round(sum(a["sum"] for a in items) + free["sum"], 2),
+                "qty": sum(a["qty"] for a in items)}
+    if kind == "sellers":
+        agg = {}
+        for r in ok:
+            a = agg.setdefault(r["seller_id"], {"name": r["seller"], "n": 0, "sum": 0, "loyalty": 0, "debt": 0, "clients": set()})
+            a["n"] += 1
+            a["sum"] += net(r)
+            a["loyalty"] += r["loyalty_amount"] or 0
+            a["debt"] += r["debt_amount"] or 0
+            a["clients"].add(r["client_id"])
+        out = [{"name": a["name"], "count": a["n"], "total": round(a["sum"], 2), "avg": round(a["sum"] / a["n"], 2),
+                "loyalty": a["loyalty"], "debt": a["debt"], "clients": len(a["clients"])} for a in agg.values()]
+        return {"items": sorted(out, key=lambda a: -a["total"])}
+    if kind == "clients":
+        agg = {}
+        for r in ok:
+            a = agg.setdefault(r["client_id"], {"id": r["client_id"], "name": r["client_name"] or "", "phone": r["client_phone"] or "",
+                                                "n": 0, "sum": 0})
+            a["n"] += 1
+            a["sum"] += net(r)
+        out = [{"id": a["id"], "name": a["name"], "phone": a["phone"], "count": a["n"], "total": round(a["sum"], 2),
+                "avg": round(a["sum"] / a["n"], 2)} for a in agg.values()]
+        out.sort(key=lambda a: -a["total"])
+        with core.db() as c:
+            first = {r[0]: r[1] for r in c.execute("SELECT client_id, MIN(created_at) FROM shop_sales WHERE status='ok' GROUP BY client_id")}
+        start = (day_from or core.now().strftime("%Y-%m-%d"))
+        new = sum(1 for a in out if (first.get(a["id"]) or "")[:10] >= start)
+        return {"items": out[:300], "count": len(out), "new": new, "repeat": len(out) - new}
+    # сводный
+    s = shop.summary(rows)
+    rep = repayments(uid, day_from or core.now().strftime("%Y-%m-%d"), day_to or day_from or core.now().strftime("%Y-%m-%d"))
+    return {"count": s["count"], "total": s["total"], "avg": s["avg"], "discount": s["discount"], "amount": s["amount"],
+            "points_spent": s["points_spent"], "loyalty": s["loyalty"], "bonus": s["bonus"],
+            "debt": sum(r["debt_amount"] or 0 for r in ok), "repaid": rep["total"],
+            "clients": len({r["client_id"] for r in ok}), "units": sum(sum(i["qty"] for i in (r.get("items") or [])) for r in ok),
+            "by_pay": sorted(s["by_pay"].items(), key=lambda x: -x[1]), "by_point": s["by_point"], "by_seller": s["by_seller"],
+            "by_day": s["by_day"], "returns": s["tx"]["return"]}

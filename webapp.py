@@ -917,6 +917,39 @@ def api_shop_sale(uid, data):
     return jsonify(ok=ok, msg=msg, id=sid, receipt=(request.host_url + "check/" + shop.sale_token(sid)) if ok else "")
 
 
+@app.post("/api/shop/clients")
+@need_user(staff=True)
+def api_shop_clients(uid, data):
+    """ERP: клиенты, долги, погашения, отчёты (Меню → Клиенты / Долги клиентов / Отчёт)."""
+    import erp_clients as ec
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    a = data.get("action") or "list"
+    if a == "list":
+        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0)))
+    if a == "get":
+        r = ec.client(uid, int(data.get("id") or 0))
+        return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
+    if a == "save":
+        ok, msg, cid = ec.save_client(uid, data)
+        return jsonify(ok=ok, msg=msg, id=cid)
+    if a == "debts":
+        return jsonify(ec.debts(uid, data.get("filter") or "all", data.get("q") or ""))
+    if a == "repayments":
+        return jsonify(ec.repayments(uid, data.get("from") or None, data.get("to") or None))
+    if a == "repay":
+        ok, msg = ec.repay(uid, data)
+        return jsonify(ok=ok, msg=msg)
+    if a == "due":
+        ok, msg = ec.set_due(uid, int(data.get("sale_id") or 0), data.get("due") or "")
+        return jsonify(ok=ok, msg=msg)
+    if a == "report":
+        return jsonify(ec.report(uid, data.get("kind") or "svod", data.get("from") or None, data.get("to") or None,
+                                 data.get("point_id") or None))
+    return jsonify(ok=False, msg="Неизвестное действие"), 400
+
+
 @app.post("/api/shop/promo")
 @need_user(staff=True)
 def api_shop_promo(uid, data):
@@ -2418,6 +2451,20 @@ PAGE = r"""<!doctype html>
   .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .menu-grid button { padding: 22px 10px !important; text-align: center; font-weight: 700; font-size: 15px; }
   .menu-grid button span { display: block; font-size: 26px; margin-bottom: 6px; }
+  .mod-h { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .mod-h span { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; background: rgba(139,92,246,.18); }
+  .mod-h b { font-size: 20px; }
+  .mod-grid button { padding: 18px 8px !important; font-size: 14.5px; }
+  .mod-grid button small { display: block; font-size: 11px; color: var(--hint); font-weight: 600; margin-top: 3px; }
+  .mod-off { opacity: .45; }
+  .cl-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .cl-stats .card { padding: 14px !important; margin-bottom: 0; }
+  .cl-stats .card b { font-size: 19px; display: block; margin-top: 4px; }
+  .cl-stats + .card, .cl-stats + .chips { margin-top: 10px; }
+  .cl-ava { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 8px; display: grid; place-items: center; font-size: 28px; font-weight: 800;
+    background: linear-gradient(135deg, #8b5cf6, #6366f1); color: #fff; }
+  .rp-bar { margin-top: 10px; font-size: 13.5px; }
+  .rp-bar i { display: block; height: 6px; border-radius: 6px; margin-top: 5px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); }
   /* ERP: продажи */
   .sw { position: relative; width: 50px; height: 30px; flex: none; display: inline-block; }
   .sw input { opacity: 0; width: 0; height: 0; position: absolute; }
@@ -3146,7 +3193,7 @@ function radiBack() {
     if (sb && !sb.classList.contains("hidden")) { sb.classList.add("hidden"); return true; }
     if (view === "shop") {
       if (shopTab === "sell" && cart.step !== "amount") { cart.step = cart.step === "pay" ? "details" : "amount"; shopSell(); return true; }
-      if (shopTab === "menu" && shopSub) { shopSub = null; renderShop(); return true; }
+      if (shopTab === "menu" && shopSub) { shopSub = shopSub === "client" && shopSubPrev ? shopSubPrev : null; shopSubPrev = null; renderShop(); return true; }
       if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
       if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
@@ -5820,33 +5867,225 @@ function shopList() {
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx; shopList(); });
 }
-/* --- меню --- */
+/* --- меню «Все модули» (как в BILLZ) --- */
+let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debtQ = "", cliQ = "", cliTab = "dash";
+const MOD_SOON = "скоро";
 function shopMenu() {
-  const p = shopS.me.perms;
-  if (shopSub === "bonus") { $("sh-title").textContent = "Бонусы"; backToMenu(); return shopBonus(); }
-  if (shopSub === "set") { $("sh-title").textContent = "Настройки"; backToMenu(); return shopSettings(); }
-  if (shopSub === "drafts") { $("sh-title").textContent = "Отложенные"; backToMenu(); return shopDrafts(); }
-  $("sh-title").textContent = "Меню";
-  const items = [];
-  if (p.includes("sell")) items.push(["drafts", "⏸", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`]);
-  if (p.includes("unfreeze")) items.push(["bonus", "🧊", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`]);
-  if (p.includes("settings")) items.push(["set", "⚙️", "Настройки"]);
-  $("shop-body").innerHTML = `<div class="card"><b style="font-size:19px">🧾 Продажи</b><div class="menu-grid" style="margin-top:12px">
-      ${items.map(([k, i, t]) => `<button class="card" data-mi="${k}"><span>${i}</span>${t}</button>`).join("")}</div></div>
-    ${p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
-      <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : ""}
-    <div class="card"><b>Скоро</b><div class="hint" style="font-size:13px;line-height:1.7;margin-top:4px">📝 Долги и «Ожидаемая прибыль» · 📈 KPI продавцов и старших · ↩️ Возвраты · 🎯 Акции</div></div>`;
+  const p = shopS.me.perms, owner = shopS.me.role === "owner" || p.includes("settings");
+  const subs = {bonus: ["Бонусы", shopBonus], set: ["Настройки", shopSettings], drafts: ["Отложенные", shopDrafts],
+    clients: ["Все клиенты", shopClients], client: ["Клиент", shopClient], debts: ["Долги клиентов", shopDebts],
+    "rep-svod": ["Сводный отчёт", () => shopReport("svod")], "rep-clients": ["Отчёт: клиенты", () => shopReport("clients")],
+    "rep-items": ["Продажи по товарам", () => shopReport("items")], "rep-sellers": ["Отчёт: продавцы", () => shopReport("sellers")]};
+  if (shopSub && subs[shopSub]) { $("sh-title").textContent = subs[shopSub][0]; backToMenu(); return subs[shopSub][1](); }
+  $("sh-title").textContent = "Все модули";
+  const btn = (k, t, off) => `<button class="card ${off ? "mod-off" : ""}" data-mi="${k}" ${off ? "disabled" : ""}>${t}${off ? `<small>${MOD_SOON}</small>` : ""}</button>`;
+  const sec = (icon, title, btns) => `<div class="card"><div class="mod-h"><span>${icon}</span><b>${title}</b></div><div class="menu-grid mod-grid">${btns.join("")}</div></div>`;
+  $("shop-body").innerHTML =
+    sec("🛒", "Товары", [btn("go:catalog", "Каталог"), btn("x", "Заказы", 1), btn("x", "Инвентаризация", 1), btn("x", "Трансфер", 1),
+      btn("x", "Переоценка", 1), btn("x", "Списание", 1), btn("x", "Поставщики", 1)])
+    + sec("🧾", "Продажи", [p.includes("sell") ? btn("go:sell", "Новая продажа") : "", btn("go:list", "Транзакции"),
+      p.includes("sell") ? btn("drafts", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`) : ""].filter(Boolean))
+    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов")])
+    + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
+    + ((p.includes("unfreeze") || p.includes("settings")) ? sec("⚙️", "Управление", [p.includes("unfreeze") ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
+      p.includes("settings") ? btn("set", "Настройки") : ""].filter(Boolean)) : "")
+    + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
+      <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
   if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
     <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Ссылка для сотрудников: скачать и установить. Вход — через бот сотрудников или по логину и паролю (Настройки → Сотрудники).</div>
     <button class="btn btn-soft" style="width:100%" id="mi-apk">Скопировать ссылку</button></div>`);
   if ($("mi-apk")) $("mi-apk").onclick = () => { const u = location.origin + "/app/radi-erp.apk";
     try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
   document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
-    shopSub = b.dataset.mi; renderShop(); window.scrollTo(0, 0); });
+    const k = b.dataset.mi; if (k === "x") return;
+    if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; window.scrollTo(0, 0); loadShop(); return; }
+    shopSub = k; shopSubPrev = null; renderShop(); window.scrollTo(0, 0); });
   if ($("mi-import")) $("mi-import").onclick = () => { toast("Загружаю из BILLZ…");
     api("/api/shop/settings", {action: "import_billz"}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
 }
-function backToMenu() { const h = $("sh-head-btn"); h.style.visibility = "visible"; h.textContent = "‹"; h.onclick = () => { shopSub = null; renderShop(); }; }
+function backToMenu() { const h = $("sh-head-btn"); h.style.visibility = "visible"; h.textContent = "‹";
+  h.onclick = () => { shopSub = shopSub === "client" && shopSubPrev ? shopSubPrev : null; shopSubPrev = null; renderShop(); window.scrollTo(0, 0); }; }
+const cpost = body => api("/api/shop/clients", body);
+const openClient = id => { shopSubPrev = shopSub; shopSub = "client"; shopCid = id; cliTab = "dash"; renderShop(); window.scrollTo(0, 0); };
+/* --- все клиенты --- */
+async function shopClients(more) {
+  const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
+  if (!more) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск клиентов: имя или номер" value="${esc(cliQ)}" style="margin:0"></div>
+    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
+  let r; try { r = await cpost({action: "list", q: cliQ, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
+  if (shopSub !== "clients") return;
+  const html = r.items.map(x => `<div class="tx" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+      <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
+        <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
+      ${x.debt ? `<div style="margin-top:6px"><span class="pill" style="color:var(--red)">📝 долг ${sm(x.debt)}</span>${x.points ? ` <span class="pill">🎁 ${sm(x.points)}</span>` : ""}</div>` : x.points ? `<div style="margin-top:6px"><span class="pill">🎁 ${sm(x.points)}</span></div>` : ""}</div>`).join("");
+  const list = $("cl-list");
+  if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div><div class="card" style="padding:4px 16px" id="cl-rows">${html || '<div class="empty">Никого не нашли</div>'}</div>`;
+  else $("cl-rows").insertAdjacentHTML("beforeend", html);
+  if ($("cl-more")) $("cl-more").remove();
+  if (r.more) list.insertAdjacentHTML("beforeend", `<button class="btn btn-soft" style="width:100%" id="cl-more">Показать ещё</button>`);
+  if ($("cl-more")) $("cl-more").onclick = () => shopClients(true);
+  document.querySelectorAll("[data-cid]").forEach(b => b.onclick = () => openClient(+b.dataset.cid));
+  if (!more) {
+    let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim();
+      shopClients().then(() => { const q = $("cl-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
+    if ($("cl-new")) $("cl-new").onclick = () => clientForm(null);
+  }
+}
+function clientForm(c) {
+  invSheet(`<h3>${c ? "✏️ Данные клиента" : "＋ Новый клиент"}</h3>
+    <div class="f-lbl">Имя и фамилия</div><input id="cf-name" maxlength="80" value="${esc(c ? c.name : "")}" placeholder="Имя Фамилия">
+    <div class="f-lbl">Номер телефона</div><input id="cf-phone" inputmode="tel" value="${esc(c ? c.phone : "+998 ")}" placeholder="+998 90 123 45 67">
+    <div class="f-lbl">Заметка</div><textarea id="cf-note" rows="3" placeholder="Например: любит серебро, размер 17">${esc(c ? c.note : "")}</textarea>${sheetBtns("Сохранить")}`);
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => cpost({action: "save", id: c ? c.id : null, name: $("cf-name").value, phone: $("cf-phone").value, note: $("cf-note").value})
+    .then(r => { toast(r.msg); if (r.ok) { invSheetClose(); if (c) shopClient(); else openClient(r.id); } else if (r.id && !c) { invSheetClose(); openClient(r.id); } })
+    .catch(e => toast(e.message));
+}
+/* --- карточка клиента: Дашборд / Данные / История / Долги --- */
+async function shopClient() {
+  let c; try { c = await cpost({action: "get", id: shopCid}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "client") return;
+  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["hist", "История"], ["debt", "Долги"]];
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  let body = "";
+  if (cliTab === "dash") body = `<div class="cl-stats">
+      <div class="card"><div class="hint">Баланс баллов</div><b style="color:var(--green)">${sm(c.points)}</b>${c.frozen ? `<div class="hint" style="font-size:12px">🧊 ещё ${sm(c.frozen)}</div>` : ""}</div>
+      <div class="card"><div class="hint">Сумма покупок</div><b>${sm(c.total)}</b></div>
+      <div class="card"><div class="hint">Покупок</div><b>${c.count}</b></div>
+      <div class="card"><div class="hint">Средний чек</div><b>${sm(c.avg)}</b></div></div>
+    <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${kv("Клиент с", c.since || "—")}
+      ${c.note ? `<div class="tot">📝 ${esc(c.note)}</div>` : ""}
+      ${shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings") ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="cc-edit">✏️ Изменить</button>` : ""}</div>`;
+  if (cliTab === "hist") body = `<div class="card" style="padding:4px 16px">${c.sales.length ? c.sales.map(s => `<div class="tx" ${s.token ? `data-chk="${esc(s.token)}"` : ""}>
+      <div class="inv-top"><span class="tx-a" style="${s.status === "return" ? "color:var(--red)" : ""}">${s.status === "return" ? "Возврат" : "Продажа"} #${s.id}</span><span class="tx-a">${sm(s.amount)} UZS</span></div>
+      <div class="inv-top" style="margin-top:4px"><b>${s.date} ${s.time}</b><span class="hint" style="font-size:12.5px">${esc(s.point || "")}${s.seller ? " · " + esc(s.seller) : ""}</span></div>
+      ${s.loyalty ? `<div style="margin-top:6px"><span class="pill">+${sm(s.loyalty)} баллов</span></div>` : ""}</div>`).join("") : '<div class="empty">Покупок пока нет</div>'}</div>`;
+  if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет ✅</div>`)
+    + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
+      <div class="card" style="padding:4px 16px">${c.pays.map(p => `<div class="sale"><div class="inv-top"><b>${p.date} ${p.time}</b><b style="color:var(--green)">+${sm(p.amount)}</b></div>
+        <div class="pmeta"><span>продажа №${p.sale_id} · ${esc(p.type)}</span><span>${esc(p.by)}</span></div></div>`).join("")}</div>` : "")
+    + (c.debt && shopS.me.perms.includes("debts") ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="cc-repay">💵 Погасить долги · ${sm(c.debt)}</button></div>` : "");
+  $("shop-body").innerHTML = `<div class="card" style="text-align:center;padding:16px"><div class="cl-ava">${esc((c.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+      <b style="font-size:19px">${esc(c.name || "Без имени")}</b><div class="hint" style="font-size:13.5px">${esc(c.phone)}</div></div>
+    <div class="seg" style="margin-bottom:10px">${tabs.map(([k, t]) => `<button data-ct="${k}" class="${cliTab === k ? "on" : ""}">${t}</button>`).join("")}</div>` + body;
+  document.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { cliTab = b.dataset.ct; shopClient(); });
+  if ($("cc-edit")) $("cc-edit").onclick = () => clientForm(c);
+  if ($("cc-repay")) $("cc-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt, title: c.name || c.phone}, shopClient);
+  bindDebtRows(shopClient);
+  document.querySelectorAll("[data-chk]").forEach(b => b.onclick = () => { const u = location.origin + "/check/" + b.dataset.chk;
+    try { if (window.RadiApp && window.RadiApp.openExternal) return window.RadiApp.openExternal(u); } catch (e) {}
+    try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); });
+}
+const DEBT_DOT = {overdue: "var(--red)", open: "#f59e0b", partial: "#60a5fa", paid: "var(--green)"};
+const DEBT_ST = {overdue: "просрочен", open: "не погашен", partial: "частично", paid: "погашен"};
+function debtRow(d) {
+  return `<div class="tx" data-debt="${d.sale_id}" data-left="${d.left}" data-dn="${esc(d.name || d.phone || "")}">
+    <div class="inv-top"><span class="tx-a"><span class="dot-c" style="background:${DEBT_DOT[d.state]}"></span>${sm(d.state === "paid" ? d.amount : d.left)} UZS</span>
+      <b style="font-size:14.5px;text-align:right">${esc(d.name || d.phone || "")}</b></div>
+    <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13px">до ${d.due} · ${DEBT_ST[d.state]}</span>
+      <span class="hint" style="font-size:12.5px">${d.point ? esc(d.point) + " · " : ""}№${d.sale_id}</span></div>
+    ${d.paid && d.state !== "paid" ? `<div class="hint" style="font-size:12px;margin-top:3px">из ${sm(d.amount)} · оплачено ${sm(d.paid)}</div>` : ""}</div>`;
+}
+function bindDebtRows(after) {
+  document.querySelectorAll("[data-debt]").forEach(b => b.onclick = () => {
+    if (+b.dataset.left < 0.5) return toast("Этот долг уже погашен");
+    debtActions({sale_id: +b.dataset.debt, left: +b.dataset.left, title: b.dataset.dn}, after); });
+}
+function debtActions(d, after) {
+  const canPay = shopS.me.perms.includes("debts");
+  invSheet(`<h3>📝 Долг №${d.sale_id}</h3><div class="hint" style="margin:-6px 0 12px">${esc(d.title)} · осталось <b>${sm(d.left)}</b></div>
+    ${canPay ? `<button class="btn btn-main" style="width:100%;margin-bottom:8px" id="da-pay">💵 Погасить</button>` : ""}
+    <div class="f-lbl">Изменить срок</div><div style="display:flex;gap:8px"><input type="date" id="da-due" style="margin:0;flex:1"><button class="btn btn-soft" id="da-save">OK</button></div>
+    <button class="btn btn-soft" style="width:100%;margin-top:12px" id="is-cancel">Закрыть</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  if ($("da-pay")) $("da-pay").onclick = () => repaySheet(d, after);
+  $("da-save").onclick = () => cpost({action: "due", sale_id: d.sale_id, due: $("da-due").value}).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); after(); } }).catch(e => toast(e.message));
+}
+function repaySheet(d, after) {
+  const types = shopS.pay_types.filter(t => t.active && t.kind !== "debt");
+  invSheet(`<h3>💵 Погашение долга</h3><div class="hint" style="margin:-6px 0 10px">${esc(d.title || "")}${d.sale_id ? " · №" + d.sale_id : " · все долги, сначала самые старые"}</div>
+    <div class="f-lbl">Сумма (долг ${sm(d.left)})</div><input id="rp-sum" inputmode="numeric" value="${Math.round(d.left)}">
+    <div class="quick" style="margin:0 0 10px"><button data-rq="1">Весь долг</button><button data-rq="0.5">Половина</button></div>
+    <div class="f-lbl">Чем платит</div><div class="pay-tiles">${types.map((t, i) => `<button class="card pay-tile ${i ? "" : "on"}" data-rpt="${t.id}" style="padding:14px 8px 10px !important"><span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b></button>`).join("")}</div>
+    <div class="f-lbl">Комментарий (необязательно)</div><input id="rp-note" maxlength="200">${sheetBtns("Принять оплату")}`);
+  let pt = types[0] ? types[0].id : null;
+  document.querySelectorAll("[data-rpt]").forEach(b => b.onclick = () => { pt = +b.dataset.rpt; document.querySelectorAll("[data-rpt]").forEach(x => x.classList.toggle("on", x === b)); });
+  document.querySelectorAll("[data-rq]").forEach(b => b.onclick = () => { $("rp-sum").value = Math.round(d.left * +b.dataset.rq); });
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const v = snum($("rp-sum").value); if (!v) return toast("Введите сумму");
+    tg.showConfirm(`Принять ${sm(v)} UZS в погашение долга?`, ok => ok && cpost({action: "repay", sale_id: d.sale_id || null, client_id: d.client_id || null,
+      amount: v, pay_type_id: pt, note: $("rp-note").value}).then(r => { toast(r.msg); if (r.ok) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); invSheetClose(); after(); } }).catch(e => toast(e.message))); };
+}
+/* --- долги клиентов: Долги / Погашения --- */
+async function shopDebts() {
+  const flts = [["all", "Все"], ["overdue", "Просроченные"], ["open", "Не погашенные"], ["partial", "Частично"], ["paid", "Погашенные"]];
+  $("shop-body").innerHTML = `<div class="seg" style="margin-bottom:10px"><button data-dt="debts" class="${debtTab === "debts" ? "on" : ""}">Долги</button><button data-dt="pays" class="${debtTab === "pays" ? "on" : ""}">Погашения</button></div>
+    <div id="db-body"><div class="card empty">Загрузка…</div></div>`;
+  document.querySelectorAll("[data-dt]").forEach(b => b.onclick = () => { debtTab = b.dataset.dt; shopDebts(); });
+  if (debtTab === "pays") {
+    const d = shopDay || {from: "", to: ""};
+    let r; try { r = await cpost({action: "repayments", from: d.from, to: d.to}); } catch (e) { return toast(e.message); }
+    if (shopSub !== "debts" || debtTab !== "pays") return;
+    $("db-body").innerHTML = `<div class="card" style="text-align:center"><div class="hint">Погашено за ${r.from.split("-").reverse().join(".")} — ${r.to.split("-").reverse().join(".")}</div>
+        <b style="font-size:26px;color:var(--green)">${sm(r.total)} UZS</b></div>
+      <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map(p => `<div class="tx" data-pcid="${p.client_id}"><div class="inv-top"><b>${esc(p.name || p.phone)}</b><b style="color:var(--green)">+${sm(p.amount)}</b></div>
+        <div class="pmeta"><span>${p.date} ${p.time} · №${p.sale_id} · ${esc(p.type)}</span><span>${esc(p.by)}</span></div>${p.note ? `<div class="hint" style="font-size:12px">📝 ${esc(p.note)}</div>` : ""}</div>`).join("") : '<div class="empty">Погашений за период нет</div>'}</div>` + dateBar();
+    bindDateBar(); document.querySelectorAll("[data-pcid]").forEach(b => b.onclick = () => openClient(+b.dataset.pcid));
+    return;
+  }
+  let r; try { r = await cpost({action: "debts", filter: debtFlt, q: debtQ}); } catch (e) { return toast(e.message); }
+  if (shopSub !== "debts" || debtTab !== "debts") return;
+  $("db-body").innerHTML = `<div class="cl-stats" style="grid-template-columns:1fr 1fr"><div class="card"><div class="hint">Всего долгов</div><b style="color:var(--red)">${sm(r.left)}</b><div class="hint" style="font-size:12px">${r.count} шт.</div></div>
+      <div class="card"><div class="hint">Просрочено</div><b style="color:${r.overdue ? "var(--red)" : "var(--green)"}">${sm(r.overdue)}</b></div></div>
+    <div class="chips" style="margin-bottom:8px">${flts.map(([k, t]) => `<button data-df="${k}" class="${debtFlt === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div class="card" style="padding:10px 12px"><input id="db-q" placeholder="🔍 Клиент, магазин" value="${esc(debtQ)}" style="margin:0"></div>
+    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map(debtRow).join("") : '<div class="empty">Долгов нет ✅</div>'}</div>
+    ${shopS.me.perms.includes("debts") && r.count ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="db-mass">＋ Массовое погашение</button></div>` : ""}`;
+  document.querySelectorAll("[data-df]").forEach(b => b.onclick = () => { debtFlt = b.dataset.df; shopDebts(); });
+  let t = null; $("db-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { debtQ = e.target.value.trim(); shopDebts().then(() => { const q = $("db-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 400); };
+  bindDebtRows(shopDebts);
+  if ($("db-mass")) $("db-mass").onclick = () => {  // клиент → все его долги одной оплатой (сначала самые старые)
+    const by = {};
+    r.items.filter(x => x.state !== "paid").forEach(x => { const k = x.client_id; by[k] = by[k] || {client_id: k, title: x.name || x.phone, left: 0, n: 0}; by[k].left += x.left; by[k].n++; });
+    invSheet(`<h3>＋ Массовое погашение</h3><div class="hint" style="margin:-6px 0 10px">Выберите клиента — оплата закроет его долги по порядку, начиная с самого старого.</div>
+      <div style="max-height:55vh;overflow-y:auto">${Object.values(by).sort((a, b) => b.left - a.left).map(x => `<button class="card row-btn" data-mc="${x.client_id}" style="padding:12px 14px !important;margin-bottom:8px">
+        <span class="rt"><b style="font-size:15px">${esc(x.title)}</b><span style="color:var(--hint)">${x.n} долг(а)</span></span><span class="ra" style="color:var(--red)">${sm(x.left)}</span></button>`).join("")}</div>
+      <button class="btn btn-soft" style="width:100%;margin-top:8px" id="is-cancel">Отмена</button>`);
+    $("is-cancel").onclick = invSheetClose;
+    document.querySelectorAll("[data-mc]").forEach(b => b.onclick = () => repaySheet(by[b.dataset.mc], shopDebts));
+  };
+}
+/* --- отчёты --- */
+async function shopReport(kind) {
+  $("shop-body").innerHTML = pointChips("rpp") + `<div id="rp-body"><div class="card empty">Считаю…</div></div>` + dateBar();
+  bindPointChips("rpp"); bindDateBar();
+  const d = shopDay || {from: todayISO(), to: todayISO()};
+  let r; try { r = await cpost({action: "report", kind, from: d.from, to: d.to, point_id: shopPoint}); } catch (e) { return toast(e.message); }
+  if (shopSub !== "rep-" + kind) return;
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  const bars = (list, money = true) => { const mx = Math.max(1, ...list.map(x => x[1])); return list.map(([k, v]) => `<div class="rp-bar"><div class="inv-top"><span>${esc(k)}</span><b>${money ? sm(v) : v}</b></div><i style="width:${Math.max(2, v / mx * 100)}%"></i></div>`).join(""); };
+  let h = "";
+  if (kind === "svod") h = `<div class="cl-stats"><div class="card"><div class="hint">Выручка</div><b>${sm(r.total)}</b></div><div class="card"><div class="hint">Продаж</div><b>${r.count}</b></div>
+      <div class="card"><div class="hint">Средний чек</div><b>${sm(r.avg)}</b></div><div class="card"><div class="hint">Клиентов</div><b>${r.clients}</b></div></div>
+    <div class="card">${kv("Сумма без скидок", sm(r.amount))}${kv("Скидки", sm(r.discount))}${kv("Оплачено баллами", sm(r.points_spent))}${kv("Начислено баллов", sm(r.loyalty))}
+      ${kv("Бонусы", sm(r.bonus))}${kv("Продано товаров, шт.", r.units)}${kv("Выдано в долг", `<span style="color:var(--red)">${sm(r.debt)}</span>`)}${kv("Погашено долгов", `<span style="color:var(--green)">${sm(r.repaid)}</span>`)}${kv("Возвратов", r.returns)}</div>
+    ${r.by_pay.length ? `<div class="card"><b>💳 По оплатам</b>${bars(r.by_pay)}</div>` : ""}
+    ${r.by_point.length ? `<div class="card"><b>🏪 По магазинам</b>${bars(r.by_point)}</div>` : ""}
+    ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}`;
+  if (kind === "sellers") h = r.items.length ? r.items.map((x, i) => `<div class="card"><div class="inv-top"><b style="font-size:16px">${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.total)}</b></div>
+      <div class="pmeta" style="margin-top:6px"><span>${x.count} продаж · ср. чек ${sm(x.avg)}</span><span>${x.clients} клиентов</span></div>
+      ${x.debt ? `<div class="hint" style="font-size:12.5px">📝 в долг ${sm(x.debt)}</div>` : ""}</div>`).join("") : `<div class="card empty">Продаж за период нет</div>`;
+  if (kind === "clients") h = `<div class="cl-stats"><div class="card"><div class="hint">Покупали</div><b>${r.count}</b></div><div class="card"><div class="hint">Новые / повторные</div><b>${r.new} / ${r.repeat}</b></div></div>
+    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map((x, i) => `<div class="tx" data-rcid="${x.id}"><div class="inv-top"><b>${i + 1}. ${esc(x.name || x.phone)}</b><b class="tx-a">${sm(x.total)}</b></div>
+      <div class="pmeta"><span>${esc(x.phone)}</span><span>${x.count} пок. · ср. ${sm(x.avg)}</span></div></div>`).join("") : '<div class="empty">Покупок за период нет</div>'}</div>`;
+  if (kind === "items") h = `<div class="cl-stats"><div class="card"><div class="hint">Продано товаров</div><b>${r.qty}</b></div><div class="card"><div class="hint">На сумму</div><b>${sm(r.total)}</b></div></div>
+    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map((x, i) => `<div class="sale"><div class="inv-top"><b>${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.sum)}</b></div>
+      <div class="pmeta"><span>${esc(x.sku || "")}</span><span>${x.qty} шт.</span></div></div>`).join("") : '<div class="empty">Товаров из каталога за период не продавали</div>'}
+      ${r.free.qty ? `<div class="sale"><div class="inv-top"><b>Без товара (ввод суммой)</b><b class="tx-a">${sm(r.free.sum)}</b></div><div class="pmeta"><span>${r.free.qty} продаж</span></div></div>` : ""}</div>`;
+  $("rp-body").innerHTML = h;
+  document.querySelectorAll("[data-rcid]").forEach(b => b.onclick = () => openClient(+b.dataset.rcid));
+}
 function shopDrafts() {
   const list = shopS.drafts;
   $("shop-body").innerHTML = `<div class="card">${list.length ? list.map(d => `<div class="sale"><div class="inv-top"><b>${esc(d.title)}</b><span class="hint" style="font-size:12.5px">${d.when}</span></div>
