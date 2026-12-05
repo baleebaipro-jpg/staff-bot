@@ -2611,6 +2611,87 @@ PAGE = r"""<!doctype html>
   .tabbar button.on svg { filter: drop-shadow(0 0 8px rgba(167,139,250,.8)); }
   body.has-tabs .wrap { padding-bottom: 110px; }
   body.has-tabs .toast { bottom: 96px; }
+
+  /* ===== RADI ERP — стиль Apple (цвета прежние, фиолетовые). Только в разделе ERP: body.erp-ui ===== */
+  body.erp-ui { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Inter, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; letter-spacing: -.012em; font-variant-numeric: tabular-nums; background: #07060e; }
+  body.erp-ui::before { background: radial-gradient(520px 380px at 100% -8%, rgba(124,58,237,.34), transparent 70%),
+    radial-gradient(480px 420px at -12% 108%, rgba(91,33,182,.26), transparent 70%), #07060e !important; }
+  body.erp-ui .sh-head { margin: 6px 4px 16px; }
+  body.erp-ui .sh-title { font-size: 34px; font-weight: 700; letter-spacing: -.035em; }
+  body.erp-ui #shop-sub { font-size: 13px !important; color: rgba(235,235,245,.6); font-weight: 500; }
+  body.erp-ui .sh-icon { width: 40px; height: 40px; background: rgba(118,118,128,.24) !important; border: 0; font-size: 20px; color: #c4b5fd;
+    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
+  body.erp-ui #view-shop .card, body.erp-ui .sheet .card { background: rgba(30,26,52,.55); border: .5px solid rgba(255,255,255,.09); border-radius: 22px;
+    box-shadow: inset 0 .5px 0 rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.28); -webkit-backdrop-filter: saturate(170%) blur(24px); backdrop-filter: saturate(170%) blur(24px); }
+  body.erp-ui #view-shop button.card, body.erp-ui .sheet button.card { transition: transform .18s cubic-bezier(.2,.8,.2,1), background .2s; }
+  body.erp-ui #view-shop button.card:active, body.erp-ui .sheet button.card:active, body.erp-ui .btn:active { transform: scale(.97); }
+  body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { letter-spacing: -.02em; }
+  body.erp-ui .hint { color: rgba(235,235,245,.58); }
+  body.erp-ui .kv { border-top: .5px solid rgba(255,255,255,.08); padding: 12px 0; }
+  body.erp-ui .kv span { color: rgba(235,235,245,.72); }
+  body.erp-ui .big-sum { font-weight: 700; letter-spacing: -.03em; color: #fff; }
+  body.erp-ui .big-sum small { font-weight: 600; font-size: 16px; }
+  body.erp-ui .tx-a { color: #c4b5fd; font-weight: 600; }
+  body.erp-ui .tx, body.erp-ui .sale { border-top: .5px solid rgba(255,255,255,.08); }
+  body.erp-ui .tx-date { font-size: 20px; font-weight: 700; letter-spacing: -.02em; margin: 20px 6px 8px; }
+  body.erp-ui .pill { background: rgba(118,118,128,.22); font-weight: 500; }
+  body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
+  body.erp-ui .btn-main { background: linear-gradient(180deg, #9b74ff, #7c3aed); box-shadow: 0 6px 18px rgba(124,58,237,.35), inset 0 .5px 0 rgba(255,255,255,.35); }
+  body.erp-ui .btn-soft { background: rgba(118,118,128,.24); border: 0; }
+  body.erp-ui .bottom-bar { background: linear-gradient(to top, #07060e 72%, rgba(7,6,14,0)); }
+  body.erp-ui .bottom-bar .btn-soft { background: rgba(118,118,128,.28) !important; }
+  body.erp-ui #view-shop input, body.erp-ui #view-shop select, body.erp-ui #view-shop textarea,
+  body.erp-ui .sheet input, body.erp-ui .sheet select, body.erp-ui .sheet textarea { background: rgba(118,118,128,.2); border: 0; border-radius: 12px; }
+  body.erp-ui #view-shop input:focus, body.erp-ui .sheet input:focus, body.erp-ui .sheet textarea:focus { box-shadow: 0 0 0 2px rgba(155,116,255,.7); outline: none; }
+  body.erp-ui .seg { background: rgba(118,118,128,.24); border: 0; border-radius: 10px; padding: 2px; }
+  body.erp-ui .seg button { border-radius: 8px; padding: 8px 6px; font-weight: 600; font-size: 13.5px; color: rgba(235,235,245,.85); transition: background .25s, color .25s; }
+  body.erp-ui .seg button.on { background: #7c3aed; color: #fff; box-shadow: 0 3px 8px rgba(0,0,0,.3), inset 0 .5px 0 rgba(255,255,255,.25); }
+  body.erp-ui .chips button { border: 0; background: rgba(118,118,128,.22); font-weight: 600; padding: 8px 14px; }
+  body.erp-ui .chips button.on { background: #7c3aed; color: #fff; }
+  /* строки как в «Настройках» iPhone: цветной квадрат-иконка, название, серое значение и › */
+  body.erp-ui .row-btn { padding: 14px 16px !important; gap: 14px; margin-bottom: 8px; }
+  body.erp-ui .ri, body.erp-ui .mod-h span { width: 32px !important; height: 32px !important; border-radius: 9px; display: grid !important; place-items: center;
+    background: linear-gradient(180deg, #9b74ff, #6d28d9); color: #fff; font-size: 17px; flex: none; box-shadow: inset 0 .5px 0 rgba(255,255,255,.35); }
+  body.erp-ui .ri svg, body.erp-ui .mod-h span svg { width: 19px; height: 19px; }
+  body.erp-ui .row-btn .rt b { font-size: 16px; font-weight: 600; }
+  body.erp-ui .row-btn .rt span { color: rgba(235,235,245,.6); font-weight: 500; }
+  body.erp-ui .row-btn .ra { color: rgba(235,235,245,.45); font-weight: 500; }
+  body.erp-ui .mod-h { border-bottom: .5px solid rgba(255,255,255,.08); }
+  body.erp-ui .mod-h span { width: 38px !important; height: 38px !important; border-radius: 11px; }
+  body.erp-ui .mod-h span svg { width: 22px; height: 22px; }
+  body.erp-ui .mod-h b { font-size: 21px; font-weight: 700; }
+  body.erp-ui .mod-grid button { background: rgba(118,118,128,.16) !important; border: 0 !important; border-radius: 16px !important; box-shadow: none !important;
+    font-weight: 600; font-size: 14.5px; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  body.erp-ui #view-shop .f-ic { width: 44px !important; height: 44px !important; border-radius: 12px !important; color: #fff;
+    box-shadow: inset 0 .5px 0 rgba(255,255,255,.4), 0 6px 16px rgba(124,58,237,.35) !important; }
+  body.erp-ui #view-shop .f-ic svg { width: 24px; height: 24px; }
+  body.erp-ui .pay-tile { border-radius: 18px; border: 1px solid rgba(255,255,255,.08) !important; background: rgba(118,118,128,.14) !important; }
+  body.erp-ui .pay-tile .pi { width: 40px; height: 40px; margin: 0 auto 8px; border-radius: 11px; display: grid; place-items: center;
+    background: rgba(155,116,255,.2); color: #c4b5fd; font-size: 22px; }
+  body.erp-ui .pay-tile .pi svg { width: 23px; height: 23px; }
+  body.erp-ui .pay-tile.on { border-color: #9b74ff !important; background: rgba(124,58,237,.22) !important; box-shadow: 0 0 0 3px rgba(124,58,237,.18); }
+  body.erp-ui .pay-tile.on .pi { background: linear-gradient(180deg, #9b74ff, #6d28d9); color: #fff; }
+  /* нижняя панель — стекло, как на iPhone */
+  body.erp-ui #shop-nav { background: rgba(22,18,40,.62); border: .5px solid rgba(255,255,255,.1); border-radius: 28px;
+    -webkit-backdrop-filter: saturate(180%) blur(30px); backdrop-filter: saturate(180%) blur(30px); box-shadow: 0 10px 30px rgba(0,0,0,.45); padding: 6px; }
+  body.erp-ui #shop-nav button { color: rgba(235,235,245,.55); font-size: 10.5px; font-weight: 600; border-radius: 22px; padding: 7px 2px 6px; transition: color .2s, background .2s; }
+  body.erp-ui #shop-nav button.on { color: #fff; background: rgba(124,58,237,.32); }
+  body.erp-ui #shop-nav button.on svg { filter: none; }
+  body.erp-ui #shop-nav svg { width: 25px; height: 25px; }
+  /* окна снизу — как на iPhone: «ручка» сверху, стекло, плавный выезд */
+  body.erp-ui .sheet-bg { background: rgba(0,0,0,.45); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+  body.erp-ui .sheet { background: rgba(28,24,46,.86); border-top: .5px solid rgba(255,255,255,.14); border-radius: 30px 30px 0 0; padding-top: 26px;
+    -webkit-backdrop-filter: saturate(180%) blur(30px); backdrop-filter: saturate(180%) blur(30px); position: relative; animation: erpSheet .38s cubic-bezier(.2,.9,.25,1); }
+  body.erp-ui .sheet::before { content: ""; position: absolute; top: 9px; left: 50%; width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: rgba(235,235,245,.3); }
+  body.erp-ui .sheet h3 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+  @keyframes erpSheet { from { transform: translateY(40%); opacity: .4; } to { transform: none; opacity: 1; } }
+  body.erp-ui #shop-body > * { animation: erpIn .35s cubic-bezier(.2,.8,.2,1) both; }
+  body.erp-ui #shop-body > *:nth-child(2) { animation-delay: .03s; } body.erp-ui #shop-body > *:nth-child(3) { animation-delay: .06s; }
+  body.erp-ui #shop-body > *:nth-child(n+4) { animation-delay: .09s; }
+  @keyframes erpIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  body.erp-ui .wsel { background: rgba(118,118,128,.24); }
+  body.erp-ui .cl-ava { background: linear-gradient(180deg, #9b74ff, #6d28d9); box-shadow: 0 10px 26px rgba(124,58,237,.4); }
 </style>
 </head>
 <body>
@@ -3534,6 +3615,7 @@ function show(v, refresh = false) {
   const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
   $("tabbar").classList.toggle("hidden", !tabs);
   $("shop-nav").classList.toggle("hidden", v !== "shop");
+  document.body.classList.toggle("erp-ui", v === "shop");  // стиль Apple — только в разделе ERP
   document.body.classList.toggle("has-tabs", tabs || v === "shop");
   document.querySelectorAll("#tabbar [data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === v));
   if (!same) {
@@ -5552,6 +5634,48 @@ const cartCount = () => (cart.items || []).reduce((a, x) => a + x.qty, 0) + cart
 const cartTotal = () => cart.parts.reduce((a, x) => a + x, 0) + snum(cart.amount) + cartItemsSum();
 const cartDiscount = () => cart.discount_mode === "pct" ? cartTotal() * snum(cart.discount_value) / 100 : snum(cart.discount_value);
 const cartToPay = () => Math.max(0, cartTotal() - cartDiscount());
+/* RADI ERP: тонкие линейные иконки (как SF Symbols на iPhone) вместо смайликов — в строках, плитках, меню, оплатах */
+const _sv = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ERP_ICONS = {
+  person: _sv('<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.9-3.7 3.7-5.6 7.2-5.6s6.3 1.9 7.2 5.6"/>'),
+  pin: _sv('<path d="M12 21s-6.5-5.6-6.5-11A6.5 6.5 0 0 1 18.5 10c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>'),
+  seller: _sv('<circle cx="12" cy="7.5" r="3.3"/><path d="M5 20c.8-3.4 3.6-5.3 7-5.3s6.2 1.9 7 5.3"/><path d="M12 14.7l-1.3 2.3 1.3 3 1.3-3z"/>'),
+  percent: _sv('<path d="M18.5 5.5l-13 13"/><circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="17" r="2.3"/>'),
+  tag: _sv('<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.4 1.4 0 0 1 0 2l-6.2 6.2a1.4 1.4 0 0 1-2 0z"/><circle cx="8" cy="8" r="1.4"/>'),
+  gift: _sv('<rect x="3.5" y="8.5" width="17" height="4" rx="1"/><path d="M5 12.5V20h14v-7.5M12 8.5V20M12 8.5C10.2 4.6 6.6 5 7.2 7.3c.3 1 2 1.2 4.8 1.2zm0 0c1.8-3.9 5.4-3.5 4.8-1.2-.3 1-2 1.2-4.8 1.2z"/>'),
+  star: _sv('<path d="M12 3.6l2.5 5.3 5.8.7-4.3 4 1.1 5.7L12 16.5l-5.1 2.8L8 13.6l-4.3-4 5.8-.7z"/>'),
+  sparkles: _sv('<path d="M10 3.5l1.6 4.6 4.6 1.6-4.6 1.6L10 16l-1.6-4.7-4.6-1.6 4.6-1.6zM17.5 13.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>'),
+  swap: _sv('<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>'),
+  note: _sv('<path d="M14.5 4.5l5 5L9 20H4v-5z"/><path d="M12.5 6.5l5 5"/>'),
+  chart: _sv('<path d="M4 20h16"/><rect x="5.5" y="11" width="3" height="6.5" rx="1"/><rect x="10.5" y="6.5" width="3" height="11" rx="1"/><rect x="15.5" y="9" width="3" height="8.5" rx="1"/>'),
+  cash: _sv('<rect x="2.8" y="6.5" width="18.4" height="11" rx="2.2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.3 9.5v.01M17.7 14.5v.01"/>'),
+  receipt: _sv('<path d="M6 3.5h12v17l-2.5-1.6L13 20.5l-2.5-1.6L8 20.5 6 19.2z"/><path d="M9 8.5h6M9 12h6M9 15.5h3.5"/>'),
+  cart: _sv('<path d="M3 4h2.4l2.1 10.2a1.6 1.6 0 0 0 1.6 1.3h8.3a1.6 1.6 0 0 0 1.6-1.2L20.5 7.5H6.2"/><circle cx="9.5" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>'),
+  gear: _sv('<circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9a7.7 7.7 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.7 7.7 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.3-.9a7.7 7.7 0 0 0 2.6 1.5l.5 2.5h4l.5-2.5a7.7 7.7 0 0 0 2.6-1.5l2.3.9 2-3.4z"/>'),
+  card: _sv('<rect x="2.8" y="5.5" width="18.4" height="13" rx="2.4"/><path d="M2.8 10h18.4M6.5 14.5h3.5"/>'),
+  phone: _sv('<rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6"/><path d="M10.5 18h3"/>'),
+  arrows: _sv('<path d="M7 4.5L3.5 8 7 11.5M3.5 8h13M17 12.5l3.5 3.5-3.5 3.5M20.5 16h-13"/>'),
+  installment: _sv('<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>'),
+  doc: _sv('<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M9.5 12.5h5M9.5 16h5"/>'),
+  cake: _sv('<path d="M4.5 20.5h15v-6.3a2 2 0 0 0-2-2h-11a2 2 0 0 0-2 2z"/><path d="M4.5 16c2.5 1.6 5 1.6 7.5 0s5-1.6 7.5 0M12 12.2V9M12 6.2v.3"/>'),
+  snow: _sv('<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5L12 6.5l2.5-2M9.5 19.5L12 17.5l2.5 2"/>'),
+  grid: _sv('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>'),
+  people: _sv('<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.7-3.1 2.8-4.8 5.5-4.8s4.8 1.7 5.5 4.8"/><circle cx="16.5" cy="9.5" r="2.6"/><path d="M16 14.6c2.4 0 4 1.4 4.6 4.1"/>'),
+};
+const ERP_EMOJI = {"👤": "person", "📍": "pin", "🧑‍💼": "seller", "％": "percent", "%": "percent", "🏷": "tag", "🏷️": "tag", "🎁": "gift", "⭐": "star",
+  "🎀": "sparkles", "🔁": "swap", "📝": "note", "📊": "chart", "💵": "cash", "🧾": "receipt", "🛒": "cart", "⚙️": "gear", "💳": "card", "📱": "phone",
+  "🟣": "installment", "🎂": "cake", "🧊": "snow", "📈": "chart", "🏪": "pin", "👥": "people", "🔄": "arrows"};
+function erpIcons(root) {
+  if (!document.body.classList.contains("erp-ui") || !root || !root.querySelectorAll) return;
+  root.querySelectorAll(".ri, .f-ic, .mod-h span, .pay-tile .pi").forEach(el => {
+    if (el.firstElementChild) return;
+    const k = ERP_EMOJI[el.textContent.trim()]; if (k) el.innerHTML = ERP_ICONS[k];
+  });
+}
+["shop-body", "inv-sheet"].forEach(id => new MutationObserver(() => erpIcons($(id))).observe($(id), {childList: true, subtree: true}));
+/* лёгкая вибрация на нажатия — как на iPhone */
+document.addEventListener("click", e => { if (!document.body.classList.contains("erp-ui")) return;
+  if (e.target.closest("button, .tx, [data-cid], [data-debt], [data-tile], label.sw")) try { tg.HapticFeedback.impactOccurred("light"); } catch (x) {} }, true);
 /* Скорость (как в BILLZ): экран сразу рисуется из уже загруженного, свежие данные приходят тихо в фоне;
    в приложении RADI ERP последние данные хранятся в телефоне — при запуске экран появляется мгновенно. */
 const ERP_CACHE = "radi_erp_state";
