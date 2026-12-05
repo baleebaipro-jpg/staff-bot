@@ -31,9 +31,10 @@ ASSIGN_MODES = {
     "manual": "Назначает руководитель",
 }
 TIMEOUT_ACTIONS = {"keep": "остаётся у менеджера", "queue": "уходит в общие «Новые»", "notify": "уведомление руководителю"}
-FUNNEL_MIN = 1
-FUNNEL_MAX = 10
-FUNNELS_DEFAULT = ["Новые", "Повторные", "Постоянные"]
+FUNNELS = ["Новые", "Повторные", "Постоянные"]   # воронки — категории клиента (фиксированные)
+FUNNEL_COUNT = len(FUNNELS)
+STAGE_MAX = 10                                     # этапов в каждой воронке — до 10, задаёт руководитель
+STAGES_DEFAULT = ["Новый"]                         # по умолчанию один этап
 DEFAULTS = {"perms": {k: False for k in PERMS}, "whitelist": [], "keepalive": True,
             "assign_mode": "first", "unassigned_visible": True, "timeout_min": 0, "timeout_action": "keep"}
 
@@ -56,10 +57,11 @@ def init() -> None:
                 staff_uid INTEGER PRIMARY KEY, login TEXT UNIQUE, pass_hash TEXT, salt TEXT,
                 number_id INTEGER, created_at TEXT, created_by INTEGER);
             CREATE TABLE IF NOT EXISTS msgr_chat_funnel(
-                staff_uid INTEGER, peer INTEGER, idx INTEGER, at TEXT, PRIMARY KEY(staff_uid, peer));
+                staff_uid INTEGER, peer INTEGER, idx INTEGER, stage INTEGER DEFAULT 1, at TEXT,
+                PRIMARY KEY(staff_uid, peer));
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
-                           ("msgr_staff", "funnels")):
+                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col == 'funnels' else 'INTEGER'}")
 
@@ -310,61 +312,98 @@ def mgr_login(login: str, password: str, login_token: str, device_name: str = ""
     return out
 
 
-def funnel_stages() -> list:
-    """Общие этапы сделки компании (1–10). Один пайплайн на всех: задаёт руководитель."""
+def funnels() -> list:
+    """Воронки (категории клиента) — фиксированные."""
+    return list(FUNNELS)
+
+
+def _clamp_funnel(f) -> int:
+    try:
+        f = int(f or 1)
+    except Exception:  # noqa: BLE001
+        f = 1
+    return max(1, min(FUNNEL_COUNT, f))
+
+
+def stages_all() -> dict:
+    """Этапы по воронкам: {"1": [...], "2": [...], "3": [...]}. До 10 на воронку, задаёт руководитель."""
     with core.db() as c:
         r = c.execute("SELECT value FROM msgr_kv WHERE key='funnel_stages'").fetchone()
     try:
-        names = json.loads(r["value"]) if r and r["value"] else None
+        data = json.loads(r["value"]) if r and r["value"] else {}
     except Exception:  # noqa: BLE001
-        names = None
-    if not names or not isinstance(names, list):
-        return list(FUNNELS_DEFAULT)
-    out = [str(n).strip()[:30] for n in names if str(n).strip()][:FUNNEL_MAX]
-    return out or list(FUNNELS_DEFAULT)
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    out = {}
+    for f in range(1, FUNNEL_COUNT + 1):
+        names = data.get(str(f))
+        clean = [str(n).strip()[:30] for n in names if str(n).strip()][:STAGE_MAX] if isinstance(names, list) else []
+        out[str(f)] = clean or list(STAGES_DEFAULT)
+    return out
 
 
-def set_funnel_stages(names) -> dict:
-    """Руководитель задаёт этапы (от 1 до 10). Пустые имена отбрасываются."""
-    out = [str(n).strip()[:30] for n in (names or []) if str(n).strip()][:FUNNEL_MAX]
-    if not out:
-        out = list(FUNNELS_DEFAULT)
+def stages(funnel_idx: int) -> list:
+    return stages_all().get(str(_clamp_funnel(funnel_idx)), list(STAGES_DEFAULT))
+
+
+def set_stages(funnel_idx: int, names) -> dict:
+    """Руководитель задаёт этапы одной воронки (1–10)."""
+    f = _clamp_funnel(funnel_idx)
+    clean = [str(n).strip()[:30] for n in (names or []) if str(n).strip()][:STAGE_MAX]
+    if not clean:
+        clean = list(STAGES_DEFAULT)
+    data = stages_all()
+    data[str(f)] = clean
     with core.db() as c:
         c.execute("INSERT INTO msgr_kv(key, value) VALUES('funnel_stages', ?) "
                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                  (json.dumps(out, ensure_ascii=False),))
-    return {"ok": True, "stages": out}
-
-
-def funnel_count() -> int:
-    return len(funnel_stages())
-
-
-def funnel_names(staff_uid: int = 0) -> list:
-    """Совместимость: названия воронок — теперь общие этапы компании (аргумент игнорируется)."""
-    return funnel_stages()
+                  (json.dumps(data, ensure_ascii=False),))
+    return {"ok": True, "funnel": f, "stages": clean}
 
 
 def chat_funnels(staff_uid: int) -> dict:
     with core.db() as c:
         rows = c.execute("SELECT peer, idx FROM msgr_chat_funnel WHERE staff_uid=?", (int(staff_uid or 0),)).fetchall()
-    return {str(r["peer"]): int(r["idx"]) for r in rows}
+    return {str(r["peer"]): int(r["idx"] or 1) for r in rows}
 
 
-def set_chat_funnel(dev: dict, peer: int, idx: int) -> dict:
-    """Менеджер перемещает клиента в свою воронку 1/2/3."""
+def chat_stages(staff_uid: int) -> dict:
+    with core.db() as c:
+        rows = c.execute("SELECT peer, stage FROM msgr_chat_funnel WHERE staff_uid=?", (int(staff_uid or 0),)).fetchall()
+    return {str(r["peer"]): int(r["stage"] or 1) for r in rows}
+
+
+def _set_chat(me: int, peer: int, funnel: int, stage: int) -> None:
+    funnel = _clamp_funnel(funnel)
+    stage = max(1, min(STAGE_MAX, int(stage or 1)))
+    with core.db() as c:
+        if funnel <= 1 and stage <= 1:
+            c.execute("DELETE FROM msgr_chat_funnel WHERE staff_uid=? AND peer=?", (me, peer))
+        else:
+            c.execute("INSERT OR REPLACE INTO msgr_chat_funnel(staff_uid, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
+                      (me, peer, funnel, stage, _now()))
+
+
+def set_chat_funnel(dev: dict, peer: int, funnel: int) -> dict:
+    """Менеджер перемещает клиента в воронку 1/2/3 (этап сбрасывается на первый)."""
     me = (dev or {}).get("staff_uid") or 0
     if not me:
         return {"ok": False, "error": "Нет сотрудника."}
-    idx = max(1, min(funnel_count(), int(idx or 1)))
     peer = int(peer or 0)
-    with core.db() as c:
-        if idx <= 1:
-            c.execute("DELETE FROM msgr_chat_funnel WHERE staff_uid=? AND peer=?", (me, peer))
-        else:
-            c.execute("INSERT OR REPLACE INTO msgr_chat_funnel(staff_uid, peer, idx, at) VALUES(?, ?, ?, ?)",
-                      (me, peer, idx, _now()))
-    return {"ok": True, "idx": idx}
+    _set_chat(me, peer, funnel, 1)
+    return {"ok": True, "funnel": _clamp_funnel(funnel)}
+
+
+def set_chat_stage(dev: dict, peer: int, stage: int) -> dict:
+    """Менеджер перемещает клиента на этап внутри его текущей воронки."""
+    me = (dev or {}).get("staff_uid") or 0
+    if not me:
+        return {"ok": False, "error": "Нет сотрудника."}
+    peer = int(peer or 0)
+    cur = chat_funnels(me).get(str(peer), 1)
+    _set_chat(me, peer, cur, stage)
+    return {"ok": True, "stage": max(1, min(STAGE_MAX, int(stage or 1)))}
 
 
 def device(token: str, version: str = ""):
@@ -672,8 +711,10 @@ def assignments_for(dev: dict) -> dict:
             "see_others": sp["see_others"],
             "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
             "others": [r["peer"] for r in rows if r["staff_uid"] != me],
-            "funnels": funnel_stages(),             # общие этапы сделки компании (1–10)
-            "chat_funnels": chat_funnels(me)}       # peer -> номер этапа; остальные мои чаты — этап 1
+            "funnels": funnels(),                   # 3 воронки (категории клиента)
+            "stages": stages_all(),                 # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
+            "chat_funnels": chat_funnels(me),       # peer -> номер воронки (1..3)
+            "chat_stages": chat_stages(me)}         # peer -> номер этапа внутри воронки (1..10)
 
 
 def _on_shift(uid: int) -> bool:
