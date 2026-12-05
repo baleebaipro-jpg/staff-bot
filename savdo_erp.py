@@ -28,8 +28,8 @@ def is_topic(chat: int, thread) -> bool:
 
 
 def company_id() -> int:
-    """Компания ERP для продаж из чата: config.SALE_ERP_COMPANY (название), по умолчанию RADI."""
-    want = str(getattr(config, "SALE_ERP_COMPANY", "RADI") or "RADI").strip().lower()
+    """Компания ERP для продаж из чата: config.SALE_ERP_COMPANY (название), по умолчанию XUPING."""
+    want = str(getattr(config, "SALE_ERP_COMPANY", "XUPING") or "XUPING").strip().lower()
     cos = shop.companies()
     hit = [c for c in cos if (c["title"] or "").strip().lower() == want]
     return (hit or cos or [{"id": 1}])[0]["id"]
@@ -59,6 +59,7 @@ def _nasiya():
 
 def plan(text: str, poster: int = 0) -> dict:
     """Что будет пробито в ERP. Ничего не создаёт."""
+    move_old()
     p = savdo.parse(text)
     p["text"], p["erp"], p["problems"] = text, True, list(p["problems"])
     with shop.company_ctx(company_id()):
@@ -81,6 +82,19 @@ def plan(text: str, poster: int = 0) -> dict:
         p["company"] = next((c["title"] for c in shop.companies() if c["id"] == shop.company()), "")
     p["bonus_add"] = round(p["total"] * savdo.BONUS_PCT / 100) if p.get("bonus") else 0
     return p
+
+
+def move_old() -> None:
+    """Один раз: продажи из этой темы, пробитые не в ту компанию (до выбора XUPING), — перенести в нужную компанию."""
+    if not core.flag_once("savdo_erp_moved_" + str(company_id())):
+        return
+    cid = company_id()
+    with core.db() as c:
+        ids = [int(r["order_id"]) for r in c.execute("SELECT order_id, plan FROM chat_sales WHERE status='ok' AND order_id<>''")
+               if '"erp": true' in (r["plan"] or "") and str(r["order_id"]).isdigit()]
+        pt = c.execute("SELECT id FROM shop_points WHERE company_id=? AND active=1 ORDER BY id LIMIT 1", (cid,)).fetchone()
+        for sid in ids:
+            c.execute("UPDATE shop_sales SET company_id=?, point_id=? WHERE id=? AND company_id<>?", (cid, pt["id"] if pt else None, sid, cid))
 
 
 def can_run(p: dict) -> bool:

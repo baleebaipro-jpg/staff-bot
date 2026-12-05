@@ -1165,6 +1165,8 @@ def _periodic_sync() -> list:
     try:
         import savdo
         savdo.warm()  # справочники BILLZ для продаж из чата — заранее, в фоне
+        import savdo_erp
+        savdo_erp.move_old()  # один раз: продажи из темы ERP — в компанию SALE_ERP_COMPANY
     except Exception:
         logging.exception("Справочники продаж")
     try:
