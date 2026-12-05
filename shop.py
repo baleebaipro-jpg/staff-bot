@@ -65,6 +65,8 @@ def init() -> None:
                               ("shop_pay_types", "billz_id", "TEXT")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
+                  "barcode TEXT, price REAL, qty REAL)")
         c.execute("CREATE TABLE IF NOT EXISTS shop_logins(user_id INTEGER PRIMARY KEY, login TEXT UNIQUE COLLATE NOCASE, "
                   "salt TEXT, hash TEXT, fails INTEGER DEFAULT 0, locked_until TEXT, set_at TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS shop_drafts(id INTEGER PRIMARY KEY, cashier_id INTEGER, data TEXT, title TEXT, "
@@ -74,6 +76,8 @@ def init() -> None:
                 c.execute("INSERT INTO shop_pay_types(title, icon, kind, sort) VALUES(?, ?, ?, ?)", (t, ic, k, i))
         if not c.execute("SELECT 1 FROM shop_points").fetchone():
             c.execute("INSERT INTO shop_points(title, address) VALUES('Основной магазин', '')")
+    import catalog  # каталог товаров (копия BILLZ) — в отдельном файле базы
+    catalog.init()
 
 
 # ---------- настройки ----------
@@ -457,6 +461,15 @@ def create_sale(uid: int, d: dict):
         disc_val = _num(d.get("discount_value"))
     except (TypeError, ValueError):
         return False, "Проверьте скидку.", None
+    items = []  # товары из каталога в чеке (сумма товаров входит в amount)
+    for it in (d.get("items") or [])[:200]:
+        try:
+            items.append({"id": str(it.get("id") or "")[:64], "name": str(it.get("name") or "")[:200], "sku": str(it.get("sku") or "")[:64],
+                          "barcode": str(it.get("barcode") or "")[:64], "price": _num(it.get("price")), "qty": _num(it.get("qty")) or 1})
+        except (TypeError, ValueError, AttributeError):
+            return False, "Проверьте товары в корзине.", None
+    if any(it["price"] < 0 or it["qty"] <= 0 for it in items) or sum(it["price"] * it["qty"] for it in items) > amount + 0.5:
+        return False, "Проверьте товары в корзине.", None
     discount = round(amount * disc_val / 100, 2) if d.get("discount_mode") == "pct" else disc_val
     if discount < 0 or discount > amount:
         return False, "Скидка не может быть больше суммы.", None
@@ -513,6 +526,9 @@ def create_sale(uid: int, d: dict):
              str(d.get("note") or "")[:300], now.strftime(core.FMT), discount)).lastrowid
         for t, a in pays:
             c.execute("INSERT INTO shop_sale_pay(sale_id, pay_type_id, amount) VALUES(?, ?, ?)", (sid, t, a))
+        for it in items:
+            c.execute("INSERT INTO shop_sale_items(sale_id, product_id, name, sku, barcode, price, qty) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                      (sid, it["id"], it["name"], it["sku"], it["barcode"], it["price"], it["qty"]))
         if spent:
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'spend', ?, ?)",
                       (cid, -spent, sid, now.strftime(core.FMT)))
@@ -602,6 +618,10 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         for r in c.execute("SELECT sp.*, t.title, t.icon FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
                            "WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows) if rows else "SELECT 1 WHERE 0"):
             pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"]})
+        items = {}
+        if rows:
+            for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows)):
+                items.setdefault(r["sale_id"], []).append({"name": r["name"], "sku": r["sku"], "price": r["price"], "qty": r["qty"]})
     out = []
     q = str(q or "").strip().lower()
     for r in rows:
@@ -612,6 +632,7 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         r["seller"] = core.name(r["seller_id"]) if r["seller_id"] else "—"
         r["cashier"] = core.name(r["cashier_id"]) if r["cashier_id"] else "—"
         r["pays"] = pays.get(r["id"], [])
+        r["items"] = items.get(r["id"], [])
         r["time"] = r["created_at"][11:16]
         r["date"] = r["created_at"][8:10] + "." + r["created_at"][5:7] + "." + r["created_at"][:4]
         if q and q not in f"{r['id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} {r['cashier']}".lower():
@@ -871,6 +892,12 @@ def unfreeze(uid: int, bonus_id: int):
 # ---------- ежедневно: напоминания о разморозке и сгорание баллов ----------
 
 def daily() -> None:
+    try:
+        import catalog
+        catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.exception("Каталог BILLZ")
     t = core.now()
     if not core.flag_once(f"shop_daily:{t:%Y-%m-%d}"):
         return
