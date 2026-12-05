@@ -269,11 +269,9 @@ def notify_sale(sid: int) -> None:
         return
 
     async def send():
-        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-        for uid, lang, text, url in msgs:  # чек — кнопкой под сообщением, без длинной ссылки
+        for uid, lang, text, _url_ in msgs:  # без чека — только текст
             try:
-                kb = InlineKeyboardMarkup([[InlineKeyboardButton(T[lang]["check_btn"], url=url)]]) if url.startswith("http") else None
-                await app.bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=kb)
+                await app.bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True)
             except Exception as e:  # noqa: BLE001
                 logging.warning("ERP тест-бот: не отправилось %s: %s", uid, e)
     asyncio.run_coroutine_threadsafe(send(), loop)
