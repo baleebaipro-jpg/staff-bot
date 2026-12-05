@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 from datetime import datetime, timedelta
 
 import config
@@ -80,8 +81,24 @@ def init() -> None:
         if not c.execute("SELECT 1 FROM shop_pay_types").fetchone():
             for i, (t, ic, k) in enumerate(DEFAULT_PAY_TYPES):
                 c.execute("INSERT INTO shop_pay_types(title, icon, kind, sort) VALUES(?, ?, ?, ?)", (t, ic, k, i))
-        if not c.execute("SELECT 1 FROM shop_points").fetchone():
-            c.execute("INSERT INTO shop_points(title, address) VALUES('Основной магазин', '')")
+        # компании (RADI, XUPING …): у каждой свои филиалы (точки), сотрудники с доступами и продажи
+        c.execute("CREATE TABLE IF NOT EXISTS shop_companies(id INTEGER PRIMARY KEY, title TEXT, active INTEGER DEFAULT 1, "
+                  "sort INTEGER DEFAULT 0)")
+        if not c.execute("SELECT 1 FROM shop_companies").fetchone():  # всё, что было до компаний, — XUPING
+            c.execute("INSERT INTO shop_companies(id, title, sort) VALUES(1, 'XUPING', 2)")
+            c.execute("INSERT INTO shop_companies(id, title, sort) VALUES(2, 'RADI', 1)")
+        for tbl in ("shop_points", "shop_sales", "shop_drafts"):
+            if "company_id" not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
+                c.execute(f"ALTER TABLE {tbl} ADD COLUMN company_id INTEGER DEFAULT 1")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_access(user_id INTEGER, company_id INTEGER, role TEXT, point_id INTEGER, "
+                  "kpi_pct REAL DEFAULT 0, senior_id INTEGER, senior_pct REAL DEFAULT 0, perms TEXT DEFAULT '[]', "
+                  "PRIMARY KEY(user_id, company_id))")
+        if not c.execute("SELECT 1 FROM shop_access").fetchone():  # прежние доступы — в XUPING
+            c.execute("INSERT OR IGNORE INTO shop_access(user_id, company_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
+                      "SELECT user_id, 1, role, point_id, kpi_pct, senior_id, senior_pct, perms FROM shop_staff")
+        for co in c.execute("SELECT id, title FROM shop_companies").fetchall():  # у каждой компании — хотя бы один филиал
+            if not c.execute("SELECT 1 FROM shop_points WHERE company_id=?", (co["id"],)).fetchone():
+                c.execute("INSERT INTO shop_points(title, address, company_id) VALUES('Основной магазин', '', ?)", (co["id"],))
     import catalog  # каталог товаров (копия BILLZ) — в отдельном файле базы
     catalog.init()
     import erp_clients  # долги и погашения
@@ -120,13 +137,67 @@ def save_settings(data: dict):
 
 # ---------- сотрудники, роли, права ----------
 
+# ---------- компании ----------
+# Текущая компания — на время одного запроса (кабинет присылает её в заголовке X-Co, см. webapp.bind_company).
+# Без запроса (фоновые задачи) — компания 1 (XUPING).
+_ctx = threading.local()
+BILLZ_COMPANY = 1  # BILLZ подключён у XUPING
+
+
+def set_company(req) -> None:
+    """Начало запроса: какую компанию просит кабинет (ещё не проверено)."""
+    try:
+        _ctx.req = int(req or 0) or None
+    except (TypeError, ValueError):
+        _ctx.req = None
+    _ctx.co = None
+
+
+def company() -> int:
+    return getattr(_ctx, "co", None) or getattr(_ctx, "req", None) or 1
+
+
+def companies(uid=None) -> list:
+    """Компании: все (uid не указан или владелец) или те, где у сотрудника есть доступ."""
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_companies WHERE active=1 ORDER BY sort, id")]
+        if uid is None or core.is_admin(uid):
+            return rows
+        mine = {r[0] for r in c.execute("SELECT company_id FROM shop_access WHERE user_id=?", (uid,))}
+    return [r for r in rows if r["id"] in mine]
+
+
+def bind_company(uid) -> int:
+    """Проверить запрошенную компанию: можно только ту, где у сотрудника есть доступ; иначе — первая доступная."""
+    ids = [r["id"] for r in companies(uid)]
+    req = getattr(_ctx, "req", None)
+    _ctx.co = req if req in ids else (ids[0] if ids else 1)
+    return _ctx.co
+
+
+def save_company(cid, title, active=True):
+    title = str(title or "").strip()[:60]
+    if not title:
+        return False, "Введите название компании."
+    with core.db() as c:
+        if cid:
+            if not active and c.execute("SELECT COUNT(*) FROM shop_companies WHERE active=1 AND id<>?", (int(cid),)).fetchone()[0] == 0:
+                return False, "Нужна хотя бы одна компания."
+            c.execute("UPDATE shop_companies SET title=?, active=? WHERE id=?", (title, int(bool(active)), int(cid)))
+        else:
+            cid = c.execute("INSERT INTO shop_companies(title, sort) VALUES(?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM shop_companies))",
+                            (title,)).lastrowid
+            c.execute("INSERT INTO shop_points(title, address, company_id) VALUES('Основной магазин', '', ?)", (cid,))
+    return True, f"Компания «{title}» сохранена"
+
+
 def staff_row(uid: int) -> dict:
-    """Роль сотрудника в ERP. Руководитель бота — всегда владелец."""
+    """Роль сотрудника в ERP в текущей компании. Руководитель бота — всегда владелец."""
     if core.is_admin(uid):
         return {"user_id": uid, "role": "owner", "point_id": None, "kpi_pct": 0, "senior_id": None, "senior_pct": 0,
                 "perms": sorted(PERMS)}
     with core.db() as c:
-        r = c.execute("SELECT * FROM shop_staff WHERE user_id=?", (uid,)).fetchone()
+        r = c.execute("SELECT * FROM shop_access WHERE user_id=? AND company_id=?", (uid, company())).fetchone()
     if not r:
         return {}
     d = dict(r)
@@ -139,18 +210,25 @@ def can(uid: int, perm: str) -> bool:
 
 
 def has_access(uid: int) -> bool:
-    return bool(staff_row(uid))
+    """Есть ли доступ к ERP хотя бы в одной компании (вход в приложение)."""
+    if core.is_admin(uid):
+        return True
+    with core.db() as c:
+        return bool(c.execute("SELECT 1 FROM shop_access WHERE user_id=?", (uid,)).fetchone())
 
 
 def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, senior_pct, perms):
     if not core.employee(uid):
         return False, "Сотрудник не найден."
     if role == "none":
+        co = company()
         with core.db() as c:
-            c.execute("DELETE FROM shop_staff WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM shop_access WHERE user_id=? AND company_id=?", (uid, co))
+            c.execute("UPDATE shop_access SET senior_id=NULL WHERE senior_id=? AND company_id=?", (uid, co))
+            if c.execute("SELECT 1 FROM shop_access WHERE user_id=?", (uid,)).fetchone():  # в другой компании доступ остался
+                return True, f"{core.name(uid)}: доступ к этой компании закрыт"
             c.execute("DELETE FROM shop_logins WHERE user_id=?", (uid,))
             c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform LIKE 'erp%'", (uid,))
-            c.execute("UPDATE shop_staff SET senior_id=NULL WHERE senior_id=?", (uid,))
             import staff_text as st
             c.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, 'staff_kb', 'staff')",
                       (uid, st.s(core.staff_lang(uid), "shop_closed")))
@@ -161,6 +239,8 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
         kpi_pct, senior_pct = float(kpi_pct or 0), float(senior_pct or 0)
         point_id = int(point_id) if point_id else None
         senior_id = int(senior_id) if senior_id else None
+        if point_id and point_id not in {p["id"] for p in points()}:
+            return False, "Этот филиал — в другой компании."
     except (TypeError, ValueError):
         return False, "Проверьте числа."
     if not (0 <= kpi_pct <= 100 and 0 <= senior_pct <= 100):
@@ -177,9 +257,9 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
         s = (staff_row(s) or {}).get("senior_id")
     perms = sorted(p for p in (perms or []) if p in PERMS)
     with core.db() as c:
-        had = c.execute("SELECT role FROM shop_staff WHERE user_id=?", (uid,)).fetchone()
-        c.execute("INSERT OR REPLACE INTO shop_staff(user_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
-                  "VALUES(?, ?, ?, ?, ?, ?, ?)", (uid, role, point_id, kpi_pct, senior_id, senior_pct, json.dumps(perms)))
+        had = c.execute("SELECT role FROM shop_access WHERE user_id=?", (uid,)).fetchone()
+        c.execute("INSERT OR REPLACE INTO shop_access(user_id, company_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
+                  "VALUES(?, ?, ?, ?, ?, ?, ?, ?)", (uid, company(), role, point_id, kpi_pct, senior_id, senior_pct, json.dumps(perms)))
         if not had or had["role"] != role:  # сотруднику — сообщение и новая клавиатура с кнопкой «🧾 Продажи»
             import staff_text as st
             L = core.staff_lang(uid)
@@ -190,7 +270,7 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
 
 def staff_list() -> list:
     with core.db() as c:
-        rows = {r["user_id"]: dict(r) for r in c.execute("SELECT * FROM shop_staff")}
+        rows = {r["user_id"]: dict(r) for r in c.execute("SELECT * FROM shop_access WHERE company_id=?", (company(),))}
         logins = {r["user_id"]: r["login"] for r in c.execute("SELECT user_id, login FROM shop_logins")}
     out = []
     for uid in config.EMPLOYEES:
@@ -271,14 +351,15 @@ def check_login(login: str, password: str):
 def team_of(uid: int) -> list:
     """Прямые помощники старшего."""
     with core.db() as c:
-        return [r["user_id"] for r in c.execute("SELECT user_id FROM shop_staff WHERE senior_id=?", (uid,))]
+        return [r["user_id"] for r in c.execute("SELECT user_id FROM shop_access WHERE senior_id=? AND company_id=?", (uid, company()))]
 
 
 # ---------- точки и типы оплаты ----------
 
 def points(active_only=False) -> list:
     with core.db() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM shop_points" + (" WHERE active=1" if active_only else "") + " ORDER BY id")]
+        return [dict(r) for r in c.execute("SELECT * FROM shop_points WHERE company_id=?" + (" AND active=1" if active_only else "")
+                                           + " ORDER BY id", (company(),))]
 
 
 def save_point(pid, title, address, active=True):
@@ -287,10 +368,10 @@ def save_point(pid, title, address, active=True):
         return False, "Введите название точки."
     with core.db() as c:
         if pid:
-            c.execute("UPDATE shop_points SET title=?, address=?, active=? WHERE id=?",
-                      (title, str(address or "")[:200], int(bool(active)), int(pid)))
+            c.execute("UPDATE shop_points SET title=?, address=?, active=? WHERE id=? AND company_id=?",
+                      (title, str(address or "")[:200], int(bool(active)), int(pid), company()))
         else:
-            c.execute("INSERT INTO shop_points(title, address) VALUES(?, ?)", (title, str(address or "")[:200]))
+            c.execute("INSERT INTO shop_points(title, address, company_id) VALUES(?, ?, ?)", (title, str(address or "")[:200], company()))
     return True, f"Точка «{title}» сохранена"
 
 
@@ -581,7 +662,7 @@ def create_sale(uid: int, d: dict):
     point_id = staff_row(seller).get("point_id") or me.get("point_id")
     if not point_id:
         with core.db() as c:
-            r = c.execute("SELECT id FROM shop_points WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+            r = c.execute("SELECT id FROM shop_points WHERE active=1 AND company_id=? ORDER BY id LIMIT 1", (company(),)).fetchone()
         point_id = r["id"] if r else None
     types = {t["id"]: t for t in pay_types()}
     if any(t not in types for t, _ in pays):
@@ -626,10 +707,10 @@ def create_sale(uid: int, d: dict):
             raise_msg = f"У клиента только {bal:,.0f} баллов.".replace(",", " ")
             return False, raise_msg, None
         sid = c.execute(
-            "INSERT INTO shop_sales(point_id, cashier_id, seller_id, client_id, amount, points_spent, revenue, loyalty_on, "
+            "INSERT INTO shop_sales(company_id, point_id, cashier_id, seller_id, client_id, amount, points_spent, revenue, loyalty_on, "
             "loyalty_pct, loyalty_amount, bonus_amount, bonus_frozen, exchange, debt_amount, kpi_mode, note, created_at, discount, "
-            "promo, rtoken, debt_due) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (point_id, uid, seller, cid, amount, spent, revenue, int(loyalty_on), pct, loyalty_amount, bonus_amount,
+            "promo, rtoken, debt_due) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (company(), point_id, uid, seller, cid, amount, spent, revenue, int(loyalty_on), pct, loyalty_amount, bonus_amount,
              int(freeze and bonus_amount > 0), int(bool(d.get("exchange"))), debt, "pending" if debt else "now",
              str(d.get("note") or "")[:300], now.strftime(core.FMT), discount, promo["code"] if promo else None,
              secrets.token_urlsafe(12), debt_due if debt else None)).lastrowid
@@ -756,7 +837,8 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         rows = [dict(r) for r in c.execute(
             "SELECT s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point FROM shop_sales s "
             "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
-            "WHERE substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT ?", (day_from, day_to, limit))]
+            "WHERE s.company_id=? AND substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT ?",
+            (company(), day_from, day_to, limit))]
         pays = {}
         for r in c.execute("SELECT sp.*, t.title, t.icon FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
                            "WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows) if rows else "SELECT 1 WHERE 0"):
@@ -786,6 +868,8 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
 
 def billz_sales_list(day_from: str = None, day_to: str = None, q: str = "", point_id=None) -> list:
     """Продажи из BILLZ (копия) в том же виде, что и наши, — для транзакций, главной и сверки."""
+    if company() != BILLZ_COMPANY:  # копия BILLZ — это магазины XUPING
+        return []
     t = core.now()
     day_from = day_from or t.strftime("%Y-%m-%d")
     day_to = day_to or day_from
@@ -923,16 +1007,16 @@ def save_draft(uid: int, data: dict, draft_id=None):
                       (json.dumps(data, ensure_ascii=False), title, int(draft_id), uid))
             did = int(draft_id)
         else:
-            did = c.execute("INSERT INTO shop_drafts(cashier_id, data, title, created_at) VALUES(?, ?, ?, ?)",
-                            (uid, json.dumps(data, ensure_ascii=False), title, core.now().strftime(core.FMT))).lastrowid
+            did = c.execute("INSERT INTO shop_drafts(cashier_id, data, title, created_at, company_id) VALUES(?, ?, ?, ?, ?)",
+                            (uid, json.dumps(data, ensure_ascii=False), title, core.now().strftime(core.FMT), company())).lastrowid
     return True, "⏸ Продажа отложена", did
 
 
 def drafts(uid: int) -> list:
     me = staff_row(uid)
     with core.db() as c:
-        rows = c.execute("SELECT * FROM shop_drafts" + ("" if me.get("role") == "owner" else " WHERE cashier_id=?") +
-                         " ORDER BY id DESC", () if me.get("role") == "owner" else (uid,)).fetchall()
+        rows = c.execute("SELECT * FROM shop_drafts WHERE company_id=?" + ("" if me.get("role") == "owner" else " AND cashier_id=?") +
+                         " ORDER BY id DESC", (company(),) if me.get("role") == "owner" else (company(), uid)).fetchall()
     return [{"id": r["id"], "title": r["title"], "data": json.loads(r["data"]), "cashier": core.name(r["cashier_id"]),
              "when": r["created_at"][8:10] + "." + r["created_at"][5:7] + " " + r["created_at"][11:16]} for r in rows]
 
@@ -963,7 +1047,7 @@ def import_from_billz():
             if s.get("deleted_at") or not s.get("name"):
                 continue
             r = c.execute("SELECT id FROM shop_points WHERE billz_id=?", (s["id"],)).fetchone() or next(
-                (x for x in c.execute("SELECT id, title FROM shop_points WHERE billz_id IS NULL").fetchall()
+                (x for x in c.execute("SELECT id, title FROM shop_points WHERE billz_id IS NULL AND company_id=1").fetchall()
                  if (x["title"] or "").strip().lower() == s["name"].strip().lower()), None)
             if r:
                 c.execute("UPDATE shop_points SET title=?, billz_id=?, address=COALESCE(NULLIF(?, ''), address) WHERE id=?",
@@ -973,7 +1057,7 @@ def import_from_billz():
                 np += 1
         # «Основной магазин» по умолчанию больше не нужен, если пришли настоящие и по нему нет продаж
         if shops:
-            c.execute("UPDATE shop_points SET active=0 WHERE billz_id IS NULL AND title='Основной магазин' AND "
+            c.execute("UPDATE shop_points SET active=0 WHERE billz_id IS NULL AND company_id=1 AND title='Основной магазин' AND "
                       "id NOT IN (SELECT DISTINCT point_id FROM shop_sales WHERE point_id IS NOT NULL)")
         for t in sorted(ptypes, key=lambda x: x.get("sequence_number") or 0):
             if t.get("dont_show_in_make_payment") or not t.get("name"):
