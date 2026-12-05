@@ -95,6 +95,16 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 - Списки и отчёты: `sales_list` (свои продажи / команды / все), `billz_sales_list` (копия продаж BILLZ для сравнения),
   `summary` (по типам оплаты, точкам, продавцам, часам).
 
+## Промокоды и чек
+
+- Промокоды — `shop_promos` (`save_promo`, `check_promo`, `/api/shop/promo`: check / list / сохранить / удалить); создаёт владелец
+  (Настройки → «🏷 Промокоды»: код, % или сумма, лимит использований, срок). В продаже — строка «🏷 Промокод»; скидку по
+  промокоду считает сервер (`create_sale`, поле `promo`), счётчик `uses`; в продаже сохраняется `shop_sales.promo`.
+- Скидка — быстрые кнопки 15 / 30 / 50 / 75%.
+- После продажи — окно «Продажа №… проведена успешно!»: «Открыть чек» и «Поделиться чеком» (ссылка через Telegram).
+  Чек — `/check/<rtoken>` (`shop.receipt`, секретная ссылка, номер клиента скрыт, «Печать / PDF»); баллы ERP в чеке —
+  только при `client_live`.
+
 ## Бонусы и баллы
 
 - Баланс клиента — сумма `shop_loyalty` (`loyalty_balance`); замороженные — `frozen_bonuses`, к разморозке — `bonuses_due`.
@@ -107,7 +117,7 @@ API и экран — `webapp.py` (`/api/shop/*`, экран `#view-shop`, `load
 
 `/api/shop/state` (всё для экрана: продажи, сводка, справочники, права), `/api/shop/client` (поиск / по телефону),
 `/api/shop/sale` (провести), `/api/shop/draft`, `/api/shop/unfreeze`, `/api/shop/settings`
-(action: point, pay_type, import_billz, mirror_billz, staff, login, catalog_sync, settings); `/api/shop/catalog`; `/api/app/login_password`.
+(action: point, pay_type, import_billz, mirror_billz, staff, login, catalog_sync, settings); `/api/shop/catalog`; `/api/shop/promo`; `/check/<token>`; `/api/app/login_password`.
 
 ## Связь с другим
 

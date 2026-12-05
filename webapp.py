@@ -890,6 +890,7 @@ def api_shop_state(uid, data):
                         "mirror": core.flag_json("billz_mirror") or {}}
     if me["role"] == "owner" or "settings" in me["perms"]:
         res["staff"] = shop.staff_list()
+        res["promos"] = shop.promos()
     if "unfreeze" in me["perms"]:
         res["bonuses"] = shop.bonuses_due()
     return jsonify(res)
@@ -913,7 +914,73 @@ def api_shop_sale(uid, data):
     if bad:
         return bad
     ok, msg, sid = shop.create_sale(uid, data)
-    return jsonify(ok=ok, msg=msg, id=sid)
+    return jsonify(ok=ok, msg=msg, id=sid, receipt=(request.host_url + "check/" + shop.sale_token(sid)) if ok else "")
+
+
+@app.post("/api/shop/promo")
+@need_user(staff=True)
+def api_shop_promo(uid, data):
+    """Кассир проверяет промокод; владелец (права «settings») — создаёт / меняет / удаляет."""
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    if data.get("action") == "check":
+        p, why = shop.check_promo(data.get("code"))
+        return jsonify(ok=bool(p), msg=why or "", promo={"code": p["code"], "mode": p["mode"], "value": p["value"]} if p else None)
+    if not shop.can(uid, "settings"):
+        return jsonify(ok=False, msg="Промокоды создаёт владелец.")
+    if data.get("action") == "list":
+        return jsonify(ok=True, items=shop.promos())
+    ok, msg = shop.save_promo(data)
+    return jsonify(ok=ok, msg=msg, items=shop.promos())
+
+
+@app.route("/check/<token>")
+def sale_check(token):
+    """Чек продажи ERP для клиента (ссылка — в «Поделиться чеком»)."""
+    from html import escape as h
+    d = shop.receipt(token)
+    if not d:
+        return "Чек не найден", 404
+    m = lambda v: f"{(v or 0):,.0f}".replace(",", " ")
+    when = d["created_at"][8:10] + "." + d["created_at"][5:7] + "." + d["created_at"][:4] + " " + d["created_at"][11:16]
+    items = "".join(f"<tr><td>{h(i['name'])}<br><small>{h(i['sku'] or '')} {h(i['barcode'] or '')}</small></td>"
+                    f"<td class=r>{m(i['qty'])} × {m(i['price'])}</td></tr>" for i in d["items"])
+    free = d["amount"] - sum(i["price"] * i["qty"] for i in d["items"])
+    if free > 0.5:
+        items += f"<tr><td>{'Произвольная сумма' if d['items'] else 'Покупка'}</td><td class=r>{m(free)}</td></tr>"
+    rows = [("Сумма", m(d["amount"]))]
+    if d["discount"]:
+        rows.append(("Скидка" + (f" ({h(d['promo'])})" if d.get("promo") else ""), "−" + m(d["discount"])))
+    if d["points_spent"]:
+        rows.append(("Оплачено баллами", "−" + m(d["points_spent"])))
+    rows += [(h(p["title"] or "Оплата"), m(p["amount"])) for p in d["pays"]]
+    if shop.settings()["client_live"]:  # баллы ERP клиенту — только когда ERP основной (пока основной — BILLZ)
+        if d["loyalty_amount"]:
+            rows.append(("Начислено баллов", "+" + m(d["loyalty_amount"])))
+        if d["bonus_amount"]:
+            rows.append(("Бонус" + (" (заморожен на 6 мес.)" if d["bonus_frozen"] else ""), "+" + m(d["bonus_amount"])))
+        rows.append(("Баланс баллов", m(d["balance"])))
+    tot = d["amount"] - (d["discount"] or 0)
+    page = f"""<!DOCTYPE html><html lang=ru><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Чек №{d['id']} · RADI &amp; CO.</title><style>
+body{{margin:0;background:#eee;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#111}}
+.c{{max-width:380px;margin:16px auto;background:#fff;padding:22px 20px;border-radius:14px;box-shadow:0 4px 20px rgba(0,0,0,.08)}}
+h1{{text-align:center;font-size:22px;letter-spacing:4px;margin:0}} .s{{text-align:center;color:#666;font-size:13px;margin:4px 0 14px}}
+table{{width:100%;border-collapse:collapse;font-size:14px}} td{{padding:7px 0;border-top:1px dashed #ccc;vertical-align:top}}
+.r{{text-align:right;white-space:nowrap;padding-left:10px}} small{{color:#888}} .t{{font-size:20px;font-weight:800}}
+.p{{text-align:center;margin-top:16px}} button{{padding:12px 22px;border:0;border-radius:12px;background:#8b5cf6;color:#fff;font-size:15px}}
+@media print{{.p{{display:none}} body{{background:#fff}} .c{{box-shadow:none}}}}</style></head><body><div class=c>
+<h1>RADI &amp; CO.</h1><div class=s>{h(d['point'] or '')}{(' · ' + h(d['address'])) if d.get('address') else ''}</div>
+<table><tr><td>Чек №{d['id']}</td><td class=r>{when}</td></tr>
+<tr><td>Клиент</td><td class=r>{h(d['client_name'] or '')} {h(d['client_phone'] or '')}</td></tr>
+{f"<tr><td>Продавец</td><td class=r>{h(d['seller'])}</td></tr>" if d['seller'] else ''}
+{items}
+<tr><td class=t>Итого</td><td class="r t">{m(tot)} UZS</td></tr>
+{''.join(f"<tr><td>{k}</td><td class=r>{v}</td></tr>" for k, v in rows)}
+</table><div class=s style="margin-top:14px">Спасибо за покупку! · Xaridingiz uchun rahmat!</div>
+<div class=p><button onclick="print()">🖨 Печать / Сохранить PDF</button></div></div></body></html>"""
+    return page
 
 
 @app.post("/api/shop/catalog")
@@ -2315,6 +2382,8 @@ PAGE = r"""<!doctype html>
   .cat-cart { position: sticky; bottom: 96px; width: 100%; padding: 16px; border-radius: 20px; font-size: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
   .qty { display: flex; align-items: center; gap: 8px; } .qty span { min-width: 18px; text-align: center; font-weight: 700; }
   .qty button { width: 34px; height: 34px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: inherit; font-size: 18px; }
+  .done-ok { width: 64px; height: 64px; margin: 0 auto; border-radius: 50%; background: #22c55e; color: #fff; font-size: 34px;
+    font-weight: 800; display: flex; align-items: center; justify-content: center; }
   .pad-sum { text-align: center; font-size: 46px; font-weight: 800; padding: 22px 0 6px; font-variant-numeric: tabular-nums; }
   .pad-sum small { font-size: 22px; color: var(--hint); }
   .pad-parts { text-align: center; color: var(--hint); font-size: 13px; min-height: 18px; margin-bottom: 12px; }
@@ -5319,7 +5388,7 @@ const todayISO = () => { const t = new Date(); return new Date(t.getTime() - t.g
 const POINT_COLORS = ["#60a5fa", "#a855f7", "#f59e0b", "#f97316", "#34d399", "#f472b6", "#22d3ee"];
 const newCart = () => ({amount: "", parts: [], step: "amount", client: null, name: "", seller_id: "", discount_mode: "sum", discount_value: 0,
   loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, exchange: false, note: "",
-  mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad"});
+  mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad", promo: null});
 let cart = newCart();
 const cartItemsSum = () => (cart.items || []).reduce((a, x) => a + x.price * x.qty, 0);
 const cartCount = () => (cart.items || []).reduce((a, x) => a + x.qty, 0) + cart.parts.length + (snum(cart.amount) ? 1 : 0);
@@ -5555,7 +5624,8 @@ function sellDetails() {
     ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "")}
     ${S.me.role === "owner" ? row("sd-point", "📍", "Точка", esc(((S.points.find(p => p.id === +cart.point_id) || {}).title) || ""), cart.point_id ? "Изменить ›" : "Выбрать ›") : ""}
     ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
-    ${row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
+    ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
+    ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
     ${c && c.points ? row("sd-spend", "🎁", "Оплатить баллами", snum(cart.spend) ? `−${sm(cart.spend)} из ${sm(c.points)}` : `доступно ${sm(c.points)}`, snum(cart.spend) ? "Изменить ›" : "Списать ›") : ""}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
       <span id="sd-loy-v">${cart.loyalty_on ? `+${sm(loy)}${cart.loyalty_mode === "pct" ? ` (${cart.loyalty_value}%)` : ""} — изменить` : "не начислять"}</span></span>
@@ -5568,7 +5638,20 @@ function sellDetails() {
   $("sd-client").onclick = clientSheet;
   if ($("sd-point")) $("sd-point").onclick = () => pickSheet("📍 Точка", S.points.filter(p => p.active).map(p => [p.id, p.title]), v => { cart.point_id = +v; });
   $("sd-seller").onclick = () => pickSheet("🧑‍💼 Продавец", S.sellers.filter(x => !cart.point_id && !S.me.point_id || !x.point_id || x.point_id === (+cart.point_id || S.me.point_id)).map(x => [x.id, x.name]), v => { cart.seller_id = +v; });
-  $("sd-disc").onclick = () => valueSheet("％ Скидка", "discount_mode", "discount_value", true);
+  if ($("sd-disc")) $("sd-disc").onclick = () => valueSheet("％ Скидка", "discount_mode", "discount_value", true);
+  $("sd-promo").onclick = () => {
+    if (cart.promo) { cart.promo = null; cart.discount_mode = "sum"; cart.discount_value = 0; return sellDetails(); }
+    invSheet(`<div style="text-align:center;font-size:40px">🏷</div><h3 style="text-align:center">Промокод</h3>
+      <input id="pr-code" placeholder="Введите промокод" autocomplete="off" autocapitalize="characters" style="text-transform:uppercase">${sheetBtns("Применить")}`);
+    setTimeout(() => $("pr-code").focus(), 100);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = async () => {
+      let r; try { r = await api("/api/shop/promo", {action: "check", code: $("pr-code").value}); } catch (e) { return toast(e.message); }
+      if (!r.ok) return toast(r.msg);
+      cart.promo = r.promo; cart.discount_mode = r.promo.mode; cart.discount_value = r.promo.value;
+      invSheetClose(); toast(`🏷 Промокод ${r.promo.code} применён`); sellDetails();
+    };
+  };
   if ($("sd-spend")) $("sd-spend").onclick = () => {
     const max = Math.min(c.points, Math.floor(toPay * S.settings.spend_limit_pct / 100));
     invSheet(`<h3>🎁 Оплатить баллами</h3><div class="hint" style="font-size:13px;margin:-6px 0 10px">Доступно ${sm(c.points)} · максимум ${sm(max)} (${S.settings.spend_limit_pct}% покупки)</div>
@@ -5601,8 +5684,11 @@ function pickSheet(title, list, onPick) {
 function valueSheet(title, modeKey, valKey, allowPct, hint) {
   invSheet(`<h3>${title}</h3>${hint ? `<div class="hint" style="font-size:12.5px;margin:-6px 0 10px">${hint}</div>` : ""}
     <div class="seg" style="margin-bottom:10px"><button data-vm="sum" class="${cart[modeKey] !== "pct" ? "on" : ""}">Сумма</button>${allowPct ? `<button data-vm="pct" class="${cart[modeKey] === "pct" ? "on" : ""}">% от покупки</button>` : ""}</div>
-    <input id="sv-v" inputmode="decimal" value="${snum(cart[valKey]) || ""}" placeholder="0">${sheetBtns("Готово")}`);
+    <input id="sv-v" inputmode="decimal" value="${snum(cart[valKey]) || ""}" placeholder="0">
+    ${modeKey === "discount_mode" ? `<div class="quick" style="margin:0 0 10px">${[15, 30, 50, 75].map(v => `<button data-qd="${v}">${v}%</button>`).join("")}</div>` : ""}${sheetBtns("Готово")}`);
   let mode = cart[modeKey] === "pct" ? "pct" : "sum";
+  document.querySelectorAll("[data-qd]").forEach(b => b.onclick = () => { mode = "pct"; $("sv-v").value = b.dataset.qd;
+    document.querySelectorAll("[data-vm]").forEach(x => x.classList.toggle("on", x.dataset.vm === "pct")); });
   document.querySelectorAll("[data-vm]").forEach(b => b.onclick = () => { mode = b.dataset.vm; document.querySelectorAll("[data-vm]").forEach(x => x.classList.toggle("on", x === b)); });
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = () => { const v = snum($("sv-v").value); if (mode === "pct" && v > 100) return toast("Не больше 100%");
@@ -5685,12 +5771,26 @@ function cartBody() {
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
     loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
     bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
+    promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
 async function submitSale() {
   try { const r = await api("/api/shop/sale", cartBody()); toast(r.msg);
-    if (r.ok) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); cart = newCart(); loadShop(); }
+    if (r.ok) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); cart = newCart(); loadShop(); saleDone(r); }
   } catch (e) { toast(e.message); }
+}
+/* Продажа проведена: открыть чек / поделиться ссылкой на чек / продолжить */
+function saleDone(r) {
+  const open = u => { try { if (window.RadiApp && window.RadiApp.openExternal) return window.RadiApp.openExternal(u); } catch (e) {}
+    try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); };
+  invSheet(`<div style="text-align:center;padding:6px 0 4px"><div class="done-ok">✓</div>
+      <h3 style="margin:14px 0 4px">Продажа №${r.id} проведена успешно!</h3><div style="font-size:64px;margin:10px 0">🧾</div></div>
+    <div class="two" style="margin-bottom:10px"><button class="btn btn-soft" style="padding:16px 8px" id="dn-open">⬇️<br>Открыть чек</button>
+      <button class="btn btn-soft" style="padding:16px 8px" id="dn-share">↗️<br>Поделиться чеком</button></div>
+    <button class="btn btn-main" style="width:100%;padding:16px" id="dn-ok">Продолжить</button>`);
+  $("dn-ok").onclick = invSheetClose;
+  $("dn-open").onclick = () => r.receipt && open(r.receipt);
+  $("dn-share").onclick = () => r.receipt && open("https://t.me/share/url?url=" + encodeURIComponent(r.receipt) + "&text=" + encodeURIComponent("🧾 Ваш чек RADI & CO. · Chekingiz"));
 }
 async function postpone() {
   if (!cartTotal()) return toast("Введите сумму");
@@ -5787,6 +5887,15 @@ function shopSettings() {
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-pact="${p.id}" ${p.active ? "checked" : ""}>работает</label>
         <button class="btn btn-soft btn-sm" data-psave="${p.id}">Сохранить</button></div></div>`).join("")}
       <div class="add-row" style="margin-top:8px"><input id="np-point" placeholder="Новая точка" style="margin:0"><button class="btn btn-main" id="np-point-add">＋</button></div></div>
+    <div class="card"><h3>🏷 Промокоды</h3>
+      <div class="hint" style="font-size:12px;margin-bottom:6px">Кассир вводит промокод в продаже — скидка считается сама. Лимит 0 — без ограничений.</div>
+      ${(S.promos || []).map(x => `<div class="st-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div><b>${esc(x.code)}</b> · −${x.mode === "pct" ? x.value + "%" : sm(x.value) + " UZS"}
+          <div class="hint" style="font-size:12px">использован ${x.uses}${x.max_uses ? " из " + x.max_uses : ""}${x.until ? " · до " + esc(x.until) : ""}${x.active ? "" : " · выключен"}</div></div>
+        <button class="btn btn-soft btn-sm" data-prdel="${x.id}">Удалить</button></div>`).join("")}
+      <div class="two" style="margin-top:8px"><input id="np-code" placeholder="КОД" style="margin:0;text-transform:uppercase"><input id="np-val" inputmode="decimal" placeholder="скидка" style="margin:0"></div>
+      <div class="two" style="margin-top:6px"><select id="np-mode" style="margin:0"><option value="pct">%</option><option value="sum">UZS</option></select><input id="np-max" inputmode="numeric" placeholder="лимит (0)" style="margin:0"></div>
+      <div class="two" style="margin-top:6px"><input id="np-until" type="date" style="margin:0"><button class="btn btn-main" id="np-add">＋ Создать</button></div></div>
     <div class="card"><h3>💳 Типы оплаты</h3>
       ${S.pay_types.map(t => `<div class="st-row"><div style="display:grid;grid-template-columns:56px 1fr;gap:6px"><input data-ticon="${t.id}" value="${esc(t.icon)}" style="margin:0;text-align:center"><input data-ttitle="${t.id}" value="${esc(t.title)}" style="margin:0"></div>
         <select data-tkind="${t.id}" style="margin:6px 0 0">${opt(Object.entries(S.pay_kinds), t.kind)}</select>
@@ -5818,6 +5927,9 @@ function shopSettings() {
   document.querySelectorAll("[data-tsave]").forEach(b => b.onclick = () => { const i = b.dataset.tsave;
     post({action: "pay_type", id: +i, title: document.querySelector(`[data-ttitle="${i}"]`).value, icon: document.querySelector(`[data-ticon="${i}"]`).value,
       kind: document.querySelector(`[data-tkind="${i}"]`).value, active: document.querySelector(`[data-tact="${i}"]`).checked}); });
+  const promoPost = body => api("/api/shop/promo", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
+  $("np-add").onclick = () => promoPost({code: $("np-code").value, value: $("np-val").value, mode: $("np-mode").value, max_uses: $("np-max").value, until: $("np-until").value});
+  document.querySelectorAll("[data-prdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить промокод?", ok => ok && promoPost({id: +b.dataset.prdel, delete: true})));
   $("nt-add").onclick = () => post({action: "pay_type", title: $("nt-title").value, icon: $("nt-icon").value, kind: "normal"});
   document.querySelectorAll("[data-slsave]").forEach(b => b.onclick = () => { const i = b.dataset.slsave;
     post({action: "login", user_id: +i, login: document.querySelector(`[data-slogin="${i}"]`).value, password: document.querySelector(`[data-spass="${i}"]`).value}); });
