@@ -67,7 +67,7 @@ def init() -> None:
                   "value REAL, max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0, until TEXT, active INTEGER DEFAULT 1, created_at TEXT)")
         for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_sales", "promo", "TEXT"),
                               ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
-                              ("shop_pay_types", "billz_id", "TEXT")):
+                              ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -85,6 +85,8 @@ def init() -> None:
     catalog.init()
     import erp_clients  # долги и погашения
     erp_clients.init()
+    import erp_slides  # слайдер рекламы в кабинете клиента
+    erp_slides.init()
 
 
 # ---------- настройки ----------
@@ -322,6 +324,19 @@ def _phone(p) -> str:
     return "+" + d if len(d) >= 9 else ""
 
 
+def birth_iso(v) -> str:
+    """Дата рождения «ГГГГ-ММ-ДД» (или «ДД.ММ.ГГГГ») → «ГГГГ-ММ-ДД»; неверная — пустая строка."""
+    v = str(v or "").strip()
+    m = re.fullmatch(r"(\d{2})\.(\d{2})\.(\d{4})", v)
+    if m:
+        v = f"{m[3]}-{m[2]}-{m[1]}"
+    try:
+        d = datetime.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return v if 1920 <= d.year <= core.now().year - 5 else ""
+
+
 def _tail(p) -> str:
     return re.sub(r"\D", "", str(p or ""))[-9:]
 
@@ -351,7 +366,7 @@ def find_client(phone: str) -> dict:
         (store and " ".join(x for x in (store["first_name"], store["last_name"]) if x)) or ""
     res = {"found": bool(r), "id": r["id"] if r else None, "phone": _phone(phone), "name": name,
            "in_bot": bool(bot), "tier": core.tier_title(core.tier_of(dict(bot))) if bot else None,
-           "note": (r and r["note"]) or ""}
+           "note": (r and r["note"]) or "", "birth": (r and r["birth"]) or ""}
     if r:
         res["points"] = loyalty_balance(r["id"])
         fb = frozen_bonuses(r["id"])
@@ -580,8 +595,15 @@ def create_sale(uid: int, d: dict):
         import erp_clients
         debt_due = erp_clients.default_due()  # срок долга — через 30 дней, если кассир не указал
     now = core.now()
+    birth = birth_iso(d.get("birth"))
+    with core.db() as c:
+        known = c.execute("SELECT id, birth FROM shop_clients WHERE phone LIKE ?", ("%" + _tail(phone),)).fetchone()
+    if not known and not birth:
+        return False, "Новый клиент: выберите дату рождения.", None
     with core.db() as c:
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
+        if birth and not (known and known["birth"]):
+            c.execute("UPDATE shop_clients SET birth=? WHERE id=?", (birth, cid))
         bal = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (cid,)).fetchone()[0]
         if spent > bal + 0.5:
             raise_msg = f"У клиента только {bal:,.0f} баллов.".replace(",", " ")
