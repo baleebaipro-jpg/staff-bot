@@ -71,7 +71,8 @@ def init() -> None:
         for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_sales", "promo", "TEXT"),
                               ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
                               ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT"),
-                              ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT")):
+                              ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT"),
+                              ("shop_sales", "contract", "TEXT")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -714,6 +715,7 @@ def create_sale(uid: int, d: dict):
     if frozen_val < 0 or (frozen_val and not nasiya):
         return False, "Замороженный бонус — только при оплате рассрочкой (Uzum Nasiya, Variant, Iman, Anor Bank).", None
     freeze = frozen_val > 0
+    contract = re.sub(r"\s+", " ", str(d.get("contract") or "")).strip()[:40] if nasiya else ""  # номер договора рассрочки
     bonus_amount = round(bonus_amount + frozen_val, 2)
     debt = sum(a for t, a in pays if types[t]["kind"] == "debt")
     debt_due = str(d.get("debt_due") or "")[:10]
@@ -742,6 +744,8 @@ def create_sale(uid: int, d: dict):
              int(freeze and bonus_amount > 0), int(bool(d.get("exchange"))), debt, "pending" if debt else "now",
              str(d.get("note") or "")[:300], now.strftime(core.FMT), discount, promo["code"] if promo else None,
              secrets.token_urlsafe(12), debt_due if debt else None)).lastrowid
+        if contract:
+            c.execute("UPDATE shop_sales SET contract=? WHERE id=?", (contract, sid))
         if promo:
             c.execute("UPDATE shop_promos SET uses=uses+1 WHERE id=?", (promo["id"],))
         for t, a in pays:
@@ -903,7 +907,7 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         r["time"] = r["created_at"][11:16]
         r["date"] = r["created_at"][8:10] + "." + r["created_at"][5:7] + "." + r["created_at"][:4]
         r["net"] = sale_net(r) if r["status"] == "ok" else 0
-        if q and q not in f"{r['id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} {r['cashier']}".lower():
+        if q and q not in f"{r['id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} {r['cashier']} {r.get('contract') or ''}".lower():
             continue
         out.append(r)
     for d in repays:
