@@ -1418,13 +1418,52 @@ async def _sale_from_message(m, context, text: str) -> None:
         logging.warning("Предпросмотр продажи в группу: %s", e)
 
 
+async def _erp_sale_from_message(m, context, text: str) -> None:
+    """Тема продаж в RADI ERP: разобрать сообщение и ответить предпросмотром с кнопками (только Uzum Nasiya)."""
+    import savdo
+    import savdo_erp
+    poster = m.from_user.id
+    parsed = savdo.parse(text)
+    if savdo.is_debt_case(text) or (not savdo.pay_allowed(parsed) and (parsed.get("total") or parsed.get("phone"))):
+        try:
+            await m.reply_text(savdo.SKIP_REPLY)
+        except TelegramError:
+            pass
+        return
+    if not parsed.get("total") and not parsed.get("phone"):
+        return  # обычная переписка в теме
+    if savdo.already_done(m.chat.id, m.message_id):
+        await m.reply_text("✅ Эта продажа уже пробита")
+        return
+    pname = core.name(poster) if core.employee(poster) else (m.from_user.full_name or str(poster))
+    p = await asyncio.to_thread(savdo_erp.plan, text, poster)
+    sid = savdo.save(m.chat.id, m.message_thread_id, m.message_id, poster, pname, text, p)
+    await _react(context.bot, m.chat.id, m.message_id, "👀")
+    ok = savdo_erp.can_run(p)
+    mention = getattr(config, "SALE_CONFIRM_MENTION", "")
+    try:
+        await m.reply_text(savdo_erp.preview(p, pname) + (f"\n\n{mention} — подтвердите" if mention else "")
+                           + ("" if ok else "\n\nИсправьте сообщение и отправьте заново."),
+                           parse_mode="HTML", reply_markup=_sale_buttons(sid, ok))
+    except TelegramError as e:
+        logging.warning("Предпросмотр продажи ERP в группу: %s", e)
+
+
 async def savdo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Сообщение менеджера в теме продаж → разбор, 👀 на сообщении, руководителю — подтверждение."""
     import savdo
+    import savdo_erp
     m = update.message
     if not m or not m.from_user or m.chat.type not in ("group", "supergroup"):
         return
-    if not savdo.is_sale_topic(m.chat.id, m.message_thread_id if m.is_topic_message else None):
+    thread = m.message_thread_id if m.is_topic_message else None
+    if savdo_erp.is_topic(m.chat.id, thread):  # вторая тема — продажи в RADI ERP
+        text = (m.text or m.caption or "").strip()
+        if not text or text.startswith("/") or m.from_user.is_bot:
+            return
+        await _erp_sale_from_message(m, context, text)
+        raise ApplicationHandlerStop
+    if not savdo.is_sale_topic(m.chat.id, thread):
         return
     text = (m.text or m.caption or "").strip()
     if not text or text.startswith("/") or m.from_user.is_bot:
@@ -1444,16 +1483,19 @@ async def savdo_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     s = savdo.get(sid)
     if not s:
         return await q.answer("Продажа не найдена", show_alert=True)
+    import savdo_erp
+    erp_sale = bool((s.get("plan") or {}).get("erp"))
     if act == "re":
         if s["status"] != "wait":
             return await q.answer("Уже обработана", show_alert=True)
         savdo._cache.clear()  # «Проверить снова» — свежие справочники BILLZ
-        p = await asyncio.to_thread(savdo.plan, s["text"], s["poster"])
+        mod = savdo_erp if erp_sale else savdo
+        p = await asyncio.to_thread(mod.plan, s["text"], s["poster"])
         savdo.update_plan(sid, p)
         await q.answer("Обновлено")
         try:
-            await q.edit_message_text(savdo.preview(p, s["poster_name"]), parse_mode="HTML",
-                                      reply_markup=_sale_buttons(sid, savdo.can_run(p)))
+            await q.edit_message_text(mod.preview(p, s["poster_name"]), parse_mode="HTML",
+                                      reply_markup=_sale_buttons(sid, mod.can_run(p)))
         except BadRequest:
             pass
         return
@@ -1471,11 +1513,14 @@ async def savdo_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return await q.answer("Уже обработана", show_alert=True)
     await q.answer("Пробиваю…")
     try:
-        await q.edit_message_text((q.message.text or "") + "\n\n⏳ Пробиваю в BILLZ…")
+        await q.edit_message_text((q.message.text or "") + ("\n\n⏳ Пробиваю в RADI ERP…" if erp_sale else "\n\n⏳ Пробиваю в BILLZ…"))
     except BadRequest:
         pass
     try:
-        ok, msg = await asyncio.wait_for(asyncio.to_thread(savdo.run, sid), timeout=400)
+        if erp_sale:
+            ok, msg = await asyncio.to_thread(savdo_erp.run, sid, q.from_user.id)
+        else:
+            ok, msg = await asyncio.wait_for(asyncio.to_thread(savdo.run, sid), timeout=400)
     except Exception as e:  # noqa: BLE001 — таймаут или сбой: не оставлять «Пробиваю…» навсегда
         logging.exception("Продажа из чата %s", sid)
         ok, msg = False, f"⚠️ Не дождался ответа BILLZ ({type(e).__name__}). Проверьте продажу в BILLZ, прежде чем пробивать снова."
@@ -1550,8 +1595,26 @@ async def savdo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     if not m or not (core.is_admin(uid) or uid in getattr(config, "SALE_CONFIRMERS", [])):
         return
+    import savdo_erp
+    thread = m.message_thread_id if m.is_topic_message else None
+    cmd = m.text.split()[0].split("@")[0].lower()
+    if cmd == "/erp_savdo":
+        if m.chat.type != "supergroup" or not thread:
+            return await m.reply_text("Напишите /erp_savdo внутри нужной темы группы.")
+        if savdo.is_sale_topic(m.chat.id, thread):
+            return await m.reply_text("Эта тема — для BILLZ. Для RADI ERP создайте другую тему и напишите /erp_savdo там.")
+        r = m.reply_to_message
+        if r and r.message_id != thread and (r.text or r.caption) and savdo_erp.is_topic(m.chat.id, thread):
+            return await _erp_sale_from_message(r, context, (r.text or r.caption).strip())  # ответом — разобрать пропущенную
+        savdo_erp.set_topic(m.chat.id, thread)
+        cid = savdo_erp.company_id()
+        title = next((c["title"] for c in __import__("shop").companies() if c["id"] == cid), "")
+        return await m.reply_text(f"✅ Эта тема — продажи в RADI ERP (компания {title}). Только Uzum Nasiya, "
+                                  f"бонус {savdo.BONUS_PCT}% — замороженный. Формат сообщения — как в теме BILLZ.")
     r = m.reply_to_message
-    if r and (r.text or r.caption) and savdo.is_sale_topic(m.chat.id, m.message_thread_id if m.is_topic_message else None):
+    if r and (r.text or r.caption) and savdo_erp.is_topic(m.chat.id, thread):
+        return await _erp_sale_from_message(r, context, (r.text or r.caption).strip())
+    if r and (r.text or r.caption) and savdo.is_sale_topic(m.chat.id, thread):
         return await _sale_from_message(r, context, (r.text or r.caption).strip())  # ответом /savdo — разобрать пропущенную
     if m.text.split()[0].split("@")[0].lower() == "/savdo_tovar":
         q = m.text.split(maxsplit=1)[1] if len(m.text.split(maxsplit=1)) > 1 else ""
@@ -1716,7 +1779,7 @@ def main() -> None:
     app.add_handler(CommandHandler("biz", biz_cmd))
     app.add_handler(CommandHandler("chatid", chat_id))
     app.add_handler(CommandHandler("shtraf", shtraf_topic_cmd))
-    app.add_handler(CommandHandler(["savdo", "savdo_tovar"], savdo_cmd))
+    app.add_handler(CommandHandler(["savdo", "savdo_tovar", "erp_savdo"], savdo_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("invite", invite_cmd))
     app.add_handler(CommandHandler("grouplink", grouplink_cmd))
