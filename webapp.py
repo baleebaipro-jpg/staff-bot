@@ -27,7 +27,6 @@ import followup
 import crm
 import autoreply
 import msgr
-import radichat
 import tgnumbers
 import posts
 import projects
@@ -350,11 +349,6 @@ def api_msgr_admin(uid, data):
     if a == "owner_code":
         msgr.set_owner_code(str(data.get("code") or ""))
         msg = "✅ Код входа по номеру сохранён" if (data.get("code") or "").strip() else "Код снят — вход по номеру открыт"
-    if a == "rc_owner_login":
-        rr = radichat.set_owner(str(data.get("login") or ""), str(data.get("password") or ""))
-        if not rr.get("ok"):
-            return jsonify(rr), 400
-        msg = "✅ Логин руководителя для веб RADI Chat сохранён"
     if a in ("disable", "enable", "kick"):
         msgr.set_disabled(str(data.get("id") or ""), a != "enable")
         msg = {"disable": "🚫 Телефон отключён", "enable": "✅ Телефон снова подключён",
@@ -375,96 +369,10 @@ def api_msgr_admin(uid, data):
                    funnels=msgr.funnels(), stages=msgr.stages_all(),
                    whitelist="\n".join(s["whitelist"]), keepalive=s["keepalive"], violations=msgr.violations(50),
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
-                   rc_owner_login=radichat.owner_login_name(),
                    assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action")},
                    assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS,
                    chats=msgr.chats_admin(str(data.get("q") or "")), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled())
-
-
-# ---------- RADI Chat (веб): вход по логину/паролю, переписки менеджера / руководителя ----------
-
-def _rc_sess():
-    return radichat.session(str((request.get_json(silent=True) or {}).get("token") or ""))
-
-
-@app.post("/api/radichat/login")
-def api_rc_login():
-    d = request.get_json(silent=True) or {}
-    ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
-    r = radichat.login(str(d.get("login") or ""), str(d.get("password") or ""), ip)
-    return jsonify(r), (200 if r.get("ok") else 401)
-
-
-@app.post("/api/radichat/logout")
-def api_rc_logout():
-    radichat.logout(str((request.get_json(silent=True) or {}).get("token") or ""))
-    return jsonify(ok=True)
-
-
-@app.post("/api/radichat/chats")
-def api_rc_chats():
-    s = _rc_sess()
-    if not s:
-        return jsonify(ok=False, error="unauth"), 401
-    d = request.get_json(silent=True) or {}
-    return jsonify(radichat.chats(s, str(d.get("q") or ""), str(d.get("only") or "")))
-
-
-@app.post("/api/radichat/messages")
-def api_rc_messages():
-    s = _rc_sess()
-    if not s:
-        return jsonify(ok=False, error="unauth"), 401
-    d = request.get_json(silent=True) or {}
-    return jsonify(radichat.messages(s, str(d.get("conn") or ""), int(d.get("chat") or 0), int(d.get("before") or 0)))
-
-
-@app.post("/api/radichat/send")
-def api_rc_send():
-    s = _rc_sess()
-    if not s:
-        return jsonify(ok=False, error="unauth"), 401
-    d = request.get_json(silent=True) or {}
-    photo = b""
-    raw = str(d.get("photo") or "")
-    if raw:
-        try:
-            photo = base64.b64decode(raw.split(",", 1)[-1], validate=True)
-        except Exception:  # noqa: BLE001
-            return jsonify(ok=False, msg="Фото не загрузилось, выберите ещё раз.")
-    ok, msg = radichat.send(s, str(d.get("conn") or ""), int(d.get("chat") or 0), str(d.get("text") or ""), photo)
-    return jsonify(ok=ok, msg=msg)
-
-
-@app.post("/api/radichat/client")
-def api_rc_client():
-    s = _rc_sess()
-    if not s:
-        return jsonify(ok=False, error="unauth"), 401
-    d = request.get_json(silent=True) or {}
-    return jsonify(ok=True, **radichat.card(s, int(d.get("chat") or 0), str(d.get("phone") or "")))
-
-
-@app.post("/api/radichat/assign")
-def api_rc_assign():
-    s = _rc_sess()
-    if not s:
-        return jsonify(ok=False, error="unauth"), 401
-    d = request.get_json(silent=True) or {}
-    peer = int(d.get("chat") or 0)
-    if d.get("funnel") is not None:
-        return jsonify(radichat.move_funnel(s, peer, int(d.get("funnel") or 1)))
-    return jsonify(radichat.move_stage(s, peer, int(d.get("stage") or 1)))
-
-
-@app.post("/api/radichat/stages")
-def api_rc_stages():
-    s = _rc_sess()
-    if not s:
-        return jsonify(ok=False, error="unauth"), 401
-    d = request.get_json(silent=True) or {}
-    return jsonify(radichat.set_stages(s, int(d.get("sfunnel") or 1), d.get("names") or []))
 
 
 @app.post("/api/app/logout")
@@ -3197,11 +3105,6 @@ PAGE = r"""<!doctype html>
     <button class="btn btn-main" id="as-save" style="width:100%">💾 Сохранить</button>
   </div>
 
-  <div id="view-radichat" class="hidden" style="position:fixed;inset:0;z-index:60;background:#0e1621">
-    <button onclick="show('team')" style="position:absolute;top:calc(8px + env(safe-area-inset-top,0px));left:10px;z-index:2;
-      width:40px;height:40px;border-radius:50%;border:0;background:rgba(0,0,0,.45);color:#fff;font-size:20px">‹</button>
-    <iframe id="rc-frame" style="border:0;width:100%;height:100%" title="RADI Chat"></iframe>
-  </div>
 
   <div id="view-msgr" class="hidden">
     <div class="page-title">📱 RADI Chat</div>
@@ -3241,14 +3144,6 @@ PAGE = r"""<!doctype html>
       <input id="ml-pass" type="text" placeholder="Пароль (пусто — оставить прежний)" autocomplete="off" style="margin-bottom:10px">
       <button class="btn btn-main" id="ml-save" style="width:100%">💾 Сохранить менеджера</button>
       <div id="ml-list" style="margin-top:12px"></div>
-    </div>
-    <div class="card">
-      <b>Руководитель: вход в веб RADI Chat</b>
-      <div class="hint" style="margin:6px 0 10px">Ваш логин и пароль для веб-версии RADI Chat (кнопка «📲 RADI Chat (веб)» на Главной). Видите все чаты, без ограничений.</div>
-      <input id="ro-login" placeholder="Логин (латиница, напр. hojayin)" autocomplete="off" autocapitalize="none" style="margin-bottom:8px">
-      <input id="ro-pass" type="text" placeholder="Пароль (пусто — оставить прежний)" autocomplete="off" style="margin-bottom:10px">
-      <button class="btn btn-main" id="ro-save" style="width:100%">💾 Сохранить логин руководителя</button>
-      <div class="hint" id="ro-state" style="font-size:12px;margin-top:6px"></div>
     </div>
     <div class="card"><b>Активные сессии</b>
       <div class="hint" style="margin:6px 0 8px">Менеджеры в приложении сейчас. Внутри — их воронки (рабочий номер). «Выкинуть» завершает сессию: сотрудник выходит из аккаунта.</div>
@@ -3480,7 +3375,6 @@ PAGE = r"""<!doctype html>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="crm" style="grid-column:1/-1"><div class="f-ic">💬</div><div><b style="font-size:16px">Чаты · CRM</b><span id="d-crm">переписки рабочих аккаунтов</span></div><i>›</i></button>
-      <button class="card dtile" data-dgo="radichat" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">RADI Chat (веб)</b><span>чаты, воронки и этапы — как в приложении</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat — настройки</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
       <button class="card dtile" id="go-appsec" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">Разделы в приложении</b><span>что видно сотрудникам в RADI Team</span></div><i>›</i></button>
     </div>
@@ -3647,15 +3541,10 @@ function radiBack() {
       if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
       if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
-    if (view === "radichat") {  // в чате → к списку; в списке → закрыть (iframe пришлёт rc-exit)
-      try { $("rc-frame").contentWindow.postMessage("rc-back", "*"); } catch (e) { show("team"); }
-      return true;
-    }
     if (view in SUBPAGES) { show(SUBPAGES[view] || "me"); return true; }
   } catch (e) {}
   return false;
 }
-window.addEventListener("message", e => { if (e.data === "rc-exit") show("team"); });
 
 /* Свайп от левого края вправо = «назад» (как в мини-приложении BotFather) */
 (function edgeSwipeBack() {
@@ -3855,7 +3744,7 @@ async function action(path, body) {
 }
 
 /* ---------- экраны ---------- */
-const SUBPAGES = {crm: "team", crmchat: "crm", radichat: "team", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
+const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
                   projects: "team", project: "projects", posting: "team", earn: "me", "earn-admin": "team", msgr: "team", appsec: "team"};  // страница → куда ведёт «назад»
 /* Разделы, скрытые руководителем в приложении RADI Team (в Telegram-боте видно всё) */
 const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat: "crm", "invest-admin": "invest"};
@@ -3874,7 +3763,7 @@ function show(v, refresh = false) {
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "radichat"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
@@ -3891,7 +3780,6 @@ function show(v, refresh = false) {
     window.scrollTo(0, 0);
     crmOnShow(v);
     if (v === "msgr") msgrLoad();
-    if (v === "radichat" && !$("rc-frame").getAttribute("src")) $("rc-frame").setAttribute("src", "/static/radichat.html");
     if (v === "appsec") appSecLoad();
     if (v === "receipts") { renderRcForm(); loadReceipts(); }
   }
@@ -7199,8 +7087,6 @@ function msgrRender(r) {
       row.querySelector(".ms-ren-no").onclick = () => msgrApi({action: "reload"});
     });
   }
-  if ($("ro-login") && document.activeElement !== $("ro-login")) $("ro-login").value = r.rc_owner_login || "";
-  if ($("ro-state")) $("ro-state").textContent = r.rc_owner_login ? ("Логин установлен: " + r.rc_owner_login) : "Логин ещё не задан.";
 
   // --- Этапы воронок + Менеджер: вход по логину ---
   if (r.funnels && $("fs-funnel")) {
@@ -7352,14 +7238,6 @@ if ($("fs-save")) $("fs-save").onclick = async () => {
   try {
     const r = await api("/api/msgr/admin", {action: "set_stages", funnel: fsFunnel(), names});
     msgrRender(r); toast("✅ Этапы сохранены");
-  } catch (e) { toast(e.message); }
-};
-if ($("ro-save")) $("ro-save").onclick = async () => {
-  const login = $("ro-login").value.trim();
-  if (!login) return toast("Введите логин руководителя");
-  try {
-    const r = await api("/api/msgr/admin", {action: "rc_owner_login", login, password: $("ro-pass").value});
-    msgrRender(r); $("ro-pass").value = ""; toast("✅ Логин руководителя сохранён: " + login);
   } catch (e) { toast(e.message); }
 };
 /* подключение рабочего номера: номер → код из Telegram → облачный пароль */
