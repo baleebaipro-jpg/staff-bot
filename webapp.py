@@ -1178,6 +1178,34 @@ def api_shop_catalog(uid, data):
     return jsonify(catalog.search(data.get("q"), data.get("only") or "all", off, lim, point))
 
 
+@app.post("/api/shop/billz_import")
+@need_user(staff=True)
+def api_shop_billz_import(uid, data):
+    """ERP: перенос из BILLZ (только владелец) — скачать, связать магазины с филиалами, разложить, отменить."""
+    if shop.staff_row(uid).get("role") != "owner":
+        return jsonify(ok=False, msg="Перенос из BILLZ — только владелец."), 403
+    import billz_import as bi
+    import savdo_erp
+    cid = savdo_erp.company_id()
+    act = data.get("action") or "status"
+    ok, msg = True, ""
+    if act == "download":
+        ok, msg = bi.start_download(bool(data.get("full")))
+    elif act == "set_shop":
+        ok, msg = bi.set_shop(cid, str(data.get("shop_id") or ""), data.get("point_id"))
+    elif act == "apply":
+        ok, msg = bi.apply(uid)
+    elif act == "undo":
+        ok, msg = bi.undo(uid)
+    elif act == "remind":
+        core.flag_json("billz_debt_remind", bool(data.get("on")))
+        msg = "🔔 Напоминания по долгам из BILLZ включены" if data.get("on") else "🔕 Напоминания по долгам из BILLZ выключены"
+    with core.db() as c:
+        pts = [dict(r) for r in c.execute("SELECT id, title FROM shop_points WHERE company_id=? ORDER BY title", (cid,))]
+    return jsonify(ok=ok, msg=msg, status=bi.status(), shops=bi.shops_map(cid), points=pts,
+                   remind=bool(core.flag_json("billz_debt_remind")), billz_on=erp.enabled())
+
+
 @app.post("/api/shop/draft")
 @need_user(staff=True)
 def api_shop_draft(uid, data):
@@ -6138,7 +6166,8 @@ function shopHome() {
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">📊</div></div>
       ${S.by_day.length > 1 ? shopDayChart(S.by_day) : `<div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
       <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>`}
-      <div style="margin-top:10px">${pts.map((p, i) => `<div class="kv"><span><span class="dot-c" style="background:${POINT_COLORS[i % POINT_COLORS.length]}"></span>${esc(p.title)}</span><b>${sm(byPt[p.title] || 0)} UZS</b></div>`).join("")}</div></div>
+      <div style="margin-top:10px">${pts.map((p, i) => `<div class="kv"><span><span class="dot-c" style="background:${POINT_COLORS[i % POINT_COLORS.length]}"></span>${esc(p.title)}</span><b>${sm(byPt[p.title] || 0)} UZS</b></div>`).join("")}
+      ${S.by_point.filter(([k, v]) => v && !pts.some(p => p.title === k)).map(([k, v]) => `<div class="kv"><span><span class="dot-c" style="background:#64748b"></span>${esc(k)} <small class="hint">(нет филиала)</small></span><b>${sm(v)} UZS</b></div>`).join("")}</div></div>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:19px">Платежи</b>
       <div class="big-sum" style="font-size:28px">${sm(Object.values(S.by_pay).reduce((a, v) => a + v, 0) + S.points_spent)} <small>UZS</small></div></div>
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">💵</div></div>
@@ -6252,7 +6281,7 @@ function erpSide() {
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`)])}
       ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов")])}
       ${grp("chart", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
-      ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), set && it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы")])}
+      ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), set && it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы"), own && it("bximport", "Перенос из BILLZ")])}
     </div>
     <div class="ds-me" id="ds-me" title="${(shopS.companies || []).length > 1 ? "Сменить компанию" : ""}"><span class="ds-ava">${esc((shopS.me.name || "?").trim().slice(0, 1).toUpperCase())}</span>
       <div><b>${esc(shopS.me.name || "")}</b><span>${esc(coT)}${(shopS.companies || []).length > 1 ? " ▾" : ""} · ${esc(shopS.me.role_title)}</span></div></div>
@@ -6738,7 +6767,7 @@ function shopList() {
     <div class="card" style="padding:4px 16px">${list.map(x => `<div class="tx" data-tx="${esc(String(x.id))}">
       <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : x.status === "repay" ? "color:var(--green)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : x.status === "repay" ? "💳 Погашение долга" : "Продажа"} ${x.status === "repay" ? "· продажа №" + esc(String(x.sale_id)) + " от " + esc(x.sale_date.slice(0, 5)) : "#" + esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
       <div class="inv-top" style="margin-top:6px"><b>${x.time}</b><span class="hint" style="font-size:13px"><span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>${esc(x.point || "—")}</span></div>
-      <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
+      <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.billz_order ? `<span class="pill" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
       ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${(x.items || []).map(it => `🛍 ${esc(it.name)}${it.sku ? " · " + esc(it.sku) : ""}: <b>${sm(it.price)}${it.qty > 1 ? " × " + it.qty : ""}</b>`).join("<br>")}${(x.items || []).length ? "<br>" : ""}${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
         ${x.points_spent ? `<br>🎁 Баллами: <b>${sm(x.points_spent)}</b>` : ""}${x.discount ? `<br>％ Скидка: <b>${sm(x.discount)}</b> (сумма ${sm(x.amount)})` : ""}
@@ -6759,7 +6788,7 @@ function shopMenu() {
     clients: ["Все клиенты", shopClients], client: ["Клиент", shopClient], debts: ["Долги клиентов", shopDebts],
     "rep-svod": ["Сводный отчёт", () => shopReport("svod")], "rep-clients": ["Отчёт: клиенты", () => shopReport("clients")],
     "rep-items": ["Продажи по товарам", () => shopReport("items")], "rep-sellers": ["Отчёт: продавцы", () => shopReport("sellers")],
-    slides: ["Слайдер рекламы", shopSlides], companies: ["Компании", shopCompanies], company: ["Компания", shopCompanyPage]};
+    slides: ["Слайдер рекламы", shopSlides], companies: ["Компании", shopCompanies], company: ["Компания", shopCompanyPage], bximport: ["Перенос из BILLZ", shopBxImport]};
   if (shopSub && subs[shopSub]) { $("sh-title").textContent = subs[shopSub][0]; backToMenu(); return subs[shopSub][1](); }
   $("sh-title").textContent = "Все модули";
   const btn = (k, t, off) => `<button class="card ${off ? "mod-off" : ""}" data-mi="${k}" ${off ? "disabled" : ""}>${t}${off ? `<small>${MOD_SOON}</small>` : ""}</button>`;
@@ -6773,7 +6802,7 @@ function shopMenu() {
     + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
     + ((shopS.me.role === "owner" || p.includes("settings")) ? sec("⚙️", "Управление", [shopS.me.role === "owner" ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
       p.includes("settings") ? btn("set", "Настройки") : "", p.includes("settings") ? btn("slides", "Слайдер рекламы") : "",
-      shopS.me.role === "owner" ? btn("companies", "Компании и доступы") : ""].filter(Boolean)) : "")
+      shopS.me.role === "owner" ? btn("companies", "Компании и доступы") : "", shopS.me.role === "owner" ? btn("bximport", "Перенос из BILLZ") : ""].filter(Boolean)) : "")
     + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
       <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
   if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
@@ -7163,6 +7192,45 @@ async function shopSlides(items) {
           c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(im.src); ok(c.toDataURL("image/jpeg", 0.86)); };
         im.onerror = () => fail(new Error("Картинка не открылась")); im.src = URL.createObjectURL(f); });
       post({action: "add", image: img, link: $("sl-link").value}); } catch (err) { toast(err.message); } };
+}
+/* --- перенос из BILLZ (только владелец): скачать → магазины ↔ филиалы → разложить → проверить; можно отменить --- */
+let bxTimer = null;
+async function shopBxImport(r) {
+  clearTimeout(bxTimer);
+  if (!r) { try { r = await api("/api/shop/billz_import", {}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; } }
+  if (shopSub !== "bximport") return;
+  const st = r.status || {}, h = st.have || {}, d = st.done || {}, n = v => (+v || 0).toLocaleString("ru-RU");
+  const post = (body, ask) => { const go = () => api("/api/shop/billz_import", body).then(x => { if (x.msg) toast(x.msg); shopBxImport(x); }).catch(e => toast(e.message));
+    ask ? tg.showConfirm(ask, ok => ok && go()) : go(); };
+  const opts = sel => `<option value="">— не переносить —</option>` + r.points.map(p => `<option value="${p.id}" ${p.id === sel ? "selected" : ""}>${esc(p.title)}</option>`).join("");
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  $("shop-body").innerHTML = `<div class="card"><b>1. Скачать из BILLZ</b>
+      <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Клиенты, бонусы, все чеки с товарами, продавцы, оплаты, возвраты, заметки, долги. В ERP пока ничего не меняется. Можно нажимать ещё раз — докачает новое.</div>
+      ${kv("Клиентов", n(h.clients))}${kv("Чеков", n(h.orders))}${kv("Товаров в чеках", n(h.items))}${kv("Карточек с заметками", n(h.cards))}${kv("Долгов", n(h.debts))}
+      ${st.step ? `<div class="hint" style="margin:10px 0 0;font-size:13px">${r.status.running ? "⏳ " : ""}${esc(st.step)}</div>` : ""}
+      ${st.error ? `<div style="color:#fca5a5;font-size:12.5px;margin-top:6px">${esc(st.error)}</div>` : ""}
+      <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-dl" ${st.running || !r.billz_on ? "disabled" : ""}>${st.running ? "⏳ Идёт…" : "📥 Скачать из BILLZ"}</button>
+      ${r.billz_on ? "" : `<div class="hint" style="font-size:12px;margin-top:6px">BILLZ не подключён.</div>`}</div>
+    <div class="card"><b>2. Магазины BILLZ → филиалы</b>
+      <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Связаны сами по номеру (87, 10, 94, 55). Чеки магазина без филиала не переносятся.</div>
+      ${r.shops.length ? r.shops.map(x => `<div style="display:flex;gap:10px;align-items:center;margin:8px 0"><div style="flex:1"><b>${esc(x.name || x.id)}</b><div class="hint" style="font-size:12px">чеков: ${n(x.orders)}</div></div>
+        <select data-bxs="${esc(x.id)}" style="flex:1;margin:0">${opts(x.point_id)}</select></div>`).join("") : `<div class="hint">Сначала скачайте.</div>`}</div>
+    <div class="card"><b>3. Разложить по ERP</b>
+      <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Клиенты по номеру телефона (дополнить или создать), бонусы → баллы, заметки, чеки → «Все продажи» с пометкой BILLZ, долги. Клиентам ничего не отправляется. Повторно — добавит только новое.</div>
+      ${kv("Перенесено чеков", n(d.sales))}${kv("Клиентов связано с BILLZ", n(d.clients))}${kv("Из них новых", n(d.new_clients))}
+      ${st.applied ? kv("Последний раз", esc(st.applied)) : ""}
+      ${st.result ? `<div style="white-space:pre-line;font-size:13px;margin-top:8px">${esc(st.result)}</div>` : ""}
+      <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-ap" ${st.running || !h.orders ? "disabled" : ""}>📦 Разложить по ERP</button>
+      ${d.sales || d.clients ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="bx-un">↩️ Отменить перенос</button>` : ""}</div>
+    <div class="card"><b>🔔 Напоминания по долгам из BILLZ</b>
+      <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Пока выключены — сначала проверьте долги. Включите, когда всё верно.</div>
+      <button class="btn btn-soft" style="width:100%" id="bx-rm">${r.remind ? "🔕 Выключить" : "🔔 Включить"}</button></div>`;
+  $("bx-dl").onclick = () => post({action: "download"});
+  $("bx-ap").onclick = () => post({action: "apply"}, "Разложить данные BILLZ по ERP? Клиентам ничего не придёт.");
+  if ($("bx-un")) $("bx-un").onclick = () => post({action: "undo"}, "Убрать всё, что перенесено из BILLZ?");
+  $("bx-rm").onclick = () => post({action: "remind", on: !r.remind});
+  document.querySelectorAll("[data-bxs]").forEach(el => el.onchange = () => post({action: "set_shop", shop_id: el.dataset.bxs, point_id: el.value ? +el.value : null}));
+  if (st.running) bxTimer = setTimeout(() => shopSub === "bximport" && shopBxImport(), 5000);
 }
 /* --- отчёты --- */
 async function shopReport(kind) {

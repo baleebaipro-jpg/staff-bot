@@ -35,7 +35,8 @@ def debt_reminders() -> None:
     import erp_testbot
     today = t.date()
     with core.db() as c:
-        sales = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE status='ok' AND debt_amount>0 AND debt_due IS NOT NULL")]
+        sales = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE status='ok' AND debt_amount>0 AND debt_due IS NOT NULL"
+                                            + ("" if core.flag_json("billz_debt_remind") else " AND billz_order IS NULL"))]  # долги из BILLZ — без напоминаний, пока владелец не включит
         paid = _paid_map(c)
         cls = {r["id"]: dict(r) for r in c.execute("SELECT id, name, phone FROM shop_clients")}
     groups, late = {}, []
@@ -285,7 +286,7 @@ def client(uid: int, cid: int):
             "debt": round(sum(d["left"] for d in debts), 2),
             "sales": [{"id": s["id"], "date": _dmy(s["created_at"]), "time": s["created_at"][11:16], "status": s["status"],
                        "amount": s["amount"] - (s["discount"] or 0), "point": pts.get(s["point_id"], ""),
-                       "seller": core.name(s["seller_id"]) if s["seller_id"] else "", "loyalty": s["loyalty_amount"] or 0,
+                       "seller": core.name(s["seller_id"]) if s["seller_id"] else (s.get("seller_name") or ""), "billz": bool(s.get("billz_order")), "loyalty": s["loyalty_amount"] or 0,
                        "token": s["rtoken"] or ""} for s in sales[:100]],
             "debts": debts,
             "pays": [{"id": p["id"], "sale_id": p["sale_id"], "amount": p["amount"], "date": _dmy(p["created_at"]),

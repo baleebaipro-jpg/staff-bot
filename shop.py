@@ -108,6 +108,8 @@ def init() -> None:
     catalog.init()
     import erp_clients  # долги и погашения
     erp_clients.init()
+    import billz_import
+    billz_import.init()
     import erp_slides  # слайдер рекламы в кабинете клиента
     erp_slides.init()
 
@@ -920,7 +922,7 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
             continue
         if point_id and r["point_id"] != int(point_id):
             continue
-        r["seller"] = core.name(r["seller_id"]) if r["seller_id"] else "—"
+        r["seller"] = core.name(r["seller_id"]) if r["seller_id"] else (r.get("seller_name") or "—")
         r["cashier"] = core.name(r["cashier_id"]) if r["cashier_id"] else "—"
         r["pays"] = pays.get(r["id"], [])
         r["items"] = items.get(r["id"], [])
