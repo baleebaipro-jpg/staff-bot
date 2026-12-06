@@ -1069,6 +1069,10 @@ def api_shop_clients(uid, data):
     if a == "save":
         ok, msg, cid = ec.save_client(uid, data)
         return jsonify(ok=ok, msg=msg, id=cid)
+    if a in ("note_add", "note_del"):  # заметки о клиенте — вкладка «Заметки»
+        ok, msg = (ec.add_note(uid, int(data.get("id") or 0), data.get("text")) if a == "note_add"
+                   else ec.delete_note(uid, int(data.get("nid") or 0)))
+        return jsonify(ok=ok, msg=msg)
     if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
         ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
         return jsonify(ok=ok, msg=msg)
@@ -6699,6 +6703,8 @@ function sellDetails() {
       <b style="color:var(--red)">У клиента долг ${sm(c.debt.left)} UZS</b>
       <div class="hint" style="font-size:13px;margin-top:3px">${c.debt.n} ${c.debt.n === 1 ? "покупка" : c.debt.n < 5 ? "покупки" : "покупок"} в долг · ${c.debt.overdue_days ? `<b style="color:var(--red)">просрочен на ${c.debt.overdue_days} дн.</b> (срок ${c.debt.due})` : "срок " + c.debt.due}</div></div></div>
       ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
+    ${c && c.last_note ? `<div class="card" style="padding:12px 16px"><div class="hint" style="font-size:12px;margin-bottom:3px">Заметка о клиенте · ${esc(c.last_note.date)}${c.last_note.by ? " · " + esc(c.last_note.by) : ""}</div>
+      <div style="white-space:pre-line;font-size:14.5px">${esc(c.last_note.text)}</div></div>` : ""}
     ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
@@ -7153,13 +7159,13 @@ function clientEdit(c, opt, f) {
       <button class="nc-field" id="nc-birth"><span class="${f.birth ? "" : "nc-ph"}">${f.birth ? birthText(f.birth) : "День рождения"}${!f.birth ? ' <i>*</i>' : ""}</span>
         <span class="nc-cal">${ERP_ICONS.cake}</span></button>
       <div class="seg nc-seg"><button data-g="m" class="${f.gender === "m" ? "on" : ""}">Мужчина</button><button data-g="f" class="${f.gender === "f" ? "on" : ""}">Женщина</button></div>
-      <textarea id="nc-note" rows="2" placeholder="Заметка: любит серебро, размер 17">${esc(f.note)}</textarea>
+      ${f.id ? "" : `<textarea id="nc-note" rows="2" placeholder="Заметка: любит серебро, размер 17">${esc(f.note)}</textarea>`}
     </div>
     ${shopS.me.role === "owner" ? `<div class="nc-cap">Менеджер</div><div class="card nc-sec"><button class="nc-field" id="nc-mgr">
       <span class="${f.manager_id ? "" : "nc-ph"}">👤 ${f.manager_id ? esc(((shopS.staff || []).find(x => x.id === f.manager_id) || {}).name || "—") : "Менеджер (если не выбрать — продавец первой покупки)"}</span><span class="nc-cal">›</span></button></div>` : ""}
     <div class="bottom-bar"><button class="btn btn-soft" id="nc-cancel">Отменить</button><button class="btn btn-main" id="nc-save">Сохранить</button></div>`;
   const read = () => Object.assign(f, {first: $("nc-first").value.trim(), last: $("nc-last").value.trim(), phone: $("nc-phone").value.replace(/\D/g, ""),
-    phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note").value});
+    phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note") ? $("nc-note").value : f.note});
   ["nc-phone", "nc-phone2"].forEach(id => { const el = $(id); if (el) el.oninput = () => { const d = el.value.replace(/\D/g, "").slice(0, 12); el.value = fmt(d); }; });
   if ($("nc-more")) $("nc-more").onclick = () => { read(); f.more = true; clientEdit(c, opt, f); setTimeout(() => $("nc-phone2").focus(), 50); };
   if ($("nc-rm")) $("nc-rm").onclick = () => { read(); f.more = false; f.phone2 = ""; clientEdit(c, opt, f); };
@@ -7190,7 +7196,7 @@ function clientEdit(c, opt, f) {
 async function shopClient() {
   let c; try { c = await cpost({action: "get", id: shopCid}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (shopSub !== "client") return;
-  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["hist", "История"], ["debt", "Долги"]];
+  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["hist", "История"], ["notes", "Заметки" + ((c.notes || []).length ? " · " + c.notes.length : "")], ["debt", "Долги"]];
   const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
   let body = "";
   if (cliTab === "dash") body = `<div class="cl-stats">
@@ -7208,12 +7214,17 @@ async function shopClient() {
       <span>${c.manager ? esc(c.manager) : "не назначен"}</span></span>${shopS.me.role === "owner" ? '<span class="ra">Изменить ›</span>' : ""}</div>
     <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
   if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}
-      ${c.note ? `<div class="tot">📝 ${esc(c.note)}</div>` : ""}
       ${shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings") ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="cc-edit">✏️ Изменить</button>` : ""}</div>`;
   if (cliTab === "hist") body = `<div class="card" style="padding:4px 16px">${c.sales.length ? c.sales.map(s => `<div class="tx" ${s.token ? `data-chk="${esc(s.token)}"` : ""}>
       <div class="inv-top"><span class="tx-a" style="${s.status === "return" ? "color:var(--red)" : ""}">${s.status === "return" ? "Возврат" : "Продажа"} #${s.id}</span><span class="tx-a">${sm(s.amount)} UZS</span></div>
       <div class="inv-top" style="margin-top:4px"><b>${s.date} ${s.time}</b><span class="hint" style="font-size:12.5px">${esc(s.point || "")}${s.seller ? " · " + esc(s.seller) : ""}</span></div>
       ${s.loyalty ? `<div style="margin-top:6px"><span class="pill">+${sm(s.loyalty)} баллов</span></div>` : ""}</div>`).join("") : '<div class="empty">Покупок пока нет</div>'}</div>`;
+  if (cliTab === "notes") body = `<div class="card"><textarea id="cn-text" rows="3" maxlength="1000" placeholder="Новая заметка: размер 17, любит серебро, звонить после 18:00" style="margin:0 0 10px"></textarea>
+      <button class="btn btn-main" style="width:100%" id="cn-add">Добавить заметку</button></div>
+    ${(c.notes || []).length ? `<div class="card" style="padding:4px 16px">${c.notes.map(n => `<div class="sale"><div style="white-space:pre-line;font-size:15px;line-height:1.4">${esc(n.text)}</div>
+      <div class="pmeta" style="margin-top:6px"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.by ? " · " + esc(n.by) : ""}${n.billz ? ' <span class="pill" style="font-size:11px;padding:2px 7px">BILLZ</span>' : ""}</span>
+        ${n.by_uid === shopS.me.id || shopS.me.role === "owner" ? `<button class="btn btn-soft btn-sm" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
+      : `<div class="card empty">Заметок пока нет</div>`}`;
   if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет ✅</div>`)
     + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
       <div class="card" style="padding:4px 16px">${c.pays.map(p => `<div class="sale"><div class="inv-top"><b>${p.date} ${p.time}</b><b style="color:var(--green)">+${sm(p.amount)}</b></div>
@@ -7225,6 +7236,10 @@ async function shopClient() {
     <div class="seg" style="margin-bottom:10px">${tabs.map(([k, t]) => `<button data-ct="${k}" class="${cliTab === k ? "on" : ""}">${t}</button>`).join("")}</div>` + body;
   document.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { cliTab = b.dataset.ct; shopClient(); });
   if ($("cc-edit")) $("cc-edit").onclick = () => clientForm(c);
+  if ($("cn-add")) $("cn-add").onclick = () => { const t = $("cn-text").value.trim(); if (!t) return toast("Напишите заметку");
+    cpost({action: "note_add", id: c.id, text: t}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); };
+  document.querySelectorAll("[data-cnd]").forEach(b => b.onclick = () => tg.showConfirm("Удалить заметку?", ok => ok &&
+    cpost({action: "note_del", nid: +b.dataset.cnd}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message))));
   if ($("cc-tier") && shopS.me.role === "owner") $("cc-tier").onclick = () => tierSheet(c);
   if ($("cc-mgr") && shopS.me.role === "owner") $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
     cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
