@@ -526,6 +526,12 @@ def me_data(uid: int) -> dict:
     for e in res["dhist"]:
         e.pop("i", None)
         e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
+    mid = cl["manager_id"] if cl and "manager_id" in cl.keys() else None
+    if mid and (core.employee(mid) or core.is_admin(mid)):  # «👤 Ваш менеджер» — из RADI ERP (карточка клиента)
+        import managers
+        ct = managers.contact(mid)
+        res["manager"] = {"name": ct["name"], "role": (core.employee(mid) or {}).get("role") or "",
+                          "url": f"https://t.me/{ct['username']}" if ct["username"] else f"tg://user?id={mid}"}
     res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return res
 
@@ -599,6 +605,10 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .back{border:0;background:none;color:var(--rose);font:600 16px inherit;font-family:inherit;padding:4px 0 10px;cursor:pointer}
 .pg{font-size:30px;font-weight:700;letter-spacing:-.03em;margin:0 4px 14px}.dh{font-size:13px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin:18px 4px 8px}
 .pos{color:#34c759}
+.mgr{display:flex;align-items:center;gap:14px;margin-bottom:12px}.mgr .av{width:52px;height:52px;border-radius:50%;flex:none;display:grid;place-items:center;
+ font-size:22px;font-weight:700;color:#fff;background:linear-gradient(135deg,#f7a6c8,#d6588e);box-shadow:0 8px 20px rgba(214,88,142,.3)}
+.mgr .mt{flex:1;min-width:0}.mgr .mt b{display:block;font-size:17px}.mgr .mt span{font-size:13px;color:var(--sub)}
+.mgr button{border:0;border-radius:14px;padding:10px 14px;font:600 14px inherit;font-family:inherit;color:#fff;background:var(--pink);cursor:pointer}
 .dcard{background:linear-gradient(135deg,#ffb4a8 0%,#ff7a6b 50%,#e8505b 100%);box-shadow:0 18px 40px rgba(232,80,91,.3)}
 .icard{background:linear-gradient(135deg,#c9b6ff 0%,#9d7bf5 50%,#7a55e0 100%);box-shadow:0 18px 40px rgba(122,85,224,.3)}
 .dcard .num,.icard .num{font-size:34px}.tag{display:inline-block;font-size:12px;font-weight:600;padding:3px 8px;border-radius:8px;background:rgba(122,85,224,.1);color:#6a47d1;margin-top:4px}.frzc{background:linear-gradient(135deg,#bfe3ff 0%,#7fbef5 55%,#4f97e0 100%);box-shadow:0 18px 40px rgba(79,151,224,.3)}
@@ -621,17 +631,17 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
-  more: "Batafsil", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
+  more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
-  more: "Подробнее", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
+  more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
-  more: "Details", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
+  more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const pl = (n, f) => !Array.isArray(f) ? f : f.length === 2 ? f[n === 1 ? 0 : 1]
@@ -722,6 +732,8 @@ function render() {
    ${D.inst.length ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
      <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
      <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
+   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+     <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
    <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
@@ -730,6 +742,7 @@ function render() {
    <div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div></div>`;
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
+  if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   bindSlider();
 }

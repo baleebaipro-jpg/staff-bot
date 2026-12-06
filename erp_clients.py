@@ -108,11 +108,25 @@ def _dmy(s) -> str:
 
 # ---------- клиенты ----------
 
-def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50) -> dict:
+def _managed(c, uid) -> set:
+    """Клиенты, за которыми закреплён менеджер uid (их он видит полностью, даже если продавал не он)."""
+    return {r[0] for r in c.execute("SELECT id FROM shop_clients WHERE manager_id=?", (uid,))}
+
+
+def manager_name(mid) -> str:
+    return core.name(mid) if mid and (core.employee(mid) or core.is_admin(mid)) else ""
+
+
+def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False) -> dict:
     q = str(q or "").strip().lower()
     digits = "".join(ch for ch in q if ch.isdigit())
     with core.db() as c:
         sales = _visible_sales(c, uid, "status='ok'")
+        my = _managed(c, uid)
+        if my:  # продажи своих клиентов — все, даже чужие
+            seen = {s["id"] for s in sales}
+            sales += [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE company_id=? AND status='ok' AND client_id IN (%s)"
+                                                 % ",".join(map(str, my)), (shop.company(),)) if r["id"] not in seen]
         paid = _paid_map(c)
         agg = {}
         for s in sales:
@@ -127,7 +141,9 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50) -> dict:
     out = []
     for r in rows:
         a = agg.get(r["id"])
-        if not owner and not a:
+        if mine and r["id"] not in my:
+            continue
+        if not owner and not a and r["id"] not in my:
             continue
         if q:
             words = [w for w in q.split() if not w.isdigit()]
@@ -141,12 +157,13 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50) -> dict:
                 continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
+                    "manager": manager_name(r.get("manager_id")),
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "_last": a["last"] or r["created_at"] or ""})
     out.sort(key=lambda x: x["_last"], reverse=True)
     for o in out:
         o.pop("_last")
-    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit}
+    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my)}
 
 
 def client(uid: int, cid: int):
@@ -154,8 +171,10 @@ def client(uid: int, cid: int):
         r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
         if not r:
             return None
-        sales = _visible_sales(c, uid, "client_id=?", (int(cid),))
-        if not sales and not _owner_view(uid):
+        mine = r["manager_id"] == uid if "manager_id" in r.keys() else False
+        sales = ([dict(x) for x in c.execute("SELECT * FROM shop_sales WHERE company_id=? AND client_id=?", (shop.company(), int(cid)))]
+                 if mine else _visible_sales(c, uid, "client_id=?", (int(cid),)))
+        if not sales and not _owner_view(uid) and not mine:
             return None
         paid = _paid_map(c)
         pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")}
@@ -173,6 +192,7 @@ def client(uid: int, cid: int):
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "frozen_list": _frozen_list(fb),
+            "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
             "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
             "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
             "debt": round(sum(d["left"] for d in debts), 2),
@@ -214,8 +234,16 @@ def save_client(uid: int, d: dict):
                 return False, "Второй номер уже у другого клиента.", None
         other = c.execute("SELECT id FROM shop_clients WHERE phone LIKE ? OR phone2 LIKE ?",
                           ("%" + shop._tail(phone), "%" + shop._tail(phone))).fetchone()
+        mgr = None
+        if "manager_id" in d and me.get("role") == "owner":  # менеджера клиента назначает только владелец
+            try:
+                mgr = int(d.get("manager_id") or 0) or 0
+            except (TypeError, ValueError):
+                mgr = 0
         if d.get("id"):
             cid = int(d["id"])
+            if mgr is not None:
+                c.execute("UPDATE shop_clients SET manager_id=? WHERE id=?", (mgr or None, cid))
             if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (cid,)).fetchone():
                 return False, "Клиент не найден.", None
             if other and other["id"] != cid:
@@ -228,6 +256,8 @@ def save_client(uid: int, d: dict):
         cid = shop._client_id(c, phone, name)
         c.execute("UPDATE shop_clients SET note=?, birth=?, gender=?, phone2=? WHERE id=?",
                   (note, birth, gender or None, phone2 or None, cid))
+        if mgr is not None:
+            c.execute("UPDATE shop_clients SET manager_id=? WHERE id=?", (mgr or None, cid))
     return True, "✅ Клиент добавлен", cid
 
 
