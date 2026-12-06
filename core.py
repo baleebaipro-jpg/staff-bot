@@ -485,6 +485,8 @@ def init_db():
     autoreply.init()
     import msgr  # RADI Chat (приложение Telegram для рабочих аккаунтов)
     msgr.init()
+    import radichat  # RADI Chat (веб): вход по логину/паролю, переписки менеджера / руководителя
+    radichat.init()
     import tgnumbers  # RADI Chat: рабочие номера на сервере, вход сотрудников по ключу
     tgnumbers.init()
     split_late_penalties()
