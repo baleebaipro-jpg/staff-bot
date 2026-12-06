@@ -6149,6 +6149,11 @@ function sellDetails() {
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
     ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "")}
+    ${c && c.debt ? `<div class="card" id="sd-debt" style="border:1px solid rgba(255,69,58,.55);background:rgba(255,69,58,.12)">
+      <div style="display:flex;gap:12px;align-items:flex-start"><span style="font-size:24px">⚠️</span><div style="flex:1">
+      <b style="color:var(--red)">У клиента долг ${sm(c.debt.left)} UZS</b>
+      <div class="hint" style="font-size:13px;margin-top:3px">${c.debt.n} ${c.debt.n === 1 ? "покупка" : c.debt.n < 5 ? "покупки" : "покупок"} в долг · ${c.debt.overdue_days ? `<b style="color:var(--red)">просрочен на ${c.debt.overdue_days} дн.</b> (срок ${c.debt.due})` : "срок " + c.debt.due}</div></div></div>
+      ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
     ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
@@ -6162,6 +6167,9 @@ function sellDetails() {
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
     <div class="bottom-bar"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
   $("sd-client").onclick = clientSheet;
+  if ($("sd-repay")) $("sd-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt.left, title: c.name || c.phone}, async () => {
+    try { const k = await api("/api/shop/client", {phone: c.phone}); cart.client = k; } catch (e) {}
+    if (cart.step === "details") sellDetails(); });
   $("sd-seller").onclick = () => pickSheet("🧑‍💼 Продавец", S.sellers.filter(x => !S.me.point_id || !x.point_id || x.point_id === S.me.point_id).map(x => [x.id, x.name]), v => { cart.seller_id = +v; });
   if ($("sd-disc")) $("sd-disc").onclick = () => valueSheet("％ Скидка", "discount_mode", "discount_value", true);
   $("sd-promo").onclick = () => {
@@ -6302,6 +6310,8 @@ function sellPay() {
   $("sp-later").onclick = postpone;
   $("sp-pay").onclick = async () => { const b = $("sp-pay"); if (b.disabled) return;
     if (cartKind("debt") && !cart.debt_due) { toast("📅 Выберите дату, когда клиент оплатит долг"); if ($("sp-due")) $("sp-due").focus(); return; }
+    const dbt = cart.client && cart.client.debt;
+    if (dbt && dbt.overdue_days && !await new Promise(res => tg.showConfirm(`⚠️ У клиента просроченный долг ${sm(dbt.left)} UZS (просрочен на ${dbt.overdue_days} дн.). Всё равно провести продажу?`, res))) return;
     b.disabled = true; b.textContent = "Провожу…";
     await submitSale(); if ($("sp-pay")) { $("sp-pay").disabled = false; $("sp-pay").textContent = "Оплатить"; } };
 }

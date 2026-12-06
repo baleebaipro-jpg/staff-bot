@@ -483,9 +483,26 @@ def find_client(phone: str) -> dict:
         fb = frozen_bonuses(r["id"])
         res["frozen"] = sum(b["amount"] for b in fb)
         res["frozen_until"] = fb[0]["unfreeze_at"][:10] if fb else None
+        res["debt"] = client_debt(r["id"])  # активный долг — кассир видит при новой продаже
     else:
         res["points"], res["frozen"], res["frozen_until"] = 0, 0, None
     return res
+
+
+def client_debt(cid: int):
+    """Активный долг клиента в этой компании: {left, n, due, overdue_days} или None."""
+    with core.db() as c:
+        rows = [dict(x) for x in c.execute("SELECT s.id, s.debt_amount, s.debt_due, s.created_at, "
+                                           "(SELECT COALESCE(SUM(amount), 0) FROM shop_debt_pays d WHERE d.sale_id=s.id) AS paid "
+                                           "FROM shop_sales s WHERE s.client_id=? AND s.company_id=? AND s.status='ok' AND s.debt_amount>0",
+                                           (int(cid), company()))]
+    rows = [r for r in rows if r["debt_amount"] - r["paid"] >= 0.5]
+    if not rows:
+        return None
+    due = min((r["debt_due"] or r["created_at"][:10]) for r in rows)
+    late = (core.now().date() - datetime.strptime(due, "%Y-%m-%d").date()).days
+    return {"left": round(sum(r["debt_amount"] - r["paid"] for r in rows), 2), "n": len(rows),
+            "due": f"{due[8:10]}.{due[5:7]}.{due[:4]}", "overdue_days": max(0, late)}
 
 
 def search_clients(q: str, limit: int = 20) -> list:
