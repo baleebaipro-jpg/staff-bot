@@ -33,7 +33,7 @@ PERMS = {
 ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
 FREEZE_DAYS = 210  # замороженный бонус за рассрочку: 7 месяцев, потом сам переходит в баллы клиента
-NASIYA_RE = r"nasiya|насия|рассроч|imanum|iman|muddatli|installment|variant|anor"
+NASIYA_RE = r"nasiya|насия|насийя|рассроч|imanum|iman|иман|muddatli|installment|variant|вариант|anor|анор|uzum(?!\s*(bank|card|karta|pay))|узум"
 DEFAULT_SETTINGS = {
     "loyalty_pct": 2.0,          # % баллов лояльности по умолчанию
     "loyalty_expire_days": 0,    # сгорание баллов после N дней без покупок (0 — не сгорают)
@@ -719,9 +719,8 @@ def create_sale(uid: int, d: dict):
     bonus_amount = round(bonus_amount + frozen_val, 2)
     debt = sum(a for t, a in pays if types[t]["kind"] == "debt")
     debt_due = str(d.get("debt_due") or "")[:10]
-    if debt and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", debt_due):
-        import erp_clients
-        debt_due = erp_clients.default_due()  # срок долга — через 30 дней, если кассир не указал
+    if debt and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", debt_due) or debt_due < core.now().strftime("%Y-%m-%d")):
+        return False, "Продажа в долг: выберите дату, когда клиент оплатит.", None
     now = core.now()
     birth = birth_iso(d.get("birth"))
     with core.db() as c:
@@ -1176,8 +1175,8 @@ def bonuses_due(limit: int = 100) -> list:
 
 
 def unfreeze(uid: int, bonus_id: int):
-    if uid and not can(uid, "unfreeze"):
-        return False, "Нет права размораживать бонусы."
+    if staff_row(uid).get("role") != "owner":  # пока размораживает только владелец (вручную, в карточке клиента)
+        return False, "Размораживать бонусы может только владелец."
     with core.db() as c:
         b = c.execute("SELECT * FROM shop_bonus WHERE id=? AND status='frozen'", (bonus_id,)).fetchone()
         if not b:
@@ -1209,7 +1208,8 @@ def auto_unfreeze() -> list:
     with core.db() as c:
         due = [dict(r) for r in c.execute("SELECT b.*, sc.name, sc.phone FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
                                           "WHERE b.status='frozen' AND b.unfreeze_at<=?", (now,))]
-    done = [r for r in due if unfreeze(0, r["id"])[0]]
+    owner = (config.ADMINS or [0])[0]
+    done = [r for r in due if unfreeze(owner, r["id"])[0]]
     if done:
         lines = [f"• {r['name'] or r['phone']}: {r['amount']:,.0f} (продажа №{r['sale_id']})".replace(",", " ") for r in done[:30]]
         with core.db() as c:
@@ -1230,12 +1230,42 @@ def _fix_freeze_dates() -> None:
                 c.execute("UPDATE shop_pay_types SET kind='nasiya' WHERE id=?", (t["id"],))
 
 
+def mark_nasiya_kinds() -> None:
+    """Типы оплат рассрочки (Uzum Nasiya, Iman, Variant, Anor Bank) — вид «❄︎ Рассрочка» по названию (один раз на версию правила)."""
+    if not core.flag_once("shop_nasiya_kinds_2"):
+        return
+    with core.db() as c:
+        for t in c.execute("SELECT id, title FROM shop_pay_types WHERE kind='normal'").fetchall():
+            if re.search(NASIYA_RE, (t["title"] or "").lower()):
+                c.execute("UPDATE shop_pay_types SET kind='nasiya' WHERE id=?", (t["id"],))
+
+
+def freeze_reminders() -> None:
+    """Срок замороженного бонуса наступил — напомнить владельцу (размораживает он вручную в карточке клиента)."""
+    t = core.now().strftime(core.FMT)
+    with core.db() as c:
+        due = c.execute("SELECT b.*, sc.name, sc.phone, s.contract FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
+                        "LEFT JOIN shop_sales s ON s.id=b.sale_id WHERE b.status='frozen' AND b.reminded=0 AND b.unfreeze_at<=?", (t,)).fetchall()
+        if due:
+            lines = [(f"• {r['name'] or r['phone']}: {r['amount']:,.0f}" + (f" · договор {r['contract']}" if r["contract"] else "")
+                      + f" (продажа №{r['sale_id']})").replace(",", " ") for r in due[:30]]
+            core.notify_admins(c, "🔓 Срок замороженных бонусов наступил (210 дней). Разморозить — RADI ERP → Клиенты → карточка "
+                                  "клиента → «❄︎ Замороженные бонусы»:\n" + "\n".join(lines))
+            c.execute("UPDATE shop_bonus SET reminded=1 WHERE status='frozen' AND reminded=0 AND unfreeze_at<=?", (t,))
+
+
 def daily() -> None:
     try:
         _fix_freeze_dates()
-        auto_unfreeze()
+        mark_nasiya_kinds()
+        freeze_reminders()  # авторазморозка (auto_unfreeze) пока выключена — владелец размораживает вручную
     except Exception:  # noqa: BLE001
-        logging.exception("ERP: разморозка бонусов")
+        logging.exception("ERP: замороженные бонусы")
+    try:
+        import erp_clients
+        erp_clients.debt_reminders()
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: напоминания о долгах")
     try:
         import catalog
         catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары

@@ -4,10 +4,11 @@
 (старший — ещё своей команды; кассир — ещё продаж, которые сам ввёл).
 Долг — по продаже: сумма «В долг» (shop_sales.debt_amount) минус погашения (shop_debt_pays). Срок — shop_sales.debt_due.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import logging
 
+import config
 import core
 import shop
 
@@ -22,8 +23,63 @@ def init() -> None:
             c.execute("ALTER TABLE shop_sales ADD COLUMN debt_due TEXT")
 
 
+REMIND_DAYS = (3, 1, 0, -5)  # напоминания клиенту: за 3 дня, за 1 день, в день срока и через 5 дней просрочки
+REMIND_HOUR = 10  # в 10:00 по Ташкенту
+
+
+def debt_reminders() -> None:
+    """Раз в день (с 10:00): клиентам — напоминания о сроке долга; владельцу и продавцу — о просрочке (1-й и 5-й день)."""
+    t = core.now()
+    if t.hour < REMIND_HOUR or not core.flag_once(f"debt_remind:{t:%Y-%m-%d}"):
+        return
+    import erp_testbot
+    today = t.date()
+    with core.db() as c:
+        sales = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE status='ok' AND debt_amount>0 AND debt_due IS NOT NULL")]
+        paid = _paid_map(c)
+        cls = {r["id"]: dict(r) for r in c.execute("SELECT id, name, phone FROM shop_clients")}
+    groups, late = {}, []
+    for s in sales:
+        d = _debt_row(s, paid, {})
+        if d["state"] == "paid":
+            continue
+        try:
+            days = (datetime.strptime(d["due_iso"][:10], "%Y-%m-%d").date() - today).days
+        except (ValueError, AttributeError):
+            continue
+        if days in REMIND_DAYS:
+            groups.setdefault((s["client_id"], days), []).append(d)
+        if days in (-1, -5):
+            late.append((s, d, -days))
+    msgs = []
+    for (cid, days), rows in groups.items():
+        msgs += erp_testbot.debt_remind_texts(cid, rows, days)
+    if msgs:
+        erp_testbot._send_bg(msgs)
+    if late:
+        lines = []
+        with core.db() as c:
+            for s, d, n in late:
+                cl = cls.get(s["client_id"]) or {}
+                left = f"{d['left']:,.0f}".replace(",", " ")
+                line = (f"⚠️ Просрочен долг ({n} дн.): {cl.get('name') or cl.get('phone') or '—'} {cl.get('phone') or ''} — "
+                        f"{left} по продаже №{s['id']} от {d['date']}, срок был {d['due']}")
+                lines.append(line)
+                if s["seller_id"] and s["seller_id"] not in config.ADMINS:
+                    core.notify(c, s["seller_id"], line)
+            core.notify_admins(c, "\n".join(lines[:40]))
+
+
 def default_due() -> str:
     return (core.now() + timedelta(days=DEBT_DAYS)).strftime("%Y-%m-%d")
+
+
+def _frozen_list(fb) -> list:
+    with core.db() as c:
+        ct = {r["id"]: r["contract"] for r in c.execute("SELECT id, contract FROM shop_sales WHERE id IN (%s)"
+                                                         % ",".join(str(int(b["sale_id"] or 0)) for b in fb))} if fb else {}
+    return [{"id": b["id"], "amount": b["amount"], "sale_id": b["sale_id"], "until": _dmy(b["unfreeze_at"]),
+             "due": b["unfreeze_at"][:10] <= core.now().strftime("%Y-%m-%d"), "contract": ct.get(b["sale_id"]) or ""} for b in fb]
 
 
 def _owner_view(uid) -> bool:
@@ -116,6 +172,7 @@ def client(uid: int, cid: int):
             "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
+            "frozen_list": _frozen_list(fb),
             "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
             "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
             "debt": round(sum(d["left"] for d in debts), 2),
