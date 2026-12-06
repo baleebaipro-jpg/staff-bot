@@ -229,8 +229,22 @@ def api_msgr_login():
 @app.post("/api/msgr/funnel")
 @need_device
 def api_msgr_funnel(dev, data):
-    """Менеджер перемещает клиента в свою воронку 1/2/3."""
+    """Менеджер перемещает клиента в воронку 1/2/3."""
     return jsonify(msgr.set_chat_funnel(dev, int(data.get("peer") or 0), int(data.get("funnel") or 1)))
+
+
+@app.post("/api/msgr/stage")
+@need_device
+def api_msgr_stage(dev, data):
+    """Менеджер перемещает клиента на этап внутри его воронки."""
+    return jsonify(msgr.set_chat_stage(dev, int(data.get("peer") or 0), int(data.get("stage") or 1)))
+
+
+@app.post("/api/msgr/stages")
+@need_device
+def api_msgr_stages(dev, data):
+    """Задать этапы одной воронки прямо из приложения (до 10)."""
+    return jsonify(msgr.set_stages(int(data.get("funnel") or 1), data.get("names") or []))
 
 
 @app.post("/api/msgr/srp")
@@ -329,9 +343,9 @@ def api_msgr_admin(uid, data):
     if a == "login_del":
         msgr.del_login(int(data.get("staff_uid") or 0))
         msg = "Логин удалён"
-    if a == "funnel_names":
-        msgr.set_funnel_names(int(data.get("staff_uid") or 0), data.get("names") or [])
-        msg = "✅ Названия воронок сохранены"
+    if a == "set_stages":
+        msgr.set_stages(int(data.get("funnel") or 1), data.get("names") or [])
+        msg = "✅ Этапы воронки сохранены"
     if a == "owner_code":
         msgr.set_owner_code(str(data.get("code") or ""))
         msg = "✅ Код входа по номеру сохранён" if (data.get("code") or "").strip() else "Код снят — вход по номеру открыт"
@@ -350,9 +364,9 @@ def api_msgr_admin(uid, data):
         msg = "✅ Доступы сотрудника сохранены"
     s = msgr.settings()
     fcount = msgr.funnels_count()
-    staff = [dict(x, **msgr.staff_perms(x["uid"]), funnels=fcount.get(x["uid"], 0),
-                  funnel_names=msgr.funnel_names(x["uid"])) for x in msgr.staff()]
+    staff = [dict(x, **msgr.staff_perms(x["uid"]), funnels=fcount.get(x["uid"], 0)) for x in msgr.staff()]
     return jsonify(ok=True, msg=msg, devices=msgr.devices(), staff=staff, perms=s["perms"], perm_titles=msgr.PERMS,
+                   funnels=msgr.funnels(), stages=msgr.stages_all(),
                    whitelist="\n".join(s["whitelist"]), keepalive=s["keepalive"], violations=msgr.violations(50),
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
                    assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action")},
@@ -3113,16 +3127,20 @@ PAGE = r"""<!doctype html>
       </div>
     </div>
     <div class="card">
-      <b>Менеджер: вход по логину + воронки</b>
-      <div class="hint" style="margin:6px 0 10px">Создайте менеджеру логин и пароль — он войдёт в приложение (без ключа) и получит свои 3 воронки. Новые клиенты попадают в Воронку 1; менеджер переключается между воронками и перемещает в них клиентов.</div>
+      <b>Этапы воронки</b>
+      <div class="hint" style="margin:6px 0 10px">У каждой воронки — свои этапы (до 10), общие для всех менеджеров. Выберите воронку и задайте её этапы. В приложении наверху у менеджера показываются этапы выбранной воронки; клиента двигают по этапам.</div>
+      <select id="fs-funnel" style="margin-bottom:8px;width:100%"></select>
+      <div id="fs-list"></div>
+      <button class="btn btn-soft" id="fs-add" style="width:100%;margin-bottom:8px">➕ Добавить этап</button>
+      <button class="btn btn-main" id="fs-save" style="width:100%">💾 Сохранить этапы воронки</button>
+    </div>
+    <div class="card">
+      <b>Менеджер: вход по логину</b>
+      <div class="hint" style="margin:6px 0 10px">Создайте менеджеру логин и пароль — он войдёт в приложение (без ключа). Клиенты распределяются по общим этапам сделки (см. карточку выше); менеджер переключает этапы наверху и перемещает в них клиентов.</div>
       <select id="ml-staff" style="margin-bottom:8px;width:100%"><option value="">— Выберите сотрудника —</option></select>
       <select id="ml-number" style="margin-bottom:8px;width:100%"></select>
       <input id="ml-login" placeholder="Логин (латиница, напр. manager_aziz)" autocomplete="off" autocapitalize="none" style="margin-bottom:8px">
       <input id="ml-pass" type="text" placeholder="Пароль (пусто — оставить прежний)" autocomplete="off" style="margin-bottom:10px">
-      <div class="hint" style="font-size:12px;margin:0 0 6px">Названия 3 воронок этого менеджера:</div>
-      <input id="ml-f1" placeholder="Воронка 1 — Новые" style="margin-bottom:6px">
-      <input id="ml-f2" placeholder="Воронка 2 — Повторные" style="margin-bottom:6px">
-      <input id="ml-f3" placeholder="Воронка 3 — Постоянные" style="margin-bottom:10px">
       <button class="btn btn-main" id="ml-save" style="width:100%">💾 Сохранить менеджера</button>
       <div id="ml-list" style="margin-top:12px"></div>
     </div>
@@ -7087,7 +7105,14 @@ function msgrRender(r) {
     (r.staff || []).map(x => `<option value="${x.uid}">${esc(x.name)}</option>`).join("");
   sel.value = cur;
 
-  // --- Менеджер: вход по логину + названия воронок ---
+  // --- Этапы воронок + Менеджер: вход по логину ---
+  if (r.funnels && $("fs-funnel")) {
+    window._msFunnels = r.funnels; window._msStages = r.stages || {};
+    const cur = $("fs-funnel").value || "1";
+    $("fs-funnel").innerHTML = r.funnels.map((n, i) => `<option value="${i + 1}">🗂 ${esc(n)}</option>`).join("");
+    $("fs-funnel").value = cur;
+    fsFill();
+  }
   if ($("ml-staff")) {
     window._msStaff = r.staff || []; window._msLogins = r.logins || [];
     const mlc = $("ml-staff").value;
@@ -7184,8 +7209,6 @@ function mlFill() {
   const uid = Number($("ml-staff").value || 0);
   const st = (window._msStaff || []).find(x => x.uid === uid);
   const lg = (window._msLogins || []).find(x => x.staff_uid === uid);
-  const fn = (st && st.funnel_names) || ["Новые", "Повторные", "Постоянные"];
-  $("ml-f1").value = fn[0] || ""; $("ml-f2").value = fn[1] || ""; $("ml-f3").value = fn[2] || "";
   $("ml-login").value = lg ? lg.login : ""; $("ml-pass").value = "";
   if (lg && lg.number_id) $("ml-number").value = String(lg.number_id);
 }
@@ -7197,9 +7220,41 @@ if ($("ml-save")) $("ml-save").onclick = async () => {
   const login = $("ml-login").value.trim();
   if (!login) return toast("Введите логин");
   try {
-    await api("/api/msgr/admin", {action: "login_set", staff_uid, number_id, login, password: $("ml-pass").value});
-    const r = await api("/api/msgr/admin", {action: "funnel_names", staff_uid, names: [$("ml-f1").value, $("ml-f2").value, $("ml-f3").value]});
+    const r = await api("/api/msgr/admin", {action: "login_set", staff_uid, number_id, login, password: $("ml-pass").value});
     msgrRender(r); toast("✅ Менеджер сохранён: " + login);
+  } catch (e) { toast(e.message); }
+};
+function fsFunnel() { return Number(($("fs-funnel") || {}).value || 1); }
+function fsRender(stages) {
+  const box = $("fs-list"); if (!box) return;
+  const list = (stages && stages.length ? stages : ["Новый"]).slice(0, 10);
+  box.innerHTML = list.map((n, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center">
+      <span class="hint" style="width:20px;text-align:right">${i + 1}.</span>
+      <input class="fs-in" value="${esc(n)}" maxlength="30" placeholder="Название этапа" style="flex:1">
+      <button class="btn btn-soft fs-del" data-i="${i}" style="padding:8px 11px"${list.length <= 1 ? " disabled" : ""}>✕</button>
+    </div>`).join("");
+  box.querySelectorAll(".fs-del").forEach(b => b.onclick = () => {
+    const v = [...box.querySelectorAll(".fs-in")].map(x => x.value);
+    v.splice(Number(b.dataset.i), 1); fsRender(v);
+  });
+  if ($("fs-add")) $("fs-add").disabled = list.length >= 10;
+}
+function fsFill() {  // показать этапы выбранной воронки
+  const st = (window._msStages || {})[String(fsFunnel())] || ["Новый"];
+  fsRender(st);
+}
+if ($("fs-funnel")) $("fs-funnel").onchange = fsFill;
+if ($("fs-add")) $("fs-add").onclick = () => {
+  const v = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value);
+  if (v.length >= 10) return toast("Максимум 10 этапов");
+  v.push(""); fsRender(v);
+};
+if ($("fs-save")) $("fs-save").onclick = async () => {
+  const names = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value.trim()).filter(Boolean);
+  if (!names.length) return toast("Нужен хотя бы один этап");
+  try {
+    const r = await api("/api/msgr/admin", {action: "set_stages", funnel: fsFunnel(), names});
+    msgrRender(r); toast("✅ Этапы сохранены");
   } catch (e) { toast(e.message); }
 };
 $("ms-code-btn").onclick = async () => {
