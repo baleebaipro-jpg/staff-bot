@@ -2722,25 +2722,30 @@ PAGE = r"""<!doctype html>
   body.erp-ui .pill { background: rgba(118,118,128,.22); font-weight: 500; }
   /* ===== RADI ERP на компьютере (body.erp-desk, экран от 1100px): меню слева, таблицы, панель справа ===== */
   #erp-side { display: none; }
-  body.erp-desk #erp-side { display: flex; flex-direction: column; position: fixed; left: 0; top: 0; bottom: 0; width: 236px; padding: 22px 12px 16px;
+  body.erp-desk #erp-side { display: flex; flex-direction: column; position: fixed; left: 0; top: 0; bottom: 0; width: 260px; padding: 22px 12px 16px;
     background: rgba(16,12,32,.94); border-right: .5px solid rgba(255,255,255,.08); z-index: 15; overflow-y: auto; }
   body.erp-desk #shop-nav, body.erp-desk .app-only { display: none !important; }
-  body.erp-desk .wrap { max-width: none; margin: 0 0 0 236px; padding: 26px 36px 40px; }
+  body.erp-desk .wrap { max-width: none; margin: 0 0 0 260px; padding: 26px 36px 40px; }
   body.erp-desk #view-shop .sh-head { max-width: none; }
-  body.erp-desk #shop-body { max-width: 980px; }
+  body.erp-desk #shop-body { max-width: 1200px; }
   body.erp-desk[data-stab="catalog"] #shop-body, body.erp-desk[data-stab="home"] #shop-body { max-width: none; }
   body.erp-desk[data-stab="sell"] #shop-body { max-width: 640px; }
   .ds-logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 14px; }
   .ds-logo span { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #a78bfa, #6d28d9); display: grid; place-items: center; font-weight: 800; color: #fff; }
   .ds-logo b { font-size: 16px; letter-spacing: .12em; }
   .ds-nav { flex: 1; }
-  .ds-g { margin-top: 12px; }
-  .ds-h { display: flex; gap: 8px; align-items: center; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--hint); padding: 0 12px 5px; }
-  #erp-side button[data-dk] { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; font-size: 14.5px;
-    padding: 8px 12px 8px 34px; border-radius: 10px; cursor: pointer; }
-  #erp-side button[data-dk="home"] { padding-left: 12px; font-weight: 600; }
+  .ds-g { margin-top: 4px; }
+  #erp-side .ds-h, #erp-side .ds-home { display: flex; gap: 12px; align-items: center; width: 100%; background: none; border: 0; color: #fff; font: inherit;
+    font-size: 16px; font-weight: 600; padding: 11px 12px; border-radius: 12px; cursor: pointer; text-align: left; }
+  #erp-side .ds-h:hover, #erp-side .ds-home:hover { background: rgba(255,255,255,.06); }
+  .ds-i { width: 22px; height: 22px; flex: none; color: #a78bfa; display: grid; place-items: center; } .ds-i svg { width: 22px; height: 22px; }
+  .ds-t { flex: 1; } .ds-ch { color: var(--hint); font-size: 20px; line-height: 1; transition: transform .2s; }
+  .ds-g.open .ds-ch { transform: rotate(90deg); } .ds-h.here .ds-t { color: #c4b5fd; }
+  .ds-items { display: none; padding: 2px 0 6px; } .ds-g.open .ds-items { display: block; }
+  #erp-side .ds-items button[data-dk] { display: block; width: 100%; text-align: left; background: none; border: 0; color: rgba(255,255,255,.82); font: inherit;
+    font-size: 15px; padding: 9px 12px 9px 46px; border-radius: 10px; cursor: pointer; }
   #erp-side button[data-dk]:hover { background: rgba(255,255,255,.06); }
-  #erp-side button[data-dk].on { background: rgba(139,92,246,.3); color: #fff; font-weight: 600; }
+  #erp-side button[data-dk].on { background: rgba(139,92,246,.32); color: #fff; font-weight: 600; }
   .ds-me { display: flex; gap: 10px; align-items: center; padding: 14px 8px 4px; border-top: .5px solid rgba(255,255,255,.08); cursor: pointer; }
   .ds-me b { display: block; font-size: 13.5px; } .ds-me span { font-size: 12px; color: var(--hint); }
   .ds-ava { width: 36px; height: 36px; flex: none; border-radius: 50%; background: linear-gradient(135deg, #a78bfa, #6d28d9); display: grid; place-items: center; font-weight: 700; color: #fff; }
@@ -2776,6 +2781,7 @@ PAGE = r"""<!doctype html>
   .dk-pq button { border: 0; border-radius: 10px; padding: 7px 11px; background: rgba(139,92,246,.35); color: #fff; cursor: pointer; font-size: 15px; }
   .dk-pq button:hover { background: rgba(139,92,246,.6); }
   .dk-tbl .cat-add { width: 34px; height: 34px; font-size: 18px; border-radius: 10px; }
+  body.erp-desk .bottom-bar { position: static; background: none; margin-top: 12px; }
   body.erp-desk .toast { left: auto !important; right: 28px !important; width: auto; max-width: 440px; }
   body.erp-desk[data-stab="clients"] #sh-head-btn, body.erp-desk[data-stab="debts"] #sh-head-btn, body.erp-desk[data-stab="drafts"] #sh-head-btn, body.erp-desk[data-stab="rep-svod"] #sh-head-btn, body.erp-desk[data-stab="rep-clients"] #sh-head-btn, body.erp-desk[data-stab="rep-items"] #sh-head-btn, body.erp-desk[data-stab="rep-sellers"] #sh-head-btn, body.erp-desk[data-stab="bonus"] #sh-head-btn, body.erp-desk[data-stab="set"] #sh-head-btn, body.erp-desk[data-stab="slides"] #sh-head-btn, body.erp-desk[data-stab="companies"] #sh-head-btn { visibility: hidden !important; }
   /* панель товара справа и окно печати */
@@ -6193,16 +6199,21 @@ function erpSide() {
   const p = shopS.me.perms, own = shopS.me.role === "owner", set = p.includes("settings");
   const cur = shopTab === "menu" ? ({client: "clients", company: "companies"}[shopSub] || shopSub || "menu") : shopTab;
   const it = (k, t) => `<button data-dk="${k}" class="${cur === k ? "on" : ""}">${t}</button>`;
-  const grp = (ic, t, items) => { items = items.filter(Boolean); return items.length ? `<div class="ds-g"><div class="ds-h">${ic}<span>${t}</span></div>${items.join("")}</div>` : ""; };
+  let open = []; try { open = JSON.parse(localStorage.getItem("radi_side_open") || "[]"); } catch (e) {}
+  const grp = (ic, t, items) => {  // раздел раскрывается / сворачивается (как в BILLZ); раздел текущего экрана — открыт
+    items = items.filter(Boolean); if (!items.length) return "";
+    const here = items.some(x => x.includes('class="on"')), on = here || open.includes(t);
+    return `<div class="ds-g ${on ? "open" : ""}"><button class="ds-h ${here ? "here" : ""}" data-dg="${t}"><span class="ds-i">${ERP_ICONS[ic]}</span><span class="ds-t">${t}</span><span class="ds-ch">›</span></button>
+      <div class="ds-items">${items.join("")}</div></div>`; };
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
   el.innerHTML = `<div class="ds-logo"><span>R</span><b>RADI ERP</b></div>
-    <div class="ds-nav">${it("home", "🏠 Главная")}
-      ${grp("🛒", "Товары", [it("catalog", "Каталог")])}
-      ${grp("🧾", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
+    <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
+      ${grp("cart", "Товары", [it("catalog", "Каталог")])}
+      ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`)])}
-      ${grp("👤", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов")])}
-      ${grp("📊", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
-      ${grp("⚙️", "Управление", [own && it("bonus", "Бонусы"), set && it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы")])}
+      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов")])}
+      ${grp("chart", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
+      ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), set && it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы")])}
     </div>
     <div class="ds-me" id="ds-me" title="${(shopS.companies || []).length > 1 ? "Сменить компанию" : ""}"><span class="ds-ava">${esc((shopS.me.name || "?").trim().slice(0, 1).toUpperCase())}</span>
       <div><b>${esc(shopS.me.name || "")}</b><span>${esc(coT)}${(shopS.companies || []).length > 1 ? " ▾" : ""} · ${esc(shopS.me.role_title)}</span></div></div>
@@ -6210,6 +6221,11 @@ function erpSide() {
 }
 function deskNav(e) {
   if (e.target.closest("#ds-me")) { if ((shopS.companies || []).length > 1) companyPicker(false); return; }
+  const g = e.target.closest("[data-dg]");
+  if (g) { const box = g.parentElement, t = g.dataset.dg; box.classList.toggle("open");
+    let open = []; try { open = JSON.parse(localStorage.getItem("radi_side_open") || "[]"); } catch (z) {}
+    open = open.filter(x => x !== t); if (box.classList.contains("open")) open.push(t);
+    try { localStorage.setItem("radi_side_open", JSON.stringify(open)); } catch (z) {} return; }
   const b = e.target.closest("[data-dk]"); if (!b) return;
   const k = b.dataset.dk;
   if (["home", "catalog", "sell", "list"].includes(k)) { shopTab = k; shopSub = null; } else { shopTab = "menu"; shopSub = k; shopSubPrev = null; }
