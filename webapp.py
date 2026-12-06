@@ -182,6 +182,13 @@ def api_msgr_stage(dev, data):
     return jsonify(msgr.set_chat_stage(dev, int(data.get("peer") or 0), int(data.get("stage") or 1)))
 
 
+@app.post("/api/msgr/stages")
+@need_device
+def api_msgr_stages(dev, data):
+    """Задать этапы одной воронки прямо из приложения (до 10)."""
+    return jsonify(msgr.set_stages(int(data.get("funnel") or 1), data.get("names") or []))
+
+
 @app.post("/api/msgr/srp")
 @need_device
 def api_msgr_srp(dev, data):
