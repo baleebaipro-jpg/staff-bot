@@ -3647,10 +3647,15 @@ function radiBack() {
       if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
       if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
+    if (view === "radichat") {  // в чате → к списку; в списке → закрыть (iframe пришлёт rc-exit)
+      try { $("rc-frame").contentWindow.postMessage("rc-back", "*"); } catch (e) { show("team"); }
+      return true;
+    }
     if (view in SUBPAGES) { show(SUBPAGES[view] || "me"); return true; }
   } catch (e) {}
   return false;
 }
+window.addEventListener("message", e => { if (e.data === "rc-exit") show("team"); });
 
 /* Свайп от левого края вправо = «назад» (как в мини-приложении BotFather) */
 (function edgeSwipeBack() {
