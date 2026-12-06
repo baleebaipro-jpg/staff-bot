@@ -945,7 +945,7 @@ def api_shop_state(uid, data):
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
     co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
-                  "point_id": me.get("point_id")},
+                  "point_id": me.get("point_id"), "name": core.name(uid)},
            "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
            "settings": shop.settings(), "points": shop.points(), "pay_types": shop.pay_types(),
            "pay_kinds": shop.PAY_KINDS, "roles": shop.ROLES, "perm_titles": shop.PERMS,
@@ -1168,8 +1168,14 @@ def api_shop_catalog(uid, data):
         off = max(0, int(data.get("offset") or 0))
     except (TypeError, ValueError):
         off = 0
+    if data.get("id"):  # один товар — панель справа на компьютере
+        it = catalog.detail(data["id"])
+        if it and shop.staff_row(uid).get("role") != "owner":
+            it.pop("supply", None)  # цену поставки видит только владелец
+        return jsonify(it) if it else (jsonify(ok=False, msg="Товар не найден."), 404)
     point = data.get("point_id") or shop.staff_row(uid).get("point_id")
-    return jsonify(catalog.search(data.get("q"), data.get("only") or "all", off, 30, point))
+    lim = 50 if data.get("desk") else 30
+    return jsonify(catalog.search(data.get("q"), data.get("only") or "all", off, lim, point))
 
 
 @app.post("/api/shop/draft")
@@ -2714,6 +2720,82 @@ PAGE = r"""<!doctype html>
   body.erp-ui .tx, body.erp-ui .sale { border-top: .5px solid rgba(255,255,255,.08); }
   body.erp-ui .tx-date { font-size: 20px; font-weight: 700; letter-spacing: -.02em; margin: 20px 6px 8px; }
   body.erp-ui .pill { background: rgba(118,118,128,.22); font-weight: 500; }
+  /* ===== RADI ERP на компьютере (body.erp-desk, экран от 1100px): меню слева, таблицы, панель справа ===== */
+  #erp-side { display: none; }
+  body.erp-desk #erp-side { display: flex; flex-direction: column; position: fixed; left: 0; top: 0; bottom: 0; width: 236px; padding: 22px 12px 16px;
+    background: rgba(16,12,32,.94); border-right: .5px solid rgba(255,255,255,.08); z-index: 15; overflow-y: auto; }
+  body.erp-desk #shop-nav, body.erp-desk .app-only { display: none !important; }
+  body.erp-desk .wrap { max-width: none; margin: 0 0 0 236px; padding: 26px 36px 40px; }
+  body.erp-desk #view-shop .sh-head { max-width: none; }
+  body.erp-desk #shop-body { max-width: 980px; }
+  body.erp-desk[data-stab="catalog"] #shop-body, body.erp-desk[data-stab="home"] #shop-body { max-width: none; }
+  body.erp-desk[data-stab="sell"] #shop-body { max-width: 640px; }
+  .ds-logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 14px; }
+  .ds-logo span { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #a78bfa, #6d28d9); display: grid; place-items: center; font-weight: 800; color: #fff; }
+  .ds-logo b { font-size: 16px; letter-spacing: .12em; }
+  .ds-nav { flex: 1; }
+  .ds-g { margin-top: 12px; }
+  .ds-h { display: flex; gap: 8px; align-items: center; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--hint); padding: 0 12px 5px; }
+  #erp-side button[data-dk] { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; font-size: 14.5px;
+    padding: 8px 12px 8px 34px; border-radius: 10px; cursor: pointer; }
+  #erp-side button[data-dk="home"] { padding-left: 12px; font-weight: 600; }
+  #erp-side button[data-dk]:hover { background: rgba(255,255,255,.06); }
+  #erp-side button[data-dk].on { background: rgba(139,92,246,.3); color: #fff; font-weight: 600; }
+  .ds-me { display: flex; gap: 10px; align-items: center; padding: 14px 8px 4px; border-top: .5px solid rgba(255,255,255,.08); cursor: pointer; }
+  .ds-me b { display: block; font-size: 13.5px; } .ds-me span { font-size: 12px; color: var(--hint); }
+  .ds-ava { width: 36px; height: 36px; flex: none; border-radius: 50%; background: linear-gradient(135deg, #a78bfa, #6d28d9); display: grid; place-items: center; font-weight: 700; color: #fff; }
+  .ds-out { background: none; border: 0; color: var(--hint); font: inherit; font-size: 13px; text-align: left; padding: 8px 12px; cursor: pointer; }
+  /* главная — в две колонки, период и точки сверху */
+  body.erp-desk[data-stab="home"] #shop-body { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; align-items: start; }
+  body.erp-desk[data-stab="home"] #shop-body > #hs, body.erp-desk[data-stab="home"] #shop-body > #hp,
+  body.erp-desk[data-stab="home"] #shop-body > #sd-range, body.erp-desk #hm-sales, body.erp-desk #hm-debts { grid-column: 1 / -1; }
+  body.erp-desk[data-stab="home"] #shop-body > #hs { order: -3; } body.erp-desk[data-stab="home"] #shop-body > #hp { order: -2; }
+  body.erp-desk[data-stab="home"] #shop-body > #sd-range { order: -1; max-width: 420px; }
+  body.erp-desk #hm-sales .bars { height: 220px; }
+  /* окна снизу — по центру */
+  body.erp-desk .sheet-bg { align-items: center; justify-content: center; }
+  body.erp-desk .sheet { max-width: 560px; border-radius: 26px !important; max-height: 86vh; }
+  /* каталог-таблица */
+  .dk-tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .dk-tabs button { background: none; border: 0; color: var(--hint); font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 10px; cursor: pointer; }
+  .dk-tabs button.on { background: rgba(255,255,255,.1); color: #fff; font-weight: 600; }
+  .dk-bar { display: flex; gap: 10px; margin-bottom: 14px; align-items: stretch; }
+  body.erp-ui #view-shop .dk-bar input { flex: 1; margin: 0; }
+  .dk-bar .btn { white-space: nowrap; width: auto; padding: 0 20px; }
+  .dk-bar .btn:disabled { opacity: .45; }
+  body.erp-ui #view-shop .dk-wrap { padding: 0; overflow-x: auto; }
+  .dk-tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .dk-tbl th { text-align: left; font-weight: 500; color: var(--hint); font-size: 12.5px; padding: 14px 10px; border-bottom: .5px solid rgba(255,255,255,.1); white-space: nowrap; }
+  .dk-tbl td { padding: 8px 10px; border-bottom: .5px solid rgba(255,255,255,.06); vertical-align: middle; }
+  .dk-tbl tbody tr { cursor: pointer; } .dk-tbl tbody tr:hover { background: rgba(255,255,255,.04); }
+  .dk-tbl .r { text-align: right; white-space: nowrap; } .dk-tbl .nm { color: #c4b5fd; font-weight: 600; }
+  .dk-tbl .cat-img { width: 42px; height: 42px; border-radius: 10px; font-size: 18px; margin: 0; }
+  .dk-tbl input[type=checkbox], .dk-tbl th input[type=checkbox] { width: 17px !important; height: 17px; margin: 0 !important; padding: 0 !important; accent-color: #8b5cf6; cursor: pointer; }
+  .dk-pq { display: inline-flex; align-items: center; gap: 6px; }
+  body.erp-ui #view-shop .dk-pq input { width: 58px; margin: 0; padding: 7px 6px; text-align: center; border-radius: 10px; }
+  .dk-pq button { border: 0; border-radius: 10px; padding: 7px 11px; background: rgba(139,92,246,.35); color: #fff; cursor: pointer; font-size: 15px; }
+  .dk-pq button:hover { background: rgba(139,92,246,.6); }
+  .dk-tbl .cat-add { width: 34px; height: 34px; font-size: 18px; border-radius: 10px; }
+  body.erp-desk .toast { left: auto !important; right: 28px !important; width: auto; max-width: 440px; }
+  body.erp-desk[data-stab="clients"] #sh-head-btn, body.erp-desk[data-stab="debts"] #sh-head-btn, body.erp-desk[data-stab="drafts"] #sh-head-btn, body.erp-desk[data-stab="rep-svod"] #sh-head-btn, body.erp-desk[data-stab="rep-clients"] #sh-head-btn, body.erp-desk[data-stab="rep-items"] #sh-head-btn, body.erp-desk[data-stab="rep-sellers"] #sh-head-btn, body.erp-desk[data-stab="bonus"] #sh-head-btn, body.erp-desk[data-stab="set"] #sh-head-btn, body.erp-desk[data-stab="slides"] #sh-head-btn, body.erp-desk[data-stab="companies"] #sh-head-btn { visibility: hidden !important; }
+  /* панель товара справа и окно печати */
+  .dk-drawer, .dk-modal { position: fixed; inset: 0; z-index: 30; display: flex; }
+  .dk-drawer { justify-content: flex-end; } .dk-modal { align-items: center; justify-content: center; }
+  .dk-bg { position: absolute; inset: 0; background: rgba(0,0,0,.5); }
+  .dk-in { position: relative; background: #17122c; border: .5px solid rgba(255,255,255,.1); display: flex; flex-direction: column; overflow-y: auto; }
+  .dk-drawer .dk-in { width: min(780px, 62vw); height: 100%; border-radius: 28px 0 0 28px; padding: 26px 30px; animation: dkIn .22s ease; }
+  .dk-modal .dk-in { width: min(720px, 92vw); max-height: 90vh; border-radius: 24px; padding: 22px 26px; }
+  @keyframes dkIn { from { transform: translateX(40px); opacity: 0; } }
+  .dk-dh { display: flex; gap: 14px; align-items: center; padding-bottom: 16px; border-bottom: .5px solid rgba(255,255,255,.1); }
+  .dk-dh .cat-img { width: 56px; height: 56px; }
+  .dk-sec { font-weight: 700; font-size: 16px; margin: 20px 0 8px; }
+  .dk-btns { display: flex; gap: 10px; margin-top: 18px; } .dk-btns .btn { flex: 1; }
+  .dk-mh { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; } .dk-mh .hint { flex: 1; font-size: 13px; }
+  .dk-mg { display: grid; grid-template-columns: 1fr 300px; gap: 20px; }
+  .dk-modal input { width: 100%; box-sizing: border-box; }
+  .dk-prev { background: #ece9f3; border-radius: 18px; display: grid; place-items: center; min-height: 240px; overflow: hidden; }
+  .dk-prev .lbl { background: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+
   .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
   body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
   body.erp-ui .btn-main { background: linear-gradient(180deg, #9b74ff, #7c3aed); box-shadow: 0 6px 18px rgba(124,58,237,.35), inset 0 .5px 0 rgba(255,255,255,.35); }
@@ -3774,6 +3856,7 @@ function show(v, refresh = false) {
   $("tabbar").classList.toggle("hidden", !tabs);
   $("shop-nav").classList.toggle("hidden", v !== "shop");
   document.body.classList.toggle("erp-ui", v === "shop");  // стиль Apple — только в разделе ERP
+  if (v !== "shop") document.body.classList.remove("erp-desk");
   document.body.classList.toggle("has-tabs", tabs || v === "shop");
   document.querySelectorAll("#tabbar [data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === v));
   if (!same) {
@@ -5861,6 +5944,7 @@ async function loadShop(quiet) {
 }
 function shopNav() {
   const p = shopS.me.perms;
+  document.body.classList.toggle("erp-desk", document.body.classList.contains("erp-ui") && window.innerWidth >= 1100);
   if (shopTab === "sell" && !p.includes("sell")) shopTab = "home";
   document.querySelectorAll("#shop-nav [data-snav]").forEach(b => {
     b.classList.toggle("on", b.dataset.snav === shopTab);
@@ -5897,6 +5981,8 @@ function companyPicker(first) {
   });
 }
 function renderShop() {
+  document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
+  if (isDesk()) erpSide();
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title;
   $("shop-sub").innerHTML = (coT ? `<b class="co-sw">${esc(coT)}${shopS.companies.length > 1 ? " ▾" : ""}</b> · ` : "")
@@ -5999,7 +6085,7 @@ function shopHome() {
   const pts = shopS.points.filter(p => p.active);
   const byPt = Object.fromEntries(S.by_point);
   $("shop-body").innerHTML = sourceSwitch("hs") + pointChips("hp") + `
-    <div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start">
+    <div class="card" id="hm-sales"><div style="display:flex;justify-content:space-between;align-items:flex-start">
       <div><b style="font-size:19px">Продажи</b><div class="big-sum">${sm(S.total)} <small>UZS</small></div>
       <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div>
       ${S.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">в том числе 💳 погашения долгов ${sm(S.repaid)}</div>` : ""}
@@ -6092,11 +6178,229 @@ function shopSell() {
   });
   bindFoot();
 }
+/* ===== RADI ERP на компьютере (широкий экран): меню слева и таблицы — как в BILLZ. На телефоне всё как было. ===== */
+var DESK_W = 1100;  // var / function — могут понадобиться до этой строки (запуск из кэша)
+function isDesk() { return document.body.classList.contains("erp-desk"); }
+window.addEventListener("resize", () => { clearTimeout(window._dkT); window._dkT = setTimeout(() => {
+  const on = document.body.classList.contains("erp-ui") && window.innerWidth >= DESK_W;
+  if (on === isDesk()) return;
+  document.body.classList.toggle("erp-desk", on);
+  if (shopS) renderShop();
+}, 150); });
+function erpSide() {
+  let el = $("erp-side");
+  if (!el) { el = document.createElement("aside"); el.id = "erp-side"; document.body.appendChild(el); el.onclick = deskNav; }
+  const p = shopS.me.perms, own = shopS.me.role === "owner", set = p.includes("settings");
+  const cur = shopTab === "menu" ? ({client: "clients", company: "companies"}[shopSub] || shopSub || "menu") : shopTab;
+  const it = (k, t) => `<button data-dk="${k}" class="${cur === k ? "on" : ""}">${t}</button>`;
+  const grp = (ic, t, items) => { items = items.filter(Boolean); return items.length ? `<div class="ds-g"><div class="ds-h">${ic}<span>${t}</span></div>${items.join("")}</div>` : ""; };
+  const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
+  el.innerHTML = `<div class="ds-logo"><span>R</span><b>RADI ERP</b></div>
+    <div class="ds-nav">${it("home", "🏠 Главная")}
+      ${grp("🛒", "Товары", [it("catalog", "Каталог")])}
+      ${grp("🧾", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
+        p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`)])}
+      ${grp("👤", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов")])}
+      ${grp("📊", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
+      ${grp("⚙️", "Управление", [own && it("bonus", "Бонусы"), set && it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы")])}
+    </div>
+    <div class="ds-me" id="ds-me" title="${(shopS.companies || []).length > 1 ? "Сменить компанию" : ""}"><span class="ds-ava">${esc((shopS.me.name || "?").trim().slice(0, 1).toUpperCase())}</span>
+      <div><b>${esc(shopS.me.name || "")}</b><span>${esc(coT)}${(shopS.companies || []).length > 1 ? " ▾" : ""} · ${esc(shopS.me.role_title)}</span></div></div>
+    ${IS_APP ? `<button class="ds-out" onclick="appLogout()">🚪 Выйти</button>` : ""}`;
+}
+function deskNav(e) {
+  if (e.target.closest("#ds-me")) { if ((shopS.companies || []).length > 1) companyPicker(false); return; }
+  const b = e.target.closest("[data-dk]"); if (!b) return;
+  const k = b.dataset.dk;
+  if (["home", "catalog", "sell", "list"].includes(k)) { shopTab = k; shopSub = null; } else { shopTab = "menu"; shopSub = k; shopSubPrev = null; }
+  cfOpen = false; if (cart.step === "client") cart.step = "details";
+  shopGo();
+}
+document.addEventListener("keydown", e => {  // «/» — поиск товара (как в BILLZ)
+  if (!isDesk() || e.key !== "/" || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
+  const q = $("cat-q"); if (q) { e.preventDefault(); q.focus(); }
+});
+
+/* --- каталог на компьютере: таблица, быстрая печать ценника в строке, панель товара справа --- */
+let catSel = {}, catQty = {};
+function catDesk() {
+  $("sh-title").textContent = "Каталог";
+  const S = catRes, st = S.status || {}, cnt = S.counts || {}, canSell = shopS.me.perms.includes("sell");
+  const sel = Object.values(catSel);
+  const zero = cnt.all !== undefined && cnt.stock !== undefined ? cnt.all - cnt.stock : undefined;
+  $("shop-body").innerHTML = (st.running ? `<div class="card"><b>📦 Загрузка каталога из BILLZ…</b> <span class="hint">${sm(st.loaded)}${st.total ? " из " + sm(st.total) : ""} товаров, идёт в фоне</span></div>` : "") + `
+    <div class="dk-tabs">${[["all", "Все", cnt.all], ["stock", "В наличии", cnt.stock], ["empty", "Нулевой остаток", zero]]
+      .map(([k, t, n]) => `<button data-co="${k}" class="${catOnly === k ? "on" : ""}">${t}${n !== undefined ? ` (${sm(n)})` : ""}</button>`).join("")}</div>
+    <div class="dk-bar"><input id="cat-q" placeholder="🔎 Артикул, баркод, наименование   ( / )" value="${esc(catQ)}" autocomplete="off">
+      ${sel.length ? `<button class="btn btn-soft" id="dk-unsel">✕ Снять выбор</button>` : ""}
+      <button class="btn btn-main" id="dk-print" ${sel.length ? "" : "disabled"}>🖨 Печать ценников${sel.length ? " · " + sel.length : ""}</button>
+      ${canSell && cartCount() ? `<button class="btn btn-soft" id="cat-cart">🛒 Корзина · ${sm(cartTotal())}</button>` : ""}</div>
+    <div class="card dk-wrap"><table class="dk-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="dk-all" title="Выбрать все на странице"></th><th style="width:56px">Фото</th>
+      <th>Наименование</th><th>Артикул</th><th>Баркод</th><th>Категория</th><th class="r">Остаток</th><th class="r">Цена продажи</th><th>Печать ценника</th>${canSell ? "<th></th>" : ""}</tr></thead>
+    <tbody>${S.items.map((x, i) => `<tr data-ci="${i}"><td><input type="checkbox" data-cs="${i}" ${catSel[x.id] ? "checked" : ""}></td><td>${catImg(x)}</td>
+      <td class="nm">${esc(x.name)}</td><td>${esc(x.sku || "")}</td><td>${esc(x.barcode || "")}</td><td class="hint">${esc(x.category || "—")}</td>
+      <td class="r">${x.stock > 0 ? sm(x.stock) + " " + esc(x.unit) : '<span class="hint">0</span>'}</td><td class="r"><b>${sm(x.price)}</b> UZS</td>
+      <td><span class="dk-pq"><input data-pq="${i}" inputmode="numeric" value="${catQty[x.id] || 1}" title="Сколько ценников"><button data-pp="${i}" title="Печать ценника">🖨</button></span></td>
+      ${canSell ? `<td><button class="cat-add" data-ca="${i}" title="В корзину">＋</button></td>` : ""}</tr>`).join("")
+      || `<tr><td colspan="10"><div class="empty">Ничего не найдено</div></td></tr>`}</tbody></table>
+    ${S.more ? `<button class="btn btn-soft" style="width:calc(100% - 24px);margin:12px" id="cat-more">Показать ещё</button>` : ""}</div>`;
+  document.querySelectorAll("[data-co]").forEach(b => b.onclick = () => { catOnly = b.dataset.co; shopCatalog(); });
+  const q = $("cat-q");
+  q.oninput = () => { clearTimeout(catTimer); catTimer = setTimeout(() => { catQ = q.value.trim(); catLoad().then(() => { catDesk(); const n = $("cat-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 400); };
+  q.onkeydown = e => { if (e.key !== "Enter") return;  // сканер штрихкода: код + Enter → товар в корзину
+    clearTimeout(catTimer); catQ = q.value.trim();
+    catLoad().then(r => { if (r.exact && r.items.length && canSell) { catAdd(r.items[0]); catQ = ""; } catDesk(); $("cat-q").focus(); }); };
+  const item = el => S.items[+el.dataset.cs];
+  document.querySelectorAll("[data-cs]").forEach(b => b.onchange = () => { const x = item(b); if (b.checked) catSel[x.id] = x; else delete catSel[x.id]; catDesk(); });
+  $("dk-all").checked = S.items.length > 0 && S.items.every(x => catSel[x.id]);
+  $("dk-all").onchange = e => { S.items.forEach(x => { if (e.target.checked) catSel[x.id] = x; else delete catSel[x.id]; }); catDesk(); };
+  document.querySelectorAll("[data-pq]").forEach(i => { i.onclick = e => e.stopPropagation();
+    i.oninput = () => { catQty[S.items[+i.dataset.pq].id] = Math.max(1, Math.min(999, parseInt(i.value) || 1)); };
+    i.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); const x = S.items[+i.dataset.pq]; printTags([{x, n: catQty[x.id] || 1}]); } }; });
+  document.querySelectorAll("[data-pp]").forEach(b => b.onclick = e => { e.stopPropagation(); const x = S.items[+b.dataset.pp]; printTags([{x, n: catQty[x.id] || 1}]); });
+  document.querySelectorAll("[data-ca]").forEach(b => b.onclick = e => { e.stopPropagation(); catAdd(S.items[+b.dataset.ca]); catDesk(); });
+  document.querySelectorAll("[data-ci]").forEach(r => r.onclick = e => { if (e.target.closest("input, button")) return; catDrawer(S.items[+r.dataset.ci]); });
+  $("dk-print").onclick = () => { const s = Object.values(catSel); if (s.length) tagDialog(s); };
+  if ($("dk-unsel")) $("dk-unsel").onclick = () => { catSel = {}; catDesk(); };
+  if ($("cat-more")) $("cat-more").onclick = () => catLoad(true).then(catDesk);
+  if ($("cat-cart")) $("cat-cart").onclick = () => { shopTab = "sell"; cart.view = "cart"; cart.step = "amount"; shopGo(); };
+}
+function dkPanel(id, html, cls) {
+  let el = $(id);
+  if (!el) { el = document.createElement("div"); el.id = id; document.body.appendChild(el); }
+  el.className = cls; el.innerHTML = `<div class="dk-bg"></div><div class="dk-in">${html}</div>`;
+  el.querySelector(".dk-bg").onclick = () => el.remove();
+  el.querySelectorAll("[data-x]").forEach(b => b.onclick = () => el.remove());
+  return el;
+}
+async function catDrawer(x) {
+  const canSell = shopS.me.perms.includes("sell");
+  const head = d => `<div class="dk-dh">${catImg(d)}<div style="flex:1;min-width:0"><b style="font-size:20px">${esc(d.name)}</b>
+      <div class="hint" style="font-size:13px">${esc([d.sku, d.barcode, d.category].filter(Boolean).join(" / "))} / ${sm(d.price)} UZS</div></div><button class="sh-icon" data-x>✕</button></div>`;
+  const el = dkPanel("dk-drawer", head(x) + `<div class="empty">Загрузка…</div>`, "dk-drawer");
+  let d; try { d = await api("/api/shop/catalog", {id: x.id}); } catch (e) { toast(e.message); return; }
+  if (!document.body.contains(el)) return;
+  el.querySelector(".dk-in").innerHTML = head(d) + `
+    <div class="dk-sec">Цены и остатки</div>
+    <table class="dk-tbl"><thead><tr><th>Магазин</th>${d.supply !== undefined ? '<th class="r">Цена поставки</th>' : ""}<th class="r">Цена продажи</th><th class="r">Остаток</th></tr></thead>
+      <tbody>${(d.shops.length ? d.shops : [{name: "Все магазины", price: d.price, stock: d.stock}]).map(s => `<tr style="cursor:default"><td>${esc(s.name)}</td>
+        ${d.supply !== undefined ? `<td class="r">${d.supply ? sm(d.supply) : "—"}</td>` : ""}<td class="r"><b>${sm(s.price)}</b> UZS</td>
+        <td class="r">${s.stock > 0 ? sm(s.stock) + " " + esc(d.unit) : '<span class="hint">0</span>'}</td></tr>`).join("")}</tbody></table>
+    <div class="dk-sec">Всего в наличии: ${sm(d.stock_all)} ${esc(d.unit)}</div>
+    <div style="flex:1"></div>
+    <div class="dk-btns"><button class="btn btn-main" id="dd-print">🖨 Печать ценников</button>${canSell ? `<button class="btn btn-soft" id="dd-cart">＋ В корзину</button>` : ""}</div>`;
+  el.querySelectorAll("[data-x]").forEach(b => b.onclick = () => el.remove());
+  $("dd-print").onclick = () => tagDialog([Object.assign({}, x, d)]);
+  if ($("dd-cart")) $("dd-cart").onclick = () => { catAdd(x); el.remove(); if (shopTab === "catalog") catDesk(); };
+}
+
+/* --- ценники: термоэтикетка (по умолчанию 30×20 мм), штрихкод EAN-13 / Code 128, печать через окно печати браузера --- */
+const TAG_SIZES = [[30, 20], [20, 30], [40, 30], [58, 40]];
+const tagSize = () => { try { const v = JSON.parse(localStorage.getItem("radi_tag_size") || "null"); if (v && v[0]) return v; } catch (e) {} return [30, 20]; };
+const C128 = ("212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 "
+  + "221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 "
+  + "231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 "
+  + "314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 "
+  + "111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 "
+  + "114131 311141 411131 211412 211214 211232 2331112").split(" ");
+const EAN_L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"];
+const EAN_P = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"];
+function eanOk(s) {
+  if (!/^\d{13}$/.test(s)) return false;
+  let t = 0; for (let i = 0; i < 12; i++) t += +s[i] * (i % 2 ? 3 : 1);
+  return (10 - t % 10) % 10 === +s[12];
+}
+function barModules(s) {  // строка из 0/1 — модули штрихкода
+  s = String(s || "").trim();
+  if (eanOk(s)) {
+    const R = d => EAN_L[d].replace(/./g, c => c === "0" ? "1" : "0"), G = d => R(d).split("").reverse().join("");
+    let m = "101";
+    for (let i = 1; i <= 6; i++) m += EAN_P[+s[0]][i - 1] === "L" ? EAN_L[+s[i]] : G(+s[i]);
+    m += "01010";
+    for (let i = 7; i <= 12; i++) m += R(+s[i]);
+    return {m: m + "101", ean: true};
+  }
+  let codes;
+  if (/^\d+$/.test(s) && s.length % 2 === 0 && s.length >= 4) { codes = [105]; for (let i = 0; i < s.length; i += 2) codes.push(+s.substr(i, 2)); }
+  else { codes = [104]; for (const ch of s) { const c = ch.charCodeAt(0); codes.push(c >= 32 && c < 128 ? c - 32 : 0); } }
+  let sum = codes[0]; for (let i = 1; i < codes.length; i++) sum += codes[i] * i;
+  codes.push(sum % 103, 106);
+  let m = "", bar = true;
+  for (const w of codes.map(c => C128[c]).join("")) { m += (bar ? "1" : "0").repeat(+w); bar = !bar; }
+  return {m, ean: false};
+}
+function barSVG(s) {
+  if (!s) return "";
+  const {m, ean} = barModules(s), q = ean ? 9 : 10, W = m.length + q * 2;
+  let r = "", i = 0;
+  while (i < m.length) { if (m[i] === "1") { let j = i; while (m[j] === "1") j++; r += `<rect x="${i + q}" y="0" width="${j - i}" height="40"/>`; i = j; } else i++; }
+  return `<svg viewBox="0 0 ${W} 40" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${r}</svg>
+    <div class="d">${ean ? `${s[0]}&nbsp;&nbsp;${s.slice(1, 7)}&nbsp;&nbsp;${s.slice(7)}` : esc(s)}</div>`;
+}
+function tagHTML(x) {
+  return `<div class="lbl"><div class="p">${sm(x.price)} UZS</div>${x.sku ? `<div class="s">${esc(x.sku)}</div>` : ""}<div class="b">${barSVG(x.barcode || x.sku || "")}</div></div>`;
+}
+function tagCSS(w, h) {
+  return `@page{size:${w}mm ${h}mm;margin:0}html,body{margin:0;padding:0;background:#fff}
+    .lbl{width:${w}mm;height:${h}mm;box-sizing:border-box;padding:${h * .05}mm ${w * .05}mm ${h * .03}mm;display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+      overflow:hidden;page-break-after:always;break-after:page;font-family:Arial,Helvetica,sans-serif;color:#000;text-align:center}
+    .lbl:last-child{page-break-after:auto;break-after:auto}
+    .p{font-weight:800;font-size:${Math.min(w, h * 1.5) * .3}pt;line-height:1;white-space:nowrap}.s{font-weight:700;font-style:italic;font-size:${Math.min(w, h * 1.5) * .21}pt;line-height:1.05}
+    .b{width:100%;flex:1;display:flex;flex-direction:column;min-height:0;justify-content:flex-end}.b svg{width:100%;flex:1;min-height:0;display:block;fill:#000}
+    .d{font-size:${Math.min(w, h * 1.5) * .17}pt;line-height:1.1;letter-spacing:.04em;white-space:nowrap}`;
+}
+function printTags(list) {
+  const total = list.reduce((a, t) => a + t.n, 0);
+  if (!total) return toast("Нечего печатать");
+  if (total > 300 && !confirm(`Напечатать ${total} ценников?`)) return;
+  const [w, h] = tagSize();
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Ценники</title><style>${tagCSS(w, h)}</style></head><body>`
+    + list.map(t => tagHTML(t.x).repeat(t.n)).join("") + "</body></html>";
+  const old = $("tag-print"); if (old) old.remove();
+  const f = document.createElement("iframe"); f.id = "tag-print";
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast("Печать не открылась: " + e.message); } };
+  f.srcdoc = html; document.body.appendChild(f);
+  toast(`🖨 Ценников: ${total} — выберите принтер (Xprinter) и нажмите «Печать»`);
+}
+function tagDialog(items) {
+  let mode = "manual", skip = true, size = tagSize();
+  const one = items.length === 1;
+  const draw = () => {
+    const [w, h] = size, x = items[0], sc = Math.min(260 / w, 200 / h);
+    const el = dkPanel("dk-modal", `<div class="dk-mh"><b style="font-size:19px">🖨 Печать ценников</b><span class="hint">${one ? esc(x.name) : items.length + " товаров"}</span><button class="sh-icon" data-x>✕</button></div>
+      <div class="dk-mg"><div>
+        <div class="f-lbl">Размер этикетки, мм</div>
+        <div class="seg" style="margin-bottom:12px">${TAG_SIZES.map(s => `<button data-ts="${s.join("x")}" class="${s.join("x") === size.join("x") ? "on" : ""}">${s[0]}×${s[1]}</button>`).join("")}</div>
+        <div class="f-lbl">Количество ценников</div>
+        <div class="seg" style="margin-bottom:10px"><button data-tm="manual" class="${mode === "manual" ? "on" : ""}">Ручной ввод</button><button data-tm="stock" class="${mode === "stock" ? "on" : ""}">По остаткам</button></div>
+        ${mode === "manual" ? (one ? `<input id="tg-n" inputmode="numeric" value="${catQty[x.id] || 1}" style="margin:0">`
+          : `<div class="hint" style="font-size:13px">По количеству в строках таблицы (сейчас: ${items.reduce((a, y) => a + (catQty[y.id] || 1), 0)} шт.)</div>`)
+          : `<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tg-skip" ${skip ? "checked" : ""} style="width:17px;height:17px;margin:0"> Пропускать нулевые остатки</label>
+            <div class="hint" style="font-size:13px;margin-top:6px">Всего: ${items.reduce((a, y) => a + Math.max(0, Math.round(y.stock || 0)), 0)} шт.</div>`}
+        <div class="hint" style="font-size:12px;margin-top:14px">В окне печати выберите принтер Xprinter. В первый раз в «Дополнительных настройках» поставьте размер бумаги ${w}×${h} мм и поля «Нет».</div>
+      </div>
+      <div class="dk-prev"><style>${tagCSS(w, h).replace(/@page[^}]*}|html,body[^}]*}/g, "").replace(/\.(lbl|p|s|b|d)\b/g, ".dk-prev .$1")}</style>
+        <div style="transform:scale(${sc / 3.78});transform-origin:center">${tagHTML(x)}</div></div></div>
+      <div class="dk-btns"><button class="btn btn-soft" id="tg-test">Тестовая печать</button><button class="btn btn-main" id="tg-all">Печатать все</button></div>`, "dk-modal");
+    el.querySelectorAll("[data-ts]").forEach(b => b.onclick = () => { size = b.dataset.ts.split("x").map(Number); try { localStorage.setItem("radi_tag_size", JSON.stringify(size)); } catch (e) {} draw(); });
+    el.querySelectorAll("[data-tm]").forEach(b => b.onclick = () => { mode = b.dataset.tm; draw(); });
+    if ($("tg-skip")) $("tg-skip").onchange = e => { skip = e.target.checked; };
+    if ($("tg-n")) $("tg-n").oninput = e => { catQty[x.id] = Math.max(1, Math.min(999, parseInt(e.target.value) || 1)); };
+    $("tg-test").onclick = () => printTags([{x, n: 1}]);
+    $("tg-all").onclick = () => {
+      const list = items.map(y => ({x: y, n: mode === "stock" ? Math.max(skip ? 0 : 1, Math.round(y.stock || 0)) : (catQty[y.id] || 1)})).filter(t => t.n > 0);
+      el.remove(); printTags(list);
+    };
+  };
+  draw();
+}
+
 /* --- каталог товаров (копия BILLZ) --- */
 let catQ = "", catOnly = "all", catRes = null, catTimer = null;
 const catImg = x => x.image ? `<img class="cat-img" src="${esc(x.image)}" loading="lazy" onerror="this.outerHTML='<div class=cat-img>💍</div>'">` : `<div class="cat-img">💍</div>`;
 async function catLoad(more = false) {
-  const r = await api("/api/shop/catalog", {q: catQ, only: catOnly, offset: more && catRes ? catRes.items.length : 0});
+  const r = await api("/api/shop/catalog", {q: catQ, only: catOnly, offset: more && catRes ? catRes.items.length : 0, desk: isDesk()});
   const counts = r.counts && r.counts.all !== undefined ? r.counts : (catRes || {}).counts || {};  // счётчики — только без поиска
   if (more && catRes) { catRes.items = catRes.items.concat(r.items); catRes.more = r.more; } else catRes = Object.assign({}, r, {counts});
   return r;
@@ -6110,6 +6414,7 @@ function shopCatalog(fresh = true) {
     : st.error ? `<div class="card"><b>⚠️ Загрузка каталога остановилась</b><div class="hint" style="font-size:12.5px;margin-top:4px">${esc(st.error)}</div>
       ${owner ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="cat-sync">Продолжить загрузку</button>` : ""}</div>` : "";
   const empty = !S.items.length && !catQ && catOnly === "all";
+  if (isDesk() && !(empty && !st.running) && !st.error) return catDesk();
   $("shop-body").innerHTML = sync + (empty && !st.running ? `<div class="card"><b>📦 Каталог пока пуст</b>
       <div class="hint" style="font-size:13px;margin:6px 0 10px">Товары копируются из BILLZ к нам — один раз полностью (долго: товаров много, идёт в фоне), потом раз в час только изменения.</div>
       ${owner ? `<button class="btn btn-main" style="width:100%" id="cat-sync">Загрузить каталог из BILLZ</button>` : `<div class="hint">Загрузку запускает владелец.</div>`}</div>` : `
