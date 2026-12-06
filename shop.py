@@ -486,6 +486,9 @@ def find_client(phone: str) -> dict:
         res["frozen"] = sum(b["amount"] for b in fb)
         res["frozen_until"] = fb[0]["unfreeze_at"][:10] if fb else None
         res["debt"] = client_debt(r["id"])  # активный долг — кассир видит при новой продаже
+        import erp_clients
+        ln = erp_clients.last_note(r["id"])  # последняя заметка — кассир видит при продаже
+        res["last_note"] = {"text": ln["text"], "date": ln["date"], "by": ln["by"]} if ln else None
     else:
         res["points"], res["frozen"], res["frozen_until"] = 0, 0, None
     return res

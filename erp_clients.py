@@ -7,6 +7,7 @@
 from datetime import datetime, timedelta
 
 import logging
+import re
 
 import config
 import core
@@ -21,6 +22,71 @@ def init() -> None:
                   "amount REAL, pay_type_id INTEGER, by_uid INTEGER, note TEXT, created_at TEXT)")
         if "debt_due" not in {r[1] for r in c.execute("PRAGMA table_info(shop_sales)")}:
             c.execute("ALTER TABLE shop_sales ADD COLUMN debt_due TEXT")
+        # заметки о клиенте — списком (как в BILLZ): каждая с датой и автором
+        c.execute("CREATE TABLE IF NOT EXISTS shop_client_notes(id INTEGER PRIMARY KEY, client_id INTEGER, text TEXT, by_uid INTEGER, "
+                  "by_name TEXT, src TEXT, created_at TEXT)")
+        c.execute("CREATE INDEX IF NOT EXISTS shop_client_notes_c ON shop_client_notes(client_id)")
+    if core.flag_once("client_notes_v1"):
+        _migrate_notes()
+
+
+_BX_NOTE = re.compile(r"^BILLZ (\d{4}-\d{2}-\d{2})?:\s*(.+)$")
+
+
+def _migrate_notes() -> None:
+    """Один раз: прежняя одна заметка клиента (и строки «BILLZ дата: текст» из переноса) → отдельные заметки."""
+    with core.db() as c:
+        for r in c.execute("SELECT id, note, created_at FROM shop_clients WHERE note IS NOT NULL AND note<>''").fetchall():
+            own = []
+            for line in r["note"].split("\n"):
+                m = _BX_NOTE.match(line.strip())
+                if m and c.execute("SELECT 1 FROM shop_client_notes WHERE client_id=? AND text=?", (r["id"], m[2].strip()[:1000])).fetchone():
+                    continue
+                if m:
+                    c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at) VALUES(?, ?, 'BILLZ', 'billz', ?)",
+                              (r["id"], m[2].strip()[:1000], (m[1] or "")[:10] + (" 00:00:00" if m[1] else "") or r["created_at"]))
+                elif line.strip():
+                    own.append(line)
+            if own:
+                c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at) VALUES(?, ?, '', 'old', ?)",
+                          (r["id"], "\n".join(own).strip()[:1000], r["created_at"] or core.now().strftime(core.FMT)))
+
+
+def notes(cid: int) -> list:
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_client_notes WHERE client_id=? ORDER BY created_at DESC, id DESC", (int(cid),))]
+    return [{"id": r["id"], "text": r["text"], "date": _dmy(r["created_at"]), "time": (r["created_at"] or "")[11:16],
+             "by": core.name(r["by_uid"]) if r["by_uid"] else (r["by_name"] or ""), "by_uid": r["by_uid"], "billz": r["src"] == "billz"} for r in rows]
+
+
+def last_note(cid: int) -> dict:
+    n = notes(cid)
+    return n[0] if n else None
+
+
+def add_note(uid: int, cid: int, text: str):
+    text = str(text or "").strip()[:1000]
+    if not text:
+        return False, "Напишите заметку."
+    if not shop.has_access(uid):
+        return False, "Нет доступа."
+    with core.db() as c:
+        if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (int(cid),)).fetchone():
+            return False, "Клиент не найден."
+        c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'erp', ?)",
+                  (int(cid), text, uid, core.now().strftime(core.FMT)))
+    return True, "Заметка добавлена"
+
+
+def delete_note(uid: int, nid: int):
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_client_notes WHERE id=?", (int(nid),)).fetchone()
+        if not r:
+            return False, "Заметка не найдена."
+        if r["by_uid"] != uid and shop.staff_row(uid).get("role") != "owner":
+            return False, "Удалить может автор заметки или владелец."
+        c.execute("DELETE FROM shop_client_notes WHERE id=?", (int(nid),))
+    return True, "Заметка удалена"
 
 
 REMIND_DAYS = (3, 1, 0, -5)  # напоминания клиенту: за 3 дня, за 1 день, в день срока и через 5 дней просрочки
@@ -274,7 +340,8 @@ def client(uid: int, cid: int):
     sales.sort(key=lambda s: s["id"], reverse=True)
     debts = [_debt_row(s, paid, pts, r) for s in ok if (s["debt_amount"] or 0) > 0]
     fb = shop.frozen_bonuses(int(cid))
-    return {"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": r["note"] or "",
+    nl = notes(int(cid))
+    return {"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
@@ -336,14 +403,17 @@ def save_client(uid: int, d: dict):
                 return False, "Клиент не найден.", None
             if other and other["id"] != cid:
                 return False, "Этот номер уже у другого клиента.", None
-            c.execute("UPDATE shop_clients SET name=?, phone=?, note=?, birth=COALESCE(NULLIF(?, ''), birth), gender=?, phone2=? "
-                      "WHERE id=?", (name or None, phone, note, birth, gender or None, phone2 or None, cid))
+            c.execute("UPDATE shop_clients SET name=?, phone=?, birth=COALESCE(NULLIF(?, ''), birth), gender=?, phone2=? "
+                      "WHERE id=?", (name or None, phone, birth, gender or None, phone2 or None, cid))  # заметки — во вкладке «Заметки»
             return True, "✅ Клиент сохранён", cid
         if other:
             return False, "Клиент с этим номером уже есть.", other["id"]
         cid = shop._client_id(c, phone, name)
         c.execute("UPDATE shop_clients SET note=?, birth=?, gender=?, phone2=? WHERE id=?",
                   (note, birth, gender or None, phone2 or None, cid))
+        if note:  # заметка при создании — первая в списке заметок
+            c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'erp', ?)",
+                      (cid, note, uid, core.now().strftime(core.FMT)))
         if mgr is not None:
             c.execute("UPDATE shop_clients SET manager_id=? WHERE id=?", (mgr or None, cid))
     return True, "✅ Клиент добавлен", cid

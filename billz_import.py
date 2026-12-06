@@ -308,6 +308,12 @@ def _clients(c, cid: int) -> dict:
                             "VALUES(?, ?, ?, ?, ?, ?, 1, ?)", (phones[0], name or None, birth or None, gender or None, p2, r[0],
                                                                 str(x.get("created_at") or "")[:19].replace("T", " ") or now)).lastrowid
             old = ""
+        for n in (card.get("notes") or []):  # заметки BILLZ — во вкладку «Заметки» клиента (с датой)
+            txt = str(n.get("value") or "").strip()[:1000]
+            if txt and not c.execute("SELECT 1 FROM shop_client_notes WHERE client_id=? AND text=?", (sid, txt)).fetchone():
+                at = str(n.get("created_at") or "")[:19].replace("T", " ")
+                c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at) VALUES(?, ?, 'BILLZ', 'billz', ?)",
+                          (sid, txt, at or now))
         add = [n for n in notes if n not in old]
         if add:
             c.execute("UPDATE shop_clients SET note=? WHERE id=?", (("\n".join(([old] if old else []) + add))[:4000], sid))
@@ -452,6 +458,7 @@ def undo(uid: int) -> tuple:
                 c.execute(f"DELETE FROM {t} WHERE sale_id IN ({part})")
         c.execute("DELETE FROM shop_sales WHERE billz_order IS NOT NULL")
         c.execute("DELETE FROM shop_loyalty WHERE kind='import'")
+        c.execute("DELETE FROM shop_client_notes WHERE src='billz'")
         c.execute("DELETE FROM shop_clients WHERE billz_new=1 AND id NOT IN (SELECT client_id FROM shop_sales WHERE client_id IS NOT NULL)")
         c.execute("UPDATE shop_clients SET billz_id=NULL, billz_new=0")
     _st(step="Перенос отменён", applied=None, result=None)
