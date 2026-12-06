@@ -526,6 +526,10 @@ def me_data(uid: int) -> dict:
     for e in res["dhist"]:
         e.pop("i", None)
         e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
+    if cl:  # статус Bronza / Silver / Gold — тот же, что в ERP и в боте XUPING Bonus
+        with core.db() as c:
+            tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
+        res["tier"] = erp_clients.tier_info(tk)
     mid = cl["manager_id"] if cl and "manager_id" in cl.keys() else None
     if mid and (core.employee(mid) or core.is_admin(mid)):  # «👤 Ваш менеджер» — из RADI ERP (карточка клиента)
         import managers
@@ -605,6 +609,9 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .back{border:0;background:none;color:var(--rose);font:600 16px inherit;font-family:inherit;padding:4px 0 10px;cursor:pointer}
 .pg{font-size:30px;font-weight:700;letter-spacing:-.03em;margin:0 4px 14px}.dh{font-size:13px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin:18px 4px 8px}
 .pos{color:#34c759}
+.tier{display:inline-block;margin:4px 0 2px;padding:4px 12px;border-radius:99px;font-size:13px;font-weight:700;letter-spacing:.02em}
+.tier.t-bronza{background:linear-gradient(135deg,#f3d2b3,#e0a77a);color:#6b3e1c}.tier.t-silver{background:linear-gradient(135deg,#f1f3f6,#c9ced6);color:#4a4f58}
+.tier.t-gold{background:linear-gradient(135deg,#fff1c2,#e8bf55);color:#6a4c00}
 .mgr{display:flex;align-items:center;gap:14px;margin-bottom:12px}.mgr .av{width:52px;height:52px;border-radius:50%;flex:none;display:grid;place-items:center;
  font-size:22px;font-weight:700;color:#fff;background:linear-gradient(135deg,#f7a6c8,#d6588e);box-shadow:0 8px 20px rgba(214,88,142,.3)}
 .mgr .mt{flex:1;min-width:0}.mgr .mt b{display:block;font-size:17px}.mgr .mt span{font-size:13px;color:var(--sub)}
@@ -716,7 +723,7 @@ function render() {
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
    <div class="hdr"><div class="ava"><img src="/static/radi-jewelry.jpg" alt="RADI jewelry"></div>
-    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>
+    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
    ${slider(t)}

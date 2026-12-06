@@ -72,7 +72,9 @@ def init() -> None:
                               ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
                               ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT"),
                               ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT"),
-                              ("shop_sales", "contract", "TEXT"), ("shop_clients", "manager_id", "INTEGER")):
+                              ("shop_sales", "contract", "TEXT"), ("shop_clients", "manager_id", "INTEGER"),
+                              ("shop_clients", "tier", "TEXT"), ("shop_clients", "tier_at", "TEXT"),
+                              ("shop_clients", "tier_sync", "INTEGER DEFAULT 1")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -1278,6 +1280,11 @@ def daily() -> None:
         erp_clients.debt_reminders()
     except Exception:  # noqa: BLE001
         logging.exception("ERP: напоминания о долгах")
+    try:
+        import erp_clients
+        erp_clients.apply_pending_tiers()  # статус из ERP — клиенту, который только что пришёл в бот
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: статусы клиентов")
     try:
         import catalog
         catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары

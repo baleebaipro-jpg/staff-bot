@@ -117,6 +117,90 @@ def manager_name(mid) -> str:
     return core.name(mid) if mid and (core.employee(mid) or core.is_admin(mid)) else ""
 
 
+# ---------- статус клиента (Bronza / Silver / Gold) — один на всё: ERP, бот XUPING Bonus, кабинет → Клиенты ----------
+# Связь по номеру телефона. Порядок: клиент бота (clients.tier) → клиент магазина BILLZ (store_tiers) → своё поле ERP.
+# Меняет только владелец; в боте — через core.set_client_tier (клиенту приходит обычное «статус изменён»).
+# Клиента ещё нет в боте — статус хранится в ERP (и в store_tiers, если он есть в BILLZ) и применится, когда он зарегистрируется.
+
+def _tier_maps(c):
+    bot = {}
+    for r in c.execute("SELECT user_id, phone, tier FROM clients WHERE phone IS NOT NULL AND phone<>''"):
+        t = shop._tail(r["phone"])
+        if t:
+            bot[t] = (r["user_id"], r["tier"] or "bronza")
+    store = {}
+    try:
+        for r in c.execute("SELECT b.phone_tail, s.tier, s.set_at FROM store_tiers s JOIN billz_clients b ON b.id=s.billz_id"):
+            t = shop._tail(r["phone_tail"])
+            if t:
+                store[t] = (r["tier"], r["set_at"] or "")
+    except Exception:  # noqa: BLE001 — нет таблицы billz_clients (тест)
+        pass
+    return bot, store
+
+
+def _tier_of(r, bot, store) -> str:
+    """Текущий статус клиента ERP (строка shop_clients)."""
+    t = shop._tail(r["phone"])
+    own = r["tier"] if "tier" in r.keys() else None
+    if own and not (r["tier_sync"] if "tier_sync" in r.keys() else 1):
+        return own  # выставлен в ERP, клиент ещё не в боте — ждёт регистрации
+    if t in bot:
+        return core.tier_of({"tier": bot[t][1]})
+    if t in store and (not own or (store[t][1] or "") >= (r["tier_at"] or "")):
+        return core.tier_of({"tier": store[t][0]})
+    return core.tier_of({"tier": own})
+
+
+def tier_info(key: str) -> dict:
+    t = config.CLIENT_TIERS.get(key, {})
+    return {"key": key, "title": t.get("title", key), "emoji": t.get("emoji", "")}
+
+
+def set_tier(uid: int, cid: int, tier: str):
+    """Владелец меняет статус в ERP → тот же статус в боте XUPING Bonus и в кабинете (Клиенты)."""
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Статус клиента меняет только владелец."
+    if tier not in config.CLIENT_TIERS:
+        return False, "Такого статуса нет."
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not r:
+            return False, "Клиент не найден."
+        t = shop._tail(r["phone"])
+        bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + t,)).fetchone() if t else None
+        bz = None
+        try:
+            bz = c.execute("SELECT id FROM billz_clients WHERE phone_tail=? LIMIT 1", (t,)).fetchone() if t else None
+        except Exception:  # noqa: BLE001
+            pass
+        c.execute("UPDATE shop_clients SET tier=?, tier_at=?, tier_sync=? WHERE id=?",
+                  (tier, core.now().strftime(core.FMT), 1 if bot else 0, int(cid)))
+    if bz:
+        core.set_store_tier(bz["id"], tier)  # сам найдёт клиента бота и сообщит ему
+    if bot:
+        core.set_client_tier(bot["user_id"], tier)  # в боте + сообщение клиенту (если статус изменился)
+    return True, f"Статус: {core.tier_title(tier)}" + ("" if bot else " — клиента пока нет в боте, применится при регистрации")
+
+
+def apply_pending_tiers() -> None:
+    """Статус, выставленный в ERP до регистрации, — применить в боте, когда клиент там появился (вызывается из shop.daily)."""
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT id, phone, tier FROM shop_clients WHERE tier IS NOT NULL AND tier_sync=0")]
+        todo = []
+        for r in rows:
+            t = shop._tail(r["phone"])
+            b = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + t,)).fetchone() if t else None
+            if b:
+                todo.append((b["user_id"], r["tier"]))
+                c.execute("UPDATE shop_clients SET tier_sync=1 WHERE id=?", (r["id"],))
+    for u, tier in todo:
+        try:
+            core.set_client_tier(u, tier)
+        except Exception:  # noqa: BLE001
+            logging.exception("erp tier apply")
+
+
 def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False) -> dict:
     q = str(q or "").strip().lower()
     digits = "".join(ch for ch in q if ch.isdigit())
@@ -137,6 +221,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             a["debt"] += max(0, (s["debt_amount"] or 0) - (paid.get(s["id"]) or 0))
         rows = [dict(r) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC")]
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
+        tbot, tstore = _tier_maps(c)
     owner = _owner_view(uid)
     out = []
     for r in rows:
@@ -157,7 +242,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                 continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
-                    "manager": manager_name(r.get("manager_id")),
+                    "manager": manager_name(r.get("manager_id")), "tier": _tier_of(r, tbot, tstore),
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "_last": a["last"] or r["created_at"] or ""})
     out.sort(key=lambda x: x["_last"], reverse=True)
@@ -182,6 +267,7 @@ def client(uid: int, cid: int):
                                             "ON t.id=d.pay_type_id WHERE d.client_id=? ORDER BY d.id DESC", (int(cid),))]
         bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) else None
+        tier = _tier_of(r, *_tier_maps(c))
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
     sales.sort(key=lambda s: s["id"], reverse=True)
@@ -193,6 +279,7 @@ def client(uid: int, cid: int):
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "frozen_list": _frozen_list(fb),
             "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
+            "tier": tier_info(tier), "tiers": [tier_info(k) for k in config.CLIENT_TIERS],
             "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
             "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
             "debt": round(sum(d["left"] for d in debts), 2),

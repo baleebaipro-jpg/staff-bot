@@ -291,3 +291,14 @@ BILLZ идут только в эту компанию. Менять компа�
 (`save_client` с `manager_id`). Менеджер видит своих клиентов полностью (все продажи, даже чужие): Клиенты → «👤 Мои клиенты»
 (`erp_clients.clients(mine=True)`, `_managed`), карточка — `client()`. Тестовый бот: карточка «👤 Ваш менеджер» (`me_data.manager`,
 кнопка «Написать» → рабочий аккаунт из контроля переписок, `managers.contact`). RADI Messenger — сессия «Контроль переписок».
+
+## Статус клиента (Bronza / Silver / Gold) — один на всё
+
+- Один статус и в ERP, и в боте XUPING Bonus, и в кабинете → Клиенты. Связь — по номеру телефона.
+- ERP: карточка клиента — значок под именем и строка «Статус» на дашборде (меняет только владелец, `tierSheet`,
+  `/api/shop/clients` action `tier` → `erp_clients.set_tier`). В списке клиентов — значок перед именем.
+- Откуда ERP берёт статус (`erp_clients._tier_of`): клиент бота (`clients.tier`) → клиент BILLZ (`store_tiers`) → своё поле `shop_clients.tier`.
+- Смена в ERP: клиент есть в боте → `core.set_client_tier` (клиенту приходит обычное «Ваш статус клиента»);
+  есть в BILLZ → ещё и `core.set_store_tier`; нет в боте → хранится в `shop_clients.tier` (`tier_sync=0`) и применяется,
+  когда клиент придёт в бот (`apply_pending_tiers` в `shop.daily`).
+- Тестовый бот: значок статуса под именем (`me_data["tier"]`).
