@@ -6,6 +6,7 @@
 """
 from datetime import datetime, timedelta
 
+import json
 import logging
 import re
 
@@ -350,6 +351,50 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
     return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my)}
 
 
+def _billz_history(c, r) -> list:
+    """Покупки клиента из копии продаж BILLZ (billz_sales), которых ещё нет в ERP (не перенесены) — видны сразу.
+    Клиент BILLZ — по billz_id, иначе по номерам телефона (billz_clients). Товары — из скачанного переноса (bx_items)."""
+    if shop.company() != shop.billz_company():
+        return []
+    ids = {r["billz_id"]} if ("billz_id" in r.keys() and r["billz_id"]) else set()
+    for ph in (r["phone"], r["phone2"] if "phone2" in r.keys() else None):
+        t = shop._tail(ph)
+        if len(t) >= 9:
+            ids |= {x[0] for x in c.execute("SELECT id FROM billz_clients WHERE phone_tail=?", (t,))}
+    ids.discard(None)
+    if not ids:
+        return []
+    q = ",".join("?" * len(ids))
+    rows = [dict(x) for x in c.execute(f"SELECT * FROM billz_sales WHERE customer_id IN ({q}) ORDER BY date DESC LIMIT 300", list(ids))]
+    have = {x[0] for x in c.execute(f"SELECT billz_order FROM shop_sales WHERE billz_order IN ({','.join('?' * len(rows))})",
+                                    [x["order_id"] for x in rows])} if rows else set()
+    has_items = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='bx_items'").fetchone())
+    pts = {x["billz_id"]: x["title"] for x in c.execute("SELECT billz_id, title FROM shop_points WHERE billz_id IS NOT NULL")}
+    out = []
+    for x in rows:
+        if x["order_id"] in have:
+            continue
+        items = []
+        if has_items:
+            for it in c.execute("SELECT data FROM bx_items WHERE order_id=?", (x["order_id"],)):
+                y = json.loads(it[0])
+                qn = float(y.get("sold_measurement_value") or 0) - float(y.get("returned_measurement_value") or 0) or float(y.get("sold_measurement_value") or 0) or 1
+                g = float(y.get("gross_sales") or 0)
+                items.append({"name": y.get("product_name") or y.get("product_base_name") or "", "sku": y.get("product_sku") or "",
+                              "price": round(g / qn, 2) if qn else g, "qty": qn})
+        typ = x["order_type"] or "SALE"
+        total = float(x["total"] or 0)
+        gross = float(x["gross"] or 0)
+        d = x["date"] or ""
+        out.append({"id": x["external_id"] or x["order_id"][:8], "src": "billz", "t": d[:19], "date": _dmy(d), "time": d[11:16],
+                    "status": "ok" if typ == "SALE" else "return" if typ == "RETURN" else "exchange",
+                    "amount": abs(total), "discount": round(gross - total, 2) if typ == "SALE" and gross > total else 0,
+                    "point": pts.get(x["shop_id"]) or x["shop_name"] or "", "seller": x["sellers"] or "", "items": items,
+                    "pays": [{"title": pp.get("name") or "—", "amount": pp.get("sum") or 0} for pp in json.loads(x["payments"] or "[]")],
+                    "units": x["units"], "note": x["comment"] or "", "loyalty": 0, "bonus": 0, "debt": 0, "contract": "", "token": ""})
+    return out
+
+
 def client(uid: int, cid: int):
     with core.db() as c:
         r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
@@ -367,13 +412,35 @@ def client(uid: int, cid: int):
         bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) else None
         tier = _tier_of(r, *_tier_maps(c))
+        bx = _billz_history(c, r)
+        sids = [s["id"] for s in sales]
+        items, spay = {}, {}
+        for i in range(0, len(sids), 500):
+            part = ",".join(map(str, sids[i:i + 500]))
+            for it in c.execute(f"SELECT * FROM shop_sale_items WHERE sale_id IN ({part})"):
+                items.setdefault(it["sale_id"], []).append({"name": it["name"] or "", "sku": it["sku"] or "", "price": it["price"] or 0, "qty": it["qty"] or 1})
+            for pp in c.execute(f"SELECT p.sale_id, p.amount, t.title FROM shop_sale_pay p LEFT JOIN shop_pay_types t ON t.id=p.pay_type_id WHERE p.sale_id IN ({part})"):
+                spay.setdefault(pp["sale_id"], []).append({"title": pp["title"] or "—", "amount": pp["amount"] or 0})
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
     sales.sort(key=lambda s: s["id"], reverse=True)
     debts = [_debt_row(s, paid, pts, r) for s in ok if (s["debt_amount"] or 0) > 0]
     fb = shop.frozen_bonuses(int(cid))
     nl = notes(int(cid))
-    top = max((s["amount"] - (s["discount"] or 0) for s in ok), default=0)
+    hist = [{"id": s["id"], "src": "billz-erp" if s.get("billz_order") else "erp", "t": s["created_at"] or "", "date": _dmy(s["created_at"]),
+             "time": (s["created_at"] or "")[11:16], "status": s["status"], "amount": s["amount"] - (s["discount"] or 0),
+             "discount": s["discount"] or 0, "point": pts.get(s["point_id"], ""),
+             "seller": core.name(s["seller_id"]) if s["seller_id"] else (s.get("seller_name") or ""),
+             "items": items.get(s["id"], []), "pays": spay.get(s["id"], []) + ([{"title": "Баллами", "amount": s["points_spent"]}] if s.get("points_spent") else []),
+             "units": None, "note": s.get("note") or "", "loyalty": s["loyalty_amount"] or 0, "bonus": s.get("bonus_amount") or 0,
+             "debt": s.get("debt_amount") or 0, "contract": s.get("contract") or "", "token": s["rtoken"] or ""} for s in sales] + bx
+    hist.sort(key=lambda h: h["t"], reverse=True)
+    for h in hist:
+        h.pop("t")
+    hok = [h for h in hist if h["status"] == "ok"]
+    hret = [h for h in hist if h["status"] == "return"]
+    total = sum(h["amount"] for h in hok)
+    top = max((h["amount"] for h in hok), default=0)
     pct = r["loyalty_pct"] if "loyalty_pct" in r.keys() else None
     tags = (["XUPING Bonus"] if bot else []) + (["BILLZ"] if ("billz_id" in r.keys() and r["billz_id"]) else []) \
         + (["Скрыт"] if ("hidden" in r.keys() and r["hidden"]) else [])
@@ -387,8 +454,10 @@ def client(uid: int, cid: int):
             "frozen_list": _frozen_list(fb),
             "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
             "tier": tier_info(tier), "tiers": [tier_info(k) for k in config.CLIENT_TIERS],
-            "count": len(ok), "total": round(total, 2), "avg": round(total / len(ok), 2) if ok else 0,
-            "last": _dmy(ok[0]["created_at"]) if ok else "", "first": _dmy(min(s["created_at"] for s in ok)) if ok else "",
+            "count": len(hok), "total": round(total, 2), "avg": round(total / len(hok), 2) if hok else 0,
+            "last": hok[0]["date"] if hok else "", "first": hok[-1]["date"] if hok else "",
+            "returns": {"n": len(hret), "sum": round(sum(h["amount"] for h in hret), 2)}, "history": hist[:300],
+            "billz_n": len(bx),
             "debt": round(sum(d["left"] for d in debts), 2),
             "sales": [{"id": s["id"], "date": _dmy(s["created_at"]), "time": s["created_at"][11:16], "status": s["status"],
                        "amount": s["amount"] - (s["discount"] or 0), "point": pts.get(s["point_id"], ""),
