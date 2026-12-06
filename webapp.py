@@ -2775,6 +2775,9 @@ PAGE = r"""<!doctype html>
   body.erp-desk #shop-body { max-width: 1200px; }
   body.erp-desk[data-stab="catalog"] #shop-body, body.erp-desk[data-stab="home"] #shop-body { max-width: none; }
   body.erp-desk[data-stab="sell"] #shop-body { max-width: 640px; }
+  body.erp-desk[data-stab="sell"] #shop-body:has(> .sell2) { max-width: 1240px; }
+  .sell2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; align-items: start; }
+  .sell2 #sell-r .bottom-bar { position: static; padding: 0; margin: 6px 0 0 !important; background: none !important; }
   .ds-logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 14px; }
   .ds-logo span { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); display: grid; place-items: center; font-weight: 800; color: var(--et, #fff); }
   .ds-logo b { font-size: 16px; letter-spacing: .12em; }
@@ -6349,10 +6352,43 @@ function shopDayChart(days) {
       return `<span style="text-align:center">${days.length <= 14 ? wd[t.getDay()] + "<br>" : ""}${d.slice(0, 5)}</span>`; }).join("")}</div>`;
 }
 /* --- продажа: 1) сумма --- */
+/* на компьютере: ввод суммы (слева) и «Продажа» (справа) — на одном экране; цифры — и с клавиатуры */
+let sellBox = "shop-body";
+function sellDesk2() {
+  if (cart.step === "amount") cart.step = "details";
+  if (!$("sell-l")) $("shop-body").innerHTML = `<div class="sell2"><div id="sell-l"></div><div id="sell-r"></div></div>`;
+  try { sellBox = "sell-l"; sellPad(); sellBox = "sell-r"; sellDetails(); } finally { sellBox = "shop-body"; }
+  $("sh-title").textContent = "Новая продажа";
+  const head = $("sh-head-btn"); head.style.visibility = shopS.drafts.length ? "visible" : "hidden";
+  head.textContent = "⏸"; head.title = "Отложенные"; head.onclick = () => { shopTab = "menu"; shopSub = "drafts"; loadShop(); };
+  if ($("pad-next")) $("pad-next").style.display = "none";
+  if ($("pad-find")) $("pad-find").parentElement.style.gridTemplateColumns = "1fr";
+  if ($("sd-pay")) $("sd-pay").disabled = !cartTotal();
+}
+const sellDeskOn = () => isDesk() && sellBox === "shop-body" && (cart.step === "amount" || cart.step === "details");
+function padKey(k) {
+  if (k === "⌫") { if (cart.amount) cart.amount = cart.amount.slice(0, -1); else if (cart.parts.length) cart.amount = String(cart.parts.pop()); }
+  else if (k === "+") { if (snum(cart.amount)) { cart.parts.push(snum(cart.amount)); cart.amount = ""; } }
+  else if (cart.amount.length < 11) cart.amount = (cart.amount === "0" ? "" : cart.amount) + k;
+}
+document.addEventListener("keydown", e => {  // цифры, Backspace, «+», Enter — сумма продажи с клавиатуры
+  if (typeof shopTab === "undefined" || shopTab !== "sell" || !document.body.classList.contains("erp-ui") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!(cart.step === "amount" || (isDesk() && cart.step === "details")) || (isDesk() && !$("sell-l")) || cart.view === "cart") return;
+  if (/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "") || !$("inv-sheet-bg").classList.contains("hidden") || document.querySelector(".dk-modal, .dk-drawer")) return;
+  const k = /^[0-9]$/.test(e.key) ? e.key : e.key === "Backspace" ? "⌫" : e.key === "+" ? "+" : e.key === "Enter" ? "enter" : "";
+  if (!k) return;
+  e.preventDefault();
+  if (k === "enter") { const b = $("sd-pay") || $("pad-next"); if (b && !b.disabled) b.click(); return; }
+  padKey(k); shopSell();
+});
 function shopSell() {
+  if (sellDeskOn()) return sellDesk2();
   if (cart.step === "details") return sellDetails();
   if (cart.step === "pay") return sellPay();
   if (cart.step === "client") return sellClient();
+  sellPad();
+}
+function sellPad() {
   $("sh-title").textContent = "Корзина";
   const head = $("sh-head-btn"); head.style.visibility = shopS.drafts.length ? "visible" : "hidden";
   head.textContent = "⏸"; head.title = "Отложенные"; head.onclick = () => { shopTab = "menu"; shopSub = "drafts"; loadShop(); };
@@ -6371,7 +6407,7 @@ function shopSell() {
   };
   if (cart.view === "cart") {
     const free = [...cart.parts, ...(snum(cart.amount) ? [snum(cart.amount)] : [])];
-    $("shop-body").innerHTML = tabs + `<div class="card">${cart.items.length || free.length ? `
+    $(sellBox).innerHTML = tabs + `<div class="card">${cart.items.length || free.length ? `
       ${cart.items.map((x, i) => `<div class="cat-row">${catImg(x)}<div class="cat-info"><b>${esc(x.name)}</b>
           <div class="cat-price">${sm(x.price)} UZS${x.qty > 1 ? ` × ${x.qty} = ${sm(x.price * x.qty)}` : ""}</div>
           <div class="hint" style="font-size:12px">${esc([x.sku, x.barcode].filter(Boolean).join(" / "))}</div></div>
@@ -6386,17 +6422,14 @@ function shopSell() {
     if ($("cart-clear")) $("cart-clear").onclick = () => tg.showConfirm("Очистить корзину?", ok => { if (ok) { cart.items = []; cart.parts = []; cart.amount = ""; shopSell(); } });
     return bindFoot();
   }
-  $("shop-body").innerHTML = tabs + `<div class="card">
+  $(sellBox).innerHTML = tabs + `<div class="card">
       <div class="pad-sum">${sm(snum(cart.amount))} <small>UZS</small></div>
       <div class="pad-parts">${cart.parts.length ? cart.parts.map(sm).join(" + ") + " + … = " + sm(total) : (shopS.drafts.length ? `⏸ отложенных: ${shopS.drafts.length}` : "&nbsp;")}</div>
       <div class="numpad">${["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0", "⌫"].map(k =>
         `<button data-k="${k}" class="${k === "+" || k === "⌫" ? "fn" : ""}">${k}</button>`).join("")}</div>
       ${cart.items.length ? `<div class="hint" style="text-align:center;font-size:13px;margin-top:10px">🛒 товары: ${cart.items.length} на ${sm(cartItemsSum())} UZS</div>` : ""}</div>` + foot;
   document.querySelectorAll("[data-k]").forEach(b => b.onclick = () => {
-    const k = b.dataset.k;
-    if (k === "⌫") { if (cart.amount) cart.amount = cart.amount.slice(0, -1); else if (cart.parts.length) cart.amount = String(cart.parts.pop()); }
-    else if (k === "+") { if (snum(cart.amount)) { cart.parts.push(snum(cart.amount)); cart.amount = ""; } }
-    else if (cart.amount.length < 11) cart.amount = (cart.amount === "0" ? "" : cart.amount) + k;
+    padKey(b.dataset.k);
     if (tg.HapticFeedback && tg.HapticFeedback.selectionChanged) tg.HapticFeedback.selectionChanged();
     shopSell();
   });
@@ -6685,6 +6718,7 @@ function catAdd(x) {
 }
 /* --- продажа: 2) детали --- */
 function sellDetails() {
+  if (sellDeskOn()) return sellDesk2();
   $("sh-title").textContent = "Продажа";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { cart.step = "amount"; shopSell(); };
   const S = shopS, c = cart.client, seller = S.sellers.find(x => x.id === +cart.seller_id);
@@ -6693,7 +6727,7 @@ function sellDetails() {
   const bon = cart.bonus_mode === "pct" ? toPay * snum(cart.bonus_value) / 100 : snum(cart.bonus_value);
   const row = (id, icon, title, val, act) => `<button class="card row-btn" id="${id}"><span class="ri">${icon}</span>
     <span class="rt"><b>${title}</b>${val ? `<span>${val}</span>` : ""}</span><span class="ra">${act || "Добавить ›"}</span></button>`;
-  $("shop-body").innerHTML = `
+  $(sellBox).innerHTML = `
     <div class="card" style="text-align:center;padding:14px"><div class="hint" style="font-size:13px">Сумма покупки</div>
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
