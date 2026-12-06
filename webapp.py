@@ -1048,7 +1048,7 @@ def api_shop_clients(uid, data):
         return bad
     a = data.get("action") or "list"
     if a == "list":
-        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0)))
+        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine"))))
     if a == "get":
         r = ec.client(uid, int(data.get("id") or 0))
         return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
@@ -6491,15 +6491,20 @@ async function shopCompanyPage() {
       staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
 }
 /* --- все клиенты --- */
+let cliMine = false;
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
   if (!more) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск клиентов: имя или номер" value="${esc(cliQ)}" style="margin:0"></div>
     <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
-  let r; try { r = await cpost({action: "list", q: cliQ, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
+  let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients") return;
+  if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
+    <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
+  document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
   const html = r.items.map(x => `<div class="tx" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
       <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
+      ${x.manager && !cliMine ? `<div class="hint" style="font-size:12px;margin-top:3px">👤 ${esc(x.manager)}</div>` : ""}
       ${x.debt ? `<div style="margin-top:6px"><span class="pill" style="color:var(--red)">📝 долг ${sm(x.debt)}</span>${x.points ? ` <span class="pill">🎁 ${sm(x.points)}</span>` : ""}</div>` : x.points ? `<div style="margin-top:6px"><span class="pill">🎁 ${sm(x.points)}</span></div>` : ""}</div>`).join("");
   const list = $("cl-list");
   if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div><div class="card" style="padding:4px 16px" id="cl-rows">${html || '<div class="empty">Никого не нашли</div>'}</div>`;
@@ -6540,12 +6545,21 @@ function wheelDate(cur, cb) {
    (день рождения — обязательно, пол, заметка). opt.sale — из продажи: после сохранения клиент сразу выбран. */
 let cfOpen = false;
 function clientForm(c) { clientEdit(c, {}); }
+function managerSheet(cur, onPick) {
+  const list = (shopS.staff || []).filter(x => x.role && x.role !== "none");
+  invSheet(`<h3>👤 Менеджер клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Менеджер видит всех своих клиентов в «Клиенты → Мои клиенты».</div>
+    ${[[0, "— без менеджера —"], ...list.map(x => [x.id, x.name])].map(([v, t]) => `<button class="card row-btn" data-mg="${v}" style="padding:14px 16px !important">
+      <span class="rt"><b style="font-size:15px">${esc(t)}</b></span>${+v === +(cur || 0) ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  document.querySelectorAll("[data-mg]").forEach(b => b.onclick = () => { invSheetClose(); onPick(+b.dataset.mg); });
+}
 function clientEdit(c, opt, f) {
   c = c || {id: null}; opt = opt || {}; cfOpen = true;
   const loc = p => { const d = String(p || "").replace(/\D/g, ""); return d.length === 12 && d.startsWith("998") ? d.slice(3) : d; };
   if (!f) { const nm = (c.name || "").trim(), i = nm.indexOf(" ");
     f = {first: i > 0 ? nm.slice(0, i) : nm, last: i > 0 ? nm.slice(i + 1).trim() : "", phone: loc(c.phone), phone2: loc(c.phone2),
-      more: !!c.phone2, birth: c.birth || "", gender: c.gender || "", note: c.note || ""}; }
+      more: !!c.phone2, birth: c.birth || "", gender: c.gender || "", note: c.note || "", manager_id: c.manager_id || 0}; }
   const fmt = d => { d = String(d || "").replace(/\D/g, ""); if (d.length > 9) return "+" + d;
     return [d.slice(0, 2), d.slice(2, 5), d.slice(5, 7), d.slice(7, 9)].filter(Boolean).join(" "); };
   const full = d => { d = String(d || "").replace(/\D/g, ""); return d.length === 9 ? "+998" + d : d ? "+" + d : ""; };
@@ -6571,6 +6585,8 @@ function clientEdit(c, opt, f) {
       <div class="seg nc-seg"><button data-g="m" class="${f.gender === "m" ? "on" : ""}">Мужчина</button><button data-g="f" class="${f.gender === "f" ? "on" : ""}">Женщина</button></div>
       <textarea id="nc-note" rows="2" placeholder="Заметка: любит серебро, размер 17">${esc(f.note)}</textarea>
     </div>
+    ${shopS.me.role === "owner" ? `<div class="nc-cap">Менеджер</div><div class="card nc-sec"><button class="nc-field" id="nc-mgr">
+      <span class="${f.manager_id ? "" : "nc-ph"}">👤 ${f.manager_id ? esc(((shopS.staff || []).find(x => x.id === f.manager_id) || {}).name || "—") : "Менеджер (если не выбрать — продавец первой покупки)"}</span><span class="nc-cal">›</span></button></div>` : ""}
     <div class="bottom-bar"><button class="btn btn-soft" id="nc-cancel">Отменить</button><button class="btn btn-main" id="nc-save">Сохранить</button></div>`;
   const read = () => Object.assign(f, {first: $("nc-first").value.trim(), last: $("nc-last").value.trim(), phone: $("nc-phone").value.replace(/\D/g, ""),
     phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note").value});
@@ -6580,6 +6596,7 @@ function clientEdit(c, opt, f) {
   document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { f.gender = f.gender === b.dataset.g ? "" : b.dataset.g;
     document.querySelectorAll("[data-g]").forEach(x => x.classList.toggle("on", x.dataset.g === f.gender)); });
   $("nc-birth").onclick = () => { read(); wheelDate(f.birth, v => { f.birth = v; clientEdit(c, opt, f); }); };
+  if ($("nc-mgr")) $("nc-mgr").onclick = () => { read(); managerSheet(f.manager_id, v => { f.manager_id = v; clientEdit(c, opt, f); }); };
   $("nc-cancel").onclick = back;
   $("nc-save").onclick = async () => {
     read();
@@ -6589,7 +6606,8 @@ function clientEdit(c, opt, f) {
     if (!f.birth && (isNew || !c.birth)) return toast("Выберите день рождения");
     const btn = $("nc-save"); btn.disabled = true;
     let r; try { r = await cpost({action: "save", id: c.id || null, name: [f.first, f.last].filter(Boolean).join(" "), phone: full(f.phone),
-      phone2: f.more ? full(f.phone2) : "", birth: f.birth, gender: f.gender, note: f.note}); } catch (e) { btn.disabled = false; return toast(e.message); }
+      phone2: f.more ? full(f.phone2) : "", birth: f.birth, gender: f.gender, note: f.note,
+      ...(shopS.me.role === "owner" && f.manager_id ? {manager_id: f.manager_id} : {})}); } catch (e) { btn.disabled = false; return toast(e.message); }
     btn.disabled = false; toast(r.msg);
     if (!r.ok && !(r.id && isNew)) return;  // ошибка; «уже есть» — просто откроем этого клиента
     cfOpen = false; csRecent = null;
@@ -6614,6 +6632,8 @@ async function shopClient() {
       <div class="card" style="padding:4px 16px">${c.frozen_list.map(b => `<div class="sale"><div class="inv-top"><b>${b.contract ? "Договор №" + esc(b.contract) : "Продажа №" + b.sale_id}</b><b>${sm(b.amount)}</b></div>
         <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${b.due ? "color:var(--green);font-weight:700" : ""}">${b.due ? "✅ срок наступил" : "❄︎ до"} ${b.until}</span></div>
         ${shopS.me.role === "owner" ? `<button class="btn ${b.due ? "btn-main" : "btn-soft"} btn-sm" style="margin-top:6px" data-cunf="${b.id}">🔓 Разморозить</button>` : ""}</div>`).join("")}</div>` : ""}
+    <div class="card row-btn" id="cc-mgr" style="${shopS.me.role === "owner" ? "" : "cursor:default"}"><span class="ri">👤</span><span class="rt"><b>Менеджер</b>
+      <span>${c.manager ? esc(c.manager) : "не назначен"}</span></span>${shopS.me.role === "owner" ? '<span class="ra">Изменить ›</span>' : ""}</div>
     <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
   if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}
       ${c.note ? `<div class="tot">📝 ${esc(c.note)}</div>` : ""}
@@ -6632,6 +6652,9 @@ async function shopClient() {
     <div class="seg" style="margin-bottom:10px">${tabs.map(([k, t]) => `<button data-ct="${k}" class="${cliTab === k ? "on" : ""}">${t}</button>`).join("")}</div>` + body;
   document.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { cliTab = b.dataset.ct; shopClient(); });
   if ($("cc-edit")) $("cc-edit").onclick = () => clientForm(c);
+  if ($("cc-mgr") && shopS.me.role === "owner") $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
+    cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
+      .then(r => { toast(r.ok ? "👤 Менеджер сохранён" : r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)));
   document.querySelectorAll("[data-cunf]").forEach(b => b.onclick = () => tg.showConfirm("Разморозить бонус и перевести в активные баллы клиента? Клиенту придёт сообщение.", ok => ok &&
     api("/api/shop/unfreeze", {id: +b.dataset.cunf}).then(r => { toast(r.msg); if (r.ok) { shopClient(); loadShop(true); } }).catch(e => toast(e.message))));
   if ($("cc-repay")) $("cc-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt, title: c.name || c.phone}, shopClient);

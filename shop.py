@@ -72,7 +72,7 @@ def init() -> None:
                               ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
                               ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT"),
                               ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT"),
-                              ("shop_sales", "contract", "TEXT")):
+                              ("shop_sales", "contract", "TEXT"), ("shop_clients", "manager_id", "INTEGER")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -731,6 +731,8 @@ def create_sale(uid: int, d: dict):
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
         if birth and not (known and known["birth"]):
             c.execute("UPDATE shop_clients SET birth=? WHERE id=?", (birth, cid))
+        # менеджер клиента: не назначен — им становится продавец первой продажи (владелец потом может сменить в карточке)
+        c.execute("UPDATE shop_clients SET manager_id=? WHERE id=? AND manager_id IS NULL", (seller, cid))
         bal = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (cid,)).fetchone()[0]
         if spent > bal + 0.5:
             raise_msg = f"У клиента только {bal:,.0f} баллов.".replace(",", " ")
@@ -1230,6 +1232,15 @@ def _fix_freeze_dates() -> None:
                 c.execute("UPDATE shop_pay_types SET kind='nasiya' WHERE id=?", (t["id"],))
 
 
+def fill_managers() -> None:
+    """Один раз: у клиентов без менеджера — продавец их первой покупки."""
+    if not core.flag_once("shop_fill_managers"):
+        return
+    with core.db() as c:
+        c.execute("UPDATE shop_clients SET manager_id=(SELECT seller_id FROM shop_sales s WHERE s.client_id=shop_clients.id "
+                  "AND s.status='ok' AND s.seller_id IS NOT NULL ORDER BY s.id LIMIT 1) WHERE manager_id IS NULL")
+
+
 def mark_nasiya_kinds() -> None:
     """Типы оплат рассрочки (Uzum Nasiya, Iman, Variant, Anor Bank) — вид «❄︎ Рассрочка» по названию (один раз на версию правила)."""
     if not core.flag_once("shop_nasiya_kinds_2"):
@@ -1258,6 +1269,7 @@ def daily() -> None:
     try:
         _fix_freeze_dates()
         mark_nasiya_kinds()
+        fill_managers()
         freeze_reminders()  # авторазморозка (auto_unfreeze) пока выключена — владелец размораживает вручную
     except Exception:  # noqa: BLE001
         logging.exception("ERP: замороженные бонусы")
