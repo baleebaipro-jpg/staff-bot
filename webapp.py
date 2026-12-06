@@ -123,6 +123,17 @@ def invest_closed():
 _PAGE_CACHE = {}
 
 
+@app.route("/health")
+def health():
+    """Проверка, что сайт и база живы (для UptimeRobot: если не «ok» — сообщение владельцу)."""
+    try:
+        with core.db() as c:
+            c.execute("SELECT 1").fetchone()
+        return "ok", 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}
+    except Exception:  # noqa: BLE001
+        return "db error", 503
+
+
 @app.route("/")
 def index():
     """Кабинет: сжатый (gzip, в ~4 раза меньше) и с меткой версии (ETag) — телефон хранит страницу у себя

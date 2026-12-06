@@ -1181,6 +1181,41 @@ def _periodic_sync() -> list:
 PERIODIC_EVERY = 15  # секунд между фоновыми проверками (рассылка из очереди идёт чаще — каждую секунду)
 
 
+AUTO_BACKUP_HOUR = 3  # каждую ночь в 03:00 (Ташкент) — копия базы руководителю в личку
+_backup_try = 0.0
+
+
+async def auto_backup(bot) -> None:
+    """Ночная резервная копия базы: один раз в сутки после 03:00 первому руководителю (config.ADMINS[0]).
+    Не получилось — повтор через 30 минут; удалось — отметка дня в flags."""
+    global _backup_try
+    n = core.now()
+    if n.hour < AUTO_BACKUP_HOUR or time.monotonic() - _backup_try < 1800 or not config.ADMINS:
+        return
+    key = "auto_backup:" + n.strftime("%Y-%m-%d")
+    with core.db() as c:
+        if c.execute("SELECT 1 FROM flags WHERE name=?", (key,)).fetchone():
+            return
+    _backup_try = time.monotonic()
+    path = None
+    try:
+        path = await asyncio.to_thread(core.make_backup)
+        size = os.path.getsize(path) / 1024 / 1024
+        if size > 49:
+            await bot.send_message(config.ADMINS[0], f"⚠️ Ночная копия базы {size:.0f} МБ — больше лимита Telegram (50 МБ). Скажите разработчику.")
+        else:
+            with open(path, "rb") as f:
+                await bot.send_document(config.ADMINS[0], f, filename=os.path.basename(path), disable_notification=True,
+                                        caption=f"💾 Ночная резервная копия базы · {size:.1f} МБ\nХраните, никому не пересылайте: "
+                                                "в ней телефоны клиентов и данные сотрудников.")
+        core.flag_once(key)
+    except Exception:  # noqa: BLE001
+        logging.exception("Ночная резервная копия")
+    finally:
+        if path and os.path.exists(path):
+            os.remove(path)
+
+
 async def outbox_loop(app: Application, client_app: Application = None) -> None:
     last = 0.0
     while True:
@@ -1192,6 +1227,10 @@ async def outbox_loop(app: Application, client_app: Application = None) -> None:
                     await app.bot.send_message(uid, st.s(L, "proof_expired_bot", btn=st.s(L, "btn_in")))
             except Exception:
                 logging.exception("Ошибка фоновых проверок")
+        try:
+            await auto_backup(app.bot)
+        except Exception:
+            logging.exception("Ошибка ночной копии")
         try:
             await relay.daily_check(app.bot)
         except Exception:
