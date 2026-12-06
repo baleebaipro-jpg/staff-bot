@@ -7810,6 +7810,8 @@ async function shopBxImport(r) {
       ${kv("Клиентов", n(h.clients))}${kv("Чеков", n(h.orders))}${kv("Товаров в чеках", n(h.items))}${kv("Карточек с заметками", n(h.cards))}${kv("Долгов", n(h.debts))}
       ${st.step ? `<div class="hint" style="margin:10px 0 0;font-size:13px">${r.status.running ? "⏳ " : ""}${esc(st.step)}</div>` : ""}
       ${st.error ? `<div style="color:#fca5a5;font-size:12.5px;margin-top:6px">${esc(st.error)}</div>` : ""}
+      ${st.incomplete ? `<div style="color:var(--red);font-size:13.5px;margin-top:8px;line-height:1.4"><b>Скачивание не закончилось</b> (сервер перезапускался). Заметки и долги ещё не скачаны.
+        Нажмите «Скачать из BILLZ» — продолжит с места, уже скачанное заново не качает.</div>` : ""}
       <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-dl" ${st.running || !r.billz_on ? "disabled" : ""}>${st.running ? "⏳ Идёт…" : "📥 Скачать из BILLZ"}</button>
       ${r.billz_on ? "" : `<div class="hint" style="font-size:12px;margin-top:6px">BILLZ не подключён.</div>`}</div>
     <div class="card"><b>2. Магазины BILLZ → филиалы</b>

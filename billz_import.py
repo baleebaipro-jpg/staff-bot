@@ -59,6 +59,9 @@ def status() -> dict:
                       "clients": c.execute("SELECT COUNT(*) FROM shop_clients WHERE billz_id IS NOT NULL").fetchone()[0],
                       "new_clients": c.execute("SELECT COUNT(*) FROM shop_clients WHERE billz_new=1").fetchone()[0]}
     st["running"] = _run["on"]
+    # скачивание не дошло до конца (сервер перезапускался — например, после обновления): карточек / долгов нет
+    st["incomplete"] = not _run["on"] and st["have"]["clients"] > 0 and (
+        st.get("dl_done") is False or (st.get("dl_done") is None and st["have"]["cards"] == 0))
     return st
 
 
@@ -188,7 +191,7 @@ def start_download(full: bool = False) -> tuple:
 
     def run():
         try:
-            _st(error=None, started=core.now().strftime("%d.%m %H:%M"), step="Магазины")
+            _st(error=None, started=core.now().strftime("%d.%m %H:%M"), step="Магазины", dl_done=False)
             _dl_shops()
             _st(step="Клиенты")
             _dl_clients()
@@ -196,7 +199,7 @@ def start_download(full: bool = False) -> tuple:
             _st(step="Долги")
             _dl_debts()
             _dl_cards()
-            _st(step="✅ Скачано", downloaded=core.now().strftime("%d.%m.%Y %H:%M"))
+            _st(step="✅ Скачано", downloaded=core.now().strftime("%d.%m.%Y %H:%M"), dl_done=True)
         except Exception as e:  # noqa: BLE001
             logging.exception("BILLZ перенос: скачивание")
             _st(error=str(e)[:300], step="⚠️ Остановилось — нажмите «Скачать» ещё раз, продолжит с места остановки")
@@ -327,6 +330,8 @@ def _clients(c, cid: int) -> dict:
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, created_at) VALUES(?, ?, 'import', ?, ?)",
                       (sid, bal, "Перенос из BILLZ", now))
         out[r[0]] = sid
+        if len(out) % 300 == 0:  # частями: база не занята надолго (касса, боты, кабинет пишут в неё же)
+            c.commit()
     return out
 
 
@@ -378,7 +383,8 @@ def _sales(c, cid: int, cl: dict) -> dict:
                       (sid, y.get("product_id"), y.get("product_name") or y.get("product_base_name") or "", y.get("product_sku") or "",
                        y.get("product_barcode") or "", round(g / q, 2) if q else g, q or 1))
         n += 1
-        if n % 500 == 0:
+        if n % 300 == 0:  # частями: сначала сохранить, потом писать ход (иначе перенос ждёт сам себя — «database is locked»)
+            c.commit()
             _st(step=f"Раскладываю чеки: {n}")
     return {"sales": n, "skipped": skipped}
 
@@ -432,8 +438,10 @@ def _apply_run(cid: int) -> None:
         _st(step="Раскладываю клиентов…", error=None)
         with core.db() as c:
             cl = _clients(c, cid)
+        _st(step="Раскладываю чеки…")
         with core.db() as c:
             s = _sales(c, cid, cl)
+        _st(step="Раскладываю долги…")
         with core.db() as c:
             dn = _debts(c, cid, cl)
         _st(step="✅ Разложено", applied=core.now().strftime("%d.%m.%Y %H:%M"), skipped=s["skipped"])
