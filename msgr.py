@@ -309,6 +309,8 @@ def mgr_login(login: str, password: str, login_token: str, device_name: str = ""
     out["number_id"] = r["number_id"]
     out["funnel"] = dev_funnel({"number_id": r["number_id"]})
     out["name"] = core.name(r["staff_uid"])
+    import config
+    out["owner"] = r["staff_uid"] in set(getattr(config, "ADMINS", []))
     return out
 
 
