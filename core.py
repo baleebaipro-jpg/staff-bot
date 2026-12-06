@@ -378,6 +378,12 @@ def init_db():
                 file_unique_id TEXT PRIMARY KEY, user_id INTEGER, used_at TEXT);
             CREATE TABLE IF NOT EXISTS clients(
                 user_id INTEGER PRIMARY KEY, phone TEXT, first_name TEXT, username TEXT, created_at TEXT);
+            CREATE TABLE IF NOT EXISTS client_imports(
+                id INTEGER PRIMARY KEY, at TEXT, filename TEXT, by_uid INTEGER, total INTEGER,
+                added INTEGER, updated INTEGER, existing INTEGER, bad INTEGER, undone_at TEXT, note TEXT);
+            CREATE TABLE IF NOT EXISTS client_import_rows(
+                import_id INTEGER, user_id INTEGER, action TEXT, old_phone TEXT,
+                PRIMARY KEY(import_id, user_id));
             CREATE TABLE IF NOT EXISTS news(
                 id INTEGER PRIMARY KEY, text TEXT, created_at TEXT);
             CREATE TABLE IF NOT EXISTS outbox(
@@ -501,6 +507,7 @@ def init_db():
     _projects.init()
     migrate_roles()  # должности v2
     migrate_teams()  # команды: лидер и старшие из config.TEAM_LEADS (один раз)
+    adopt_legacy_imports()  # клиенты из прежних импортов — в журнал импортов (один раз)
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -2226,13 +2233,15 @@ def xlsx_to_text(data: bytes) -> str:
     return "\n".join(lines)
 
 
-def import_clients(text: str) -> dict:
+def import_clients(text: str, filename: str = "", by: int = 0) -> dict:
     """Загрузить прежних подписчиков бота клиентов из текста/CSV: в каждой строке Telegram ID,
-    по желанию — номер телефона и имя. Уже известных не трогаем (только дополняем пустой номер)."""
+    по желанию — номер телефона и имя. Уже известных не трогаем (только дополняем пустой номер).
+    Каждый импорт записывается в журнал (client_imports), чтобы его можно было отменить."""
     import re
-    added = existing = 0
+    added = existing = updated = 0
     bad = []
     seen = set()
+    rows = []  # (user_id, action, old_phone)
     for line in str(text or "").splitlines():
         line = line.strip().strip("\ufeff")
         if not line:
@@ -2263,11 +2272,92 @@ def import_clients(text: str) -> dict:
                 existing += 1
                 if phone and not old["phone"]:
                     c.execute("UPDATE clients SET phone=? WHERE user_id=?", (phone, uid))
+                    rows.append((uid, "phone", None))
+                    updated += 1
                 continue
             c.execute("INSERT INTO clients(user_id, phone, first_name, created_at, source) VALUES(?, ?, ?, ?, 'import')",
                       (uid, phone, name, now().strftime(FMT)))
+            rows.append((uid, "added", None))
             added += 1
-    return {"added": added, "existing": existing, "bad": bad[:10], "bad_count": len(bad)}
+    with db() as c:
+        cur = c.execute("INSERT INTO client_imports(at, filename, by_uid, total, added, updated, existing, bad) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                        (now().strftime(FMT), (filename or "")[:120], by, len(seen), added, updated, existing, len(bad)))
+        iid = cur.lastrowid
+        c.executemany("INSERT INTO client_import_rows(import_id, user_id, action, old_phone) VALUES(?, ?, ?, ?)",
+                      [(iid, u, a, o) for u, a, o in rows])
+    return {"import_id": iid, "added": added, "existing": existing, "bad": bad[:10], "bad_count": len(bad)}
+
+
+def _untouched_sql() -> str:
+    # клиент не менялся после импорта: сам не регистрировался в боте, нет имени из BILLZ, нет синхронизации
+    return ("source='import' AND lang IS NULL AND last_name IS NULL AND billz_id IS NULL "
+            "AND billz_synced IS NULL AND (tier IS NULL OR tier='bronza')")
+
+
+def list_imports(limit: int = 40) -> list:
+    """Журнал импортов: новые сверху. live — сколько добавленных клиентов ещё можно убрать."""
+    with db() as c:
+        rows = c.execute("SELECT * FROM client_imports ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            live = c.execute(
+                f"SELECT COUNT(*) FROM client_import_rows ir JOIN clients c ON c.user_id = ir.user_id "
+                f"WHERE ir.import_id=? AND ir.action='added' AND {_untouched_sql()}", (r["id"],)).fetchone()[0]
+            out.append({"id": r["id"], "at": r["at"], "filename": r["filename"] or "без имени файла",
+                        "total": r["total"], "added": r["added"], "updated": r["updated"],
+                        "existing": r["existing"], "bad": r["bad"], "undone_at": r["undone_at"],
+                        "live": live, "note": r["note"] or ""})
+    return out
+
+
+def undo_import(import_id: int, dry: bool = False) -> dict:
+    """Отменить импорт: удалить клиентов, которых он добавил, и вернуть старые номера.
+    Клиентов, которые уже сами зарегистрировались или связаны с BILLZ, не трогаем — считаем отдельно.
+    dry=True — только посчитать, без изменений."""
+    with db() as c:
+        r = c.execute("SELECT * FROM client_imports WHERE id=?", (import_id,)).fetchone()
+        if not r:
+            return {"ok": False, "msg": "Импорт не найден"}
+        if r["undone_at"]:
+            return {"ok": False, "msg": "Этот импорт уже отменён"}
+        added = c.execute("SELECT user_id FROM client_import_rows WHERE import_id=? AND action='added'",
+                          (import_id,)).fetchall()
+        ids = [x["user_id"] for x in added]
+        removable = c.execute(
+            f"SELECT COUNT(*) FROM clients WHERE user_id IN (SELECT user_id FROM client_import_rows "
+            f"WHERE import_id=? AND action='added') AND {_untouched_sql()}", (import_id,)).fetchone()[0]
+        kept = len(ids) - removable
+        phones = c.execute("SELECT COUNT(*) FROM client_import_rows WHERE import_id=? AND action='phone'",
+                           (import_id,)).fetchone()[0]
+        if dry:
+            return {"ok": True, "dry": True, "remove": removable, "kept": kept, "phones": phones}
+        c.execute(f"DELETE FROM clients WHERE user_id IN (SELECT user_id FROM client_import_rows "
+                  f"WHERE import_id=? AND action='added') AND {_untouched_sql()}", (import_id,))
+        c.execute("UPDATE clients SET phone=(SELECT old_phone FROM client_import_rows ir "
+                  "WHERE ir.import_id=? AND ir.action='phone' AND ir.user_id=clients.user_id) "
+                  "WHERE user_id IN (SELECT user_id FROM client_import_rows WHERE import_id=? AND action='phone')",
+                  (import_id, import_id))
+        c.execute("UPDATE client_imports SET undone_at=? WHERE id=?", (now().strftime(FMT), import_id))
+    return {"ok": True, "dry": False, "removed": removable, "kept": kept, "phones": phones,
+            "msg": f"Импорт отменён: удалено {removable}, оставлено {kept} (уже пользуются ботом или связаны с BILLZ)"}
+
+
+def adopt_legacy_imports() -> None:
+    """Однократно: клиенты, добавленные импортом до появления журнала, попадают в журнал
+    группами по минуте добавления — чтобы их тоже можно было увидеть и отменить."""
+    with db() as c:
+        groups = c.execute(
+            "SELECT substr(created_at, 1, 16) AS m, COUNT(*) AS n FROM clients "
+            "WHERE source='import' AND user_id NOT IN (SELECT user_id FROM client_import_rows) "
+            "GROUP BY m ORDER BY m").fetchall()
+        for g in groups:
+            cur = c.execute("INSERT INTO client_imports(at, filename, total, added, updated, existing, bad, note) "
+                            "VALUES(?, ?, ?, ?, 0, 0, 0, ?)",
+                            (g["m"] + ":00", "импорт до журнала", g["n"], g["n"], "создан автоматически"))
+            c.execute("INSERT INTO client_import_rows(import_id, user_id, action, old_phone) "
+                      "SELECT ?, user_id, 'added', NULL FROM clients WHERE source='import' AND substr(created_at,1,16)=? "
+                      "AND user_id NOT IN (SELECT user_id FROM client_import_rows)", (cur.lastrowid, g["m"]))
 
 
 def save_client(uid: int, phone: str = None, first_name: str = "", username: str = "") -> bool:

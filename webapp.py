@@ -1330,11 +1330,24 @@ def api_import_clients(uid, data):
             return jsonify(ok=False, msg=f"Не удалось прочитать Excel: {e}")
     if len(text) > 3_000_000:
         return jsonify(ok=False, msg="Файл слишком большой.")
-    r = core.import_clients(text)
+    r = core.import_clients(text, str(data.get("name") or ""), uid)
     msg = f"📥 Добавлено: {r['added']} · уже были: {r['existing']}"
     if r["bad_count"]:
         msg += f"\nНе понял строк: {r['bad_count']} (например: {r['bad'][0]})"
     return jsonify(ok=True, msg=msg, **r)
+
+
+@app.post("/api/import_list")
+@need_user(admin=True)
+def api_import_list(uid, data):
+    return jsonify(ok=True, items=core.list_imports())
+
+
+@app.post("/api/import_undo")
+@need_user(admin=True)
+def api_import_undo(uid, data):
+    r = core.undo_import(int(data.get("id") or 0), dry=bool(data.get("dry")))
+    return jsonify(**r)
 
 
 @app.post("/api/client_card")
@@ -2734,6 +2747,7 @@ PAGE = r"""<!doctype html>
           <button class="btn btn-main" style="width:100%" id="imp-go">Загрузить</button>
         </div>
       </details>
+      <button class="btn btn-soft" style="width:100%;margin:0 0 10px" id="imp-log">📋 Журнал импортов (что загружено и отмена)</button>
       <button class="btn btn-soft" style="width:100%;margin:0 0 10px" id="exp-go">📤 Выгрузить ID клиентов бота (файл)</button>
       <input id="cl-search" placeholder="Поиск: имя или номер">
       <div id="cl-list"></div>
@@ -5089,6 +5103,7 @@ async function loadClients(more = false) {
     action("/api/set_tier", {store_id: s.dataset.stier, tier: s.value}).then(() => loadClients()));
 }
 let bzLoaded = 0;
+let impName = "";
 let impXlsx = null;  // Excel-файл (.xlsx) читает сервер
 $("imp-file").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -5097,14 +5112,38 @@ $("imp-file").onchange = async e => {
     impXlsx = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(f); });
     $("imp-text").value = `📊 Excel: ${f.name} — нажмите «Загрузить»`;
   } else { impXlsx = null; $("imp-text").value = await f.text(); }
+  impName = f.name;
   e.target.value = "";
   toast(`Файл «${f.name}» выбран — нажмите «Загрузить»`);
 };
 $("imp-text").oninput = () => { impXlsx = null; };
+function fmtDT(v) { return v ? String(v).slice(0, 16).split(" ").join(" ").replace(/^(\d{4})-(\d{2})-(\d{2})/, "$3.$2.$1") : "—"; }
+async function openImports() {
+  invSheet(`<h3>📋 Журнал импортов</h3><div class="hint" style="font-size:12.5px;margin-bottom:10px">Каждый загруженный файл — отдельной строкой. «Отменить» убирает только тех клиентов, которых добавил этот файл и которые ещё не пользуются ботом.</div><div id="imp-list"><div class="hint">⏳ Загружаю…</div></div>`);
+  let r; try { r = await api("/api/import_list", {}); } catch (e) { $("imp-list").innerHTML = `<div class="hint">${esc(e.message)}</div>`; return; }
+  if (!r.items.length) { $("imp-list").innerHTML = `<div class="hint">Импортов пока не было.</div>`; return; }
+  $("imp-list").innerHTML = r.items.map(x => `<div class="card" style="padding:12px;margin-bottom:8px">
+    <div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:14px;word-break:break-all">${esc(x.filename)}</b><span class="hint" style="font-size:12px;white-space:nowrap">${esc(fmtDT(x.at))}</span></div>
+    <div class="hint" style="font-size:12.5px;margin:6px 0">Строк: ${x.total} · добавлено: ${x.added}${x.updated ? " · номер дополнен: " + x.updated : ""} · уже были: ${x.existing}${x.bad ? " · не понято: " + x.bad : ""}</div>
+    ${x.undone_at ? `<div class="hint" style="font-size:12.5px;color:#e57373">↩️ Отменён ${esc(fmtDT(x.undone_at))}</div>`
+      : x.live ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" data-undo="${x.id}">↩️ Отменить импорт (удалить ${x.live})</button>`
+      : `<div class="hint" style="font-size:12.5px">Удалять нечего: все клиенты уже пользуются ботом или связаны с BILLZ.</div>`}
+  </div>`).join("");
+  document.querySelectorAll("[data-undo]").forEach(b => b.onclick = async () => {
+    const id = +b.dataset.undo;
+    let d; try { d = await api("/api/import_undo", {id, dry: true}); } catch (e) { return toast(e.message); }
+    tg.showConfirm(`Удалить ${d.remove} клиентов из этого импорта?\nОставим: ${d.kept} (уже пользуются ботом или связаны с BILLZ).`, async ok => {
+      if (!ok) return;
+      try { const r2 = await api("/api/import_undo", {id}); toast(r2.msg || "Готово"); if (r2.ok) { loadClients(); openImports(); } }
+      catch (e) { toast(e.message); }
+    });
+  });
+}
+$("imp-log").onclick = () => openImports();
 $("imp-go").onclick = async () => {
   const text = $("imp-text").value.trim(); if (!text && !impXlsx) return toast("Выберите файл или вставьте список ID");
-  try { const r = await api("/api/import_clients", impXlsx ? {xlsx: impXlsx} : {text}); toast(r.msg);
-    if (r.ok) { $("imp-text").value = ""; impXlsx = null; loadClients(); load(); } }
+  try { const r = await api("/api/import_clients", Object.assign(impXlsx ? {xlsx: impXlsx} : {text}, {name: impName})); toast(r.msg);
+    if (r.ok) { $("imp-text").value = ""; impXlsx = null; impName = ""; loadClients(); load(); } }
   catch (e) { toast(e.message); }
 };
 /* ---------- карточка клиента ---------- */
