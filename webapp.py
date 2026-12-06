@@ -1954,6 +1954,10 @@ PAGE = r"""<!doctype html>
 <title>Личный кабинет</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-ext-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-ext-wght-normal.woff2) format("woff2"); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-wght-normal.woff2) format("woff2"); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-ext-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-ext-wght-normal.woff2) format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-wght-normal.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
   :root {
     --bg: #0d0e1c; --card: #171a2e; --card2: #1e2140; --line: rgba(255,255,255,.07);
     --text: #f4f5ff; --hint: #9a9fbd; --accent: #7c5cff; --accent2: #5b8cff;
@@ -2392,7 +2396,7 @@ PAGE = r"""<!doctype html>
   select, input, textarea { background: rgba(var(--wr, 255,255,255),.045); border-color: var(--line); }
   select:focus, input:focus, textarea:focus { border-color: rgba(var(--ebr, 167,139,250),.7); }
   .seg { background: rgba(var(--wr, 255,255,255),.04); border-color: var(--line); border-radius: 16px; }
-  .seg button.on { background: linear-gradient(135deg, var(--eb, #8b5cf6), var(--eb, #6d28d9)); color: var(--et, #fff); box-shadow: 0 4px 14px rgba(var(--ebr, 124,58,237),.4); }
+  .seg button.on { background: linear-gradient(135deg, var(--eb, #8b5cf6), var(--eb, #6d28d9)); color: var(--on-t, #fff); box-shadow: 0 4px 14px rgba(var(--ebr, 124,58,237),.4); }
   .quick button.on, .plans button.on, .lvl-btns button.on, .ltabs button.on { border-color: var(--eb, #a78bfa); background: rgba(var(--ebr, 139,92,246),.22); }
   .s1, .s2, .s3 { background: var(--glass); }
   .stat { border-radius: 20px; }
@@ -2444,7 +2448,7 @@ PAGE = r"""<!doctype html>
   .crm-item { display: flex; gap: 12px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
   .crm-item:last-child { border-bottom: 0; }
   .crm-ava { width: 46px; height: 46px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 17px; background: linear-gradient(150deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); color: var(--et, #fff); }
+    font-weight: 800; font-size: 17px; background: linear-gradient(150deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); color: var(--on-t, #fff); }
   .crm-item .mid { flex: 1; min-width: 0; }
   .crm-ava { position: relative; overflow: hidden; }
   .crm-ava img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -2494,7 +2498,7 @@ PAGE = r"""<!doctype html>
   .crm-msg img, .crm-msg video { max-width: 100%; border-radius: 12px; display: block; margin-bottom: 4px; }
   .crm-msg audio { width: 230px; max-width: 100%; }
   .vp { display: flex; align-items: center; gap: 10px; width: 250px; max-width: 100%; padding: 4px 0 2px; }
-  .vp-btn { width: 42px; height: 42px; flex: none; border-radius: 50%; border: 0; font-size: 16px; color: var(--et, #fff); padding-left: 3px;
+  .vp-btn { width: 42px; height: 42px; flex: none; border-radius: 50%; border: 0; font-size: 16px; color: var(--on-t, #fff); padding-left: 3px;
     background: linear-gradient(150deg, var(--eb, #a78bfa), var(--eb, #7c3aed)); box-shadow: 0 4px 14px rgba(var(--ebr, 124,58,237),.45); }
   .crm-msg.out .vp-btn { background: #fff; color: var(--ea, #6d28d9); }
   .vp-btn.on { padding-left: 0; }
@@ -2523,7 +2527,7 @@ PAGE = r"""<!doctype html>
     padding: 8px 4px; font-size: 16px; line-height: 1.35; font-family: inherit; color: inherit; }
   .crm-ib { width: 38px; height: 38px; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center;
     font-size: 19px; background: rgba(var(--wr, 255,255,255),.06); border: 0; color: inherit; cursor: pointer; }
-  .crm-send { width: 42px; height: 42px; flex: none; border-radius: 50%; border: 0; color: var(--et, #fff); font-size: 18px;
+  .crm-send { width: 42px; height: 42px; flex: none; border-radius: 50%; border: 0; color: var(--on-t, #fff); font-size: 18px;
     background: linear-gradient(150deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); }
   .crm-send:disabled { opacity: .5; }
   .crm-recbar { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line);
@@ -2635,7 +2639,7 @@ PAGE = r"""<!doctype html>
     display: flex; align-items: center; justify-content: center; font-size: 24px; background: rgba(var(--wr, 255,255,255),.04); }
   .cat-info { flex: 1; min-width: 0; } .cat-info b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cat-price { color: var(--ea, #b9a2ff); font-weight: 700; margin: 2px 0; }
-  .cat-add { width: 44px; height: 44px; border-radius: 14px; border: 0; background: var(--eb, #8b5cf6); color: var(--et, #fff); font-size: 22px; }
+  .cat-add { width: 44px; height: 44px; border-radius: 14px; border: 0; background: var(--eb, #8b5cf6); color: var(--on-t, #fff); font-size: 22px; }
   .cat-cart { position: sticky; bottom: 96px; width: 100%; padding: 16px; border-radius: 20px; font-size: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
   .qty { display: flex; align-items: center; gap: 8px; } .qty span { min-width: 18px; text-align: center; font-weight: 700; }
   .qty button { width: 34px; height: 34px; border-radius: 12px; border: 1px solid var(--line); background: rgba(var(--wr, 255,255,255),.06); color: inherit; font-size: 18px; }
@@ -2695,7 +2699,7 @@ PAGE = r"""<!doctype html>
   .cl-stats .card b { font-size: 19px; display: block; margin-top: 4px; }
   .cl-stats + .card, .cl-stats + .chips { margin-top: 10px; }
   .cl-ava { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 8px; display: grid; place-items: center; font-size: 28px; font-weight: 800;
-    background: linear-gradient(135deg, var(--eb, #8b5cf6), #6366f1); color: var(--et, #fff); }
+    background: linear-gradient(135deg, var(--eb, #8b5cf6), #6366f1); color: var(--on-t, #fff); }
   .rp-bar { margin-top: 10px; font-size: 13.5px; }
   .rp-bar i { display: block; height: 6px; border-radius: 6px; margin-top: 5px; background: linear-gradient(90deg, var(--eb, #8b5cf6), #60a5fa); }
   /* ERP: продажи */
@@ -2779,7 +2783,7 @@ PAGE = r"""<!doctype html>
   .sell2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; align-items: start; }
   .sell2 #sell-r .bottom-bar { position: static; padding: 0; margin: 6px 0 0 !important; background: none !important; }
   .ds-logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 14px; }
-  .ds-logo span { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); display: grid; place-items: center; font-weight: 800; color: var(--et, #fff); }
+  .ds-logo span { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); display: grid; place-items: center; font-weight: 800; color: var(--on-t, #fff); }
   .ds-logo b { font-size: 16px; letter-spacing: .12em; }
   .ds-nav { flex: 1; }
   .ds-g { margin-top: 4px; }
@@ -2793,10 +2797,10 @@ PAGE = r"""<!doctype html>
   #erp-side .ds-items button[data-dk] { display: block; width: 100%; text-align: left; background: none; border: 0; color: rgba(var(--wr, 255,255,255),.82); font: inherit;
     font-size: 15px; padding: 9px 12px 9px 46px; border-radius: 10px; cursor: pointer; }
   #erp-side button[data-dk]:hover { background: rgba(var(--wr, 255,255,255),.06); }
-  #erp-side button[data-dk].on { background: rgba(var(--ebr, 139,92,246),.32); color: var(--et, #fff); font-weight: 600; }
+  #erp-side button[data-dk].on { background: rgba(var(--ebr, 139,92,246),.32); color: var(--on-t, #fff); font-weight: 600; }
   .ds-me { display: flex; gap: 10px; align-items: center; padding: 14px 8px 4px; border-top: .5px solid rgba(var(--wr, 255,255,255),.08); cursor: pointer; }
   .ds-me b { display: block; font-size: 13.5px; } .ds-me span { font-size: 12px; color: var(--hint); }
-  .ds-ava { width: 36px; height: 36px; flex: none; border-radius: 50%; background: linear-gradient(135deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); display: grid; place-items: center; font-weight: 700; color: var(--et, #fff); }
+  .ds-ava { width: 36px; height: 36px; flex: none; border-radius: 50%; background: linear-gradient(135deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); display: grid; place-items: center; font-weight: 700; color: var(--on-t, #fff); }
   .ds-out { background: none; border: 0; color: var(--hint); font: inherit; font-size: 13px; text-align: left; padding: 8px 12px; cursor: pointer; }
   /* главная — в две колонки, период и точки сверху */
   body.erp-desk[data-stab="home"] #shop-body { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; align-items: start; }
@@ -2826,7 +2830,7 @@ PAGE = r"""<!doctype html>
   .dk-tbl input[type=checkbox], .dk-tbl th input[type=checkbox] { width: 17px !important; height: 17px; margin: 0 !important; padding: 0 !important; accent-color: var(--ea, #8b5cf6); cursor: pointer; }
   .dk-pq { display: inline-flex; align-items: center; gap: 6px; }
   body.erp-ui #view-shop .dk-pq input { width: 58px; margin: 0; padding: 7px 6px; text-align: center; border-radius: 10px; }
-  .dk-pq button { border: 0; border-radius: 10px; padding: 7px 11px; background: rgba(var(--ebr, 139,92,246),.35); color: var(--et, #fff); cursor: pointer; font-size: 15px; }
+  .dk-pq button { border: 0; border-radius: 10px; padding: 7px 11px; background: rgba(var(--ebr, 139,92,246),.35); color: var(--on-t, #fff); cursor: pointer; font-size: 15px; }
   .dk-pq button:hover { background: rgba(var(--ebr, 139,92,246),.6); }
   .dk-tbl .cat-add { width: 34px; height: 34px; font-size: 18px; border-radius: 10px; }
   body.erp-desk .bottom-bar { position: static; background: none; margin-top: 12px; }
@@ -2861,13 +2865,13 @@ PAGE = r"""<!doctype html>
   body.erp-ui #view-shop input:focus, body.erp-ui .sheet input:focus, body.erp-ui .sheet textarea:focus { box-shadow: 0 0 0 2px rgba(var(--ebr, 155,116,255),.7); outline: none; }
   body.erp-ui .seg { background: rgba(118,118,128,.24); border: 0; border-radius: 10px; padding: 2px; }
   body.erp-ui .seg button { border-radius: 8px; padding: 8px 6px; font-weight: 600; font-size: 13.5px; color: rgba(var(--lr, 235,235,245),.85); transition: background .25s, color .25s; }
-  body.erp-ui .seg button.on { background: var(--eb, #7c3aed); color: var(--et, #fff); box-shadow: 0 3px 8px rgba(0,0,0,.3), inset 0 .5px 0 rgba(var(--wr, 255,255,255),.25); }
+  body.erp-ui .seg button.on { background: var(--eb, #7c3aed); color: var(--on-t, #fff); box-shadow: 0 3px 8px rgba(0,0,0,.3), inset 0 .5px 0 rgba(var(--wr, 255,255,255),.25); }
   body.erp-ui .chips button { border: 0; background: rgba(118,118,128,.22); font-weight: 600; padding: 8px 14px; }
-  body.erp-ui .chips button.on { background: var(--eb, #7c3aed); color: var(--et, #fff); }
+  body.erp-ui .chips button.on { background: var(--eb, #7c3aed); color: var(--on-t, #fff); }
   /* строки как в «Настройках» iPhone: цветной квадрат-иконка, название, серое значение и › */
   body.erp-ui .row-btn { padding: 14px 16px !important; gap: 14px; margin-bottom: 8px; }
   body.erp-ui .ri, body.erp-ui .mod-h span { width: 32px !important; height: 32px !important; border-radius: 9px; display: grid !important; place-items: center;
-    background: linear-gradient(180deg, var(--eb, #9b74ff), var(--eb, #6d28d9)); color: var(--et, #fff); font-size: 17px; flex: none; box-shadow: inset 0 .5px 0 rgba(var(--wr, 255,255,255),.35); }
+    background: linear-gradient(180deg, var(--eb, #9b74ff), var(--eb, #6d28d9)); color: var(--on-t, #fff); font-size: 17px; flex: none; box-shadow: inset 0 .5px 0 rgba(var(--wr, 255,255,255),.35); }
   body.erp-ui .ri svg, body.erp-ui .mod-h span svg { width: 19px; height: 19px; }
   body.erp-ui .row-btn .rt b { font-size: 16px; font-weight: 600; }
   body.erp-ui .row-btn .rt span { color: rgba(var(--lr, 235,235,245),.6); font-weight: 500; }
@@ -2886,12 +2890,12 @@ PAGE = r"""<!doctype html>
     background: rgba(var(--ebr, 155,116,255),.2); color: var(--ea, #c4b5fd); font-size: 22px; }
   body.erp-ui .pay-tile .pi svg { width: 23px; height: 23px; }
   body.erp-ui .pay-tile.on { border-color: var(--eb, #9b74ff) !important; background: rgba(var(--ebr, 124,58,237),.22) !important; box-shadow: 0 0 0 3px rgba(var(--ebr, 124,58,237),.18); }
-  body.erp-ui .pay-tile.on .pi { background: linear-gradient(180deg, var(--eb, #9b74ff), var(--eb, #6d28d9)); color: var(--et, #fff); }
+  body.erp-ui .pay-tile.on .pi { background: linear-gradient(180deg, var(--eb, #9b74ff), var(--eb, #6d28d9)); color: var(--on-t, #fff); }
   /* нижняя панель — стекло, как на iPhone */
   body.erp-ui #shop-nav { background: rgba(22,18,40,.62); border: .5px solid rgba(var(--wr, 255,255,255),.1); border-radius: 28px;
     -webkit-backdrop-filter: saturate(180%) blur(30px); backdrop-filter: saturate(180%) blur(30px); box-shadow: 0 10px 30px rgba(0,0,0,.45); padding: 6px; }
   body.erp-ui #shop-nav button { color: rgba(var(--lr, 235,235,245),.55); font-size: 10.5px; font-weight: 600; border-radius: 22px; padding: 7px 2px 6px; transition: color .2s, background .2s; }
-  body.erp-ui #shop-nav button.on { color: var(--et, #fff); background: rgba(var(--ebr, 124,58,237),.32); }
+  body.erp-ui #shop-nav button.on { color: var(--on-t, #fff); background: rgba(var(--ebr, 124,58,237),.32); }
   body.erp-ui #shop-nav button.on svg { filter: none; }
   body.erp-ui #shop-nav svg { width: 25px; height: 25px; }
   /* окна снизу — как на iPhone: «ручка» сверху, стекло, плавный выезд */
@@ -2961,7 +2965,7 @@ PAGE = r"""<!doctype html>
   .rg-chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 10px; padding: 0 16px 4px; scrollbar-width: none; }
   .rg-chips::-webkit-scrollbar { display: none; }
   .rg-chips button { flex: none; padding: 9px 15px; border-radius: 20px; background: rgba(118,118,128,.2); color: var(--ea, #c4b5fd); font-weight: 600; font-size: 14.5px; }
-  .rg-chips button.on { background: linear-gradient(135deg, var(--eb, #8b5cf6), var(--eb, #6d28d9)); color: var(--et, #fff); }
+  .rg-chips button.on { background: linear-gradient(135deg, var(--eb, #8b5cf6), var(--eb, #6d28d9)); color: var(--on-t, #fff); }
   .rg-wd { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; color: var(--hint); font-size: 13px; font-weight: 600; padding: 6px 0; border-bottom: .5px solid var(--line); }
   .rg-scroll { height: 46vh; overflow-y: auto; -webkit-overflow-scrolling: touch; position: relative; }
   .rg-mt { font-weight: 700; font-size: 17px; padding: 14px 4px 8px; }
@@ -2970,7 +2974,7 @@ PAGE = r"""<!doctype html>
   .rg-grid button:disabled { color: rgba(var(--lr, 235,235,245),.22); }
   .rg-grid button.rt-today { color: var(--ea, #a78bfa); font-weight: 800; }
   .rg-grid button.rin { background: rgba(var(--ebr, 139,92,246),.28); }
-  .rg-grid button.rs, .rg-grid button.re { background: linear-gradient(135deg, var(--eb, #8b5cf6), var(--eb, #6d28d9)); color: var(--et, #fff); font-weight: 700; }
+  .rg-grid button.rs, .rg-grid button.re { background: linear-gradient(135deg, var(--eb, #8b5cf6), var(--eb, #6d28d9)); color: var(--on-t, #fff); font-weight: 700; }
   .rg-grid button.rs { border-radius: 22px 0 0 22px; } .rg-grid button.re { border-radius: 0 22px 22px 0; }
   .rg-grid button.rs.re { border-radius: 22px; }
   .rg-sel { text-align: center; color: var(--hint); font-size: 14px; font-weight: 600; margin: 10px 0 8px; }
@@ -3067,6 +3071,64 @@ PAGE = r"""<!doctype html>
   body.erp-ui .rp-bar i { background: var(--text) !important; }
   body.erp-ui .ei { display: inline-flex; width: 1.15em; height: 1.15em; vertical-align: -.2em; }
   body.erp-ui .ei svg { width: 100%; height: 100%; }
+  /* ===== ERP: ровно и плавно — один шрифт (Inter, встроен) на всех устройствах, сетка по центру, лёгкие анимации ===== */
+  body.erp-ui, body.erp-ui button, body.erp-ui input, body.erp-ui select, body.erp-ui textarea {
+    font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+    font-feature-settings: "cv11", "ss01", "tnum"; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
+  body.erp-ui { letter-spacing: -.011em; }
+  body.erp-ui .sh-title { font-size: 32px; font-weight: 650; letter-spacing: -.03em; line-height: 1.15; }
+  body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { font-weight: 600; letter-spacing: -.015em; }
+  body.erp-ui .big-sum, body.erp-ui .pad-sum { font-weight: 650; letter-spacing: -.03em; }
+  /* без размытия — оно и «тормозит» анимации */
+  body.erp-ui *, body.erp-ui *::before, body.erp-ui *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  body.erp-ui #shop-nav { background: var(--sheet) !important; }
+  /* анимации — только сдвиг и прозрачность, мягкое замедление (как в iPhone) */
+  body.erp-ui .btn, body.erp-ui button, body.erp-ui .card { transition: transform .22s cubic-bezier(.2,.8,.2,1), opacity .18s ease, background-color .18s ease, color .18s ease !important; }
+  body.erp-ui .btn:active, body.erp-ui button:active { transform: scale(.975); }
+  body.erp-ui .sheet { animation: erpSheet2 .34s cubic-bezier(.2,.9,.25,1) both !important; will-change: transform; }
+  body.erp-ui .sheet-bg:not(.hidden) { animation: erpFade .22s ease both; }
+  body.erp-desk .sheet { animation: erpPop .26s cubic-bezier(.2,.9,.25,1) both !important; }
+  @keyframes erpSheet2 { from { transform: translate3d(0, 28%, 0); opacity: .6; } to { transform: none; opacity: 1; } }
+  @keyframes erpPop { from { transform: translate3d(0, 14px, 0) scale(.985); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes erpFade { from { opacity: 0; } to { opacity: 1; } }
+  body.erp-ui #shop-body.anim > * { animation: erpIn .28s cubic-bezier(.2,.8,.2,1) both; }
+  @keyframes erpIn { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: none; } }
+  .dk-drawer .dk-in { animation: dkIn2 .3s cubic-bezier(.2,.9,.25,1) both !important; will-change: transform; }
+  @keyframes dkIn2 { from { transform: translate3d(48px, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+  .dk-modal .dk-in { animation: erpPop .24s cubic-bezier(.2,.9,.25,1) both; }
+  .dk-bg { animation: erpFade .2s ease both; }
+  @media (prefers-reduced-motion: reduce) { body.erp-ui * { animation: none !important; transition: none !important; } }
+  /* меню слева: раскрытие разделов — плавное, без полосы прокрутки */
+  body.erp-desk #erp-side { scrollbar-width: none; } body.erp-desk #erp-side::-webkit-scrollbar { display: none; }
+  .ds-items { display: grid !important; grid-template-rows: 0fr; transition: grid-template-rows .26s cubic-bezier(.2,.8,.2,1); padding: 0 !important; }
+  .ds-g.open .ds-items { grid-template-rows: 1fr; }
+  .ds-items > .ds-in { overflow: hidden; min-height: 0; } .ds-g.open .ds-items > .ds-in { padding: 2px 0 6px; }
+  .ds-ch { transition: transform .26s cubic-bezier(.2,.8,.2,1) !important; }
+  /* сетка на компьютере: содержимое по центру свободного места, одна ширина у заголовка и страницы */
+  body.erp-desk .wrap { padding: 30px 40px 48px !important; }
+  body.erp-desk #view-shop .sh-head, body.erp-desk #shop-body { max-width: 1180px !important; margin-left: auto !important; margin-right: auto !important; }
+  body.erp-desk[data-stab="home"] #view-shop .sh-head, body.erp-desk[data-stab="home"] #shop-body,
+  body.erp-desk[data-stab="catalog"] #view-shop .sh-head, body.erp-desk[data-stab="catalog"] #shop-body,
+  body.erp-desk[data-stab="sell"] #view-shop .sh-head, body.erp-desk[data-stab="sell"] #shop-body:has(> .sell2) { max-width: 1440px !important; }
+  body.erp-desk[data-stab="sell"] #shop-body:not(:has(> .sell2)) { max-width: 680px !important; }
+  body.erp-desk[data-stab="sell"]:not(:has(.sell2)) #view-shop .sh-head { max-width: 680px !important; }
+  body.erp-desk #view-shop .card { margin-bottom: 12px; }
+  body.erp-desk #shop-body .kv { padding: 13px 0; }
+  /* «Новая продажа»: две колонки одной высоты, низ на одной линии */
+  .sell2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; gap: 0 24px !important; align-items: stretch !important; }
+  #sell-l, #sell-r { display: flex; flex-direction: column; min-width: 0; }
+  #sell-l > .card { flex: 1; display: flex; flex-direction: column; justify-content: center; margin-bottom: 12px; }
+  #sell-r > .bottom-bar { margin-top: auto !important; padding-top: 0 !important; }
+  #sell-r > .card:first-child, #sell-l > .seg { min-height: 0; }
+  #sell-l > .seg { margin-bottom: 12px !important; }
+  #sell-r > .card:first-child { padding: 18px !important; }
+  body.erp-desk .numpad button { height: 72px; font-size: 26px; }
+  #sell-l > .card { justify-content: flex-start !important; }
+  #sell-l .numpad { flex: 1; grid-auto-rows: 1fr; } #sell-l .numpad button { height: auto !important; min-height: 64px; }
+  #sell-l .pad-sum { margin-top: 8px; }
+  body.erp-ui .dk-pq button { background: var(--card2) !important; color: var(--text) !important; }
+  body.erp-ui .dk-pq button:hover { background: var(--on-bg) !important; color: var(--on-t) !important; }
+  body.erp-ui .cat-add { background: var(--on-bg) !important; color: var(--on-t) !important; }
 </style>
 </head>
 <body>
@@ -6206,8 +6268,14 @@ function companyPicker(first) {
     window.scrollTo(0, 0);
   });
 }
+let shopScreen = "";
 function renderShop() {
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
+  const scr = document.body.dataset.stab + ":" + (shopSub === "client" ? shopCid : "") + ":" + (shopTab === "sell" ? cart.step : "");
+  if (scr !== shopScreen) {  // новый экран — мягкое появление; обновление того же экрана — без анимации
+    shopScreen = scr; const sb = $("shop-body"); sb.classList.remove("anim"); void sb.offsetWidth; sb.classList.add("anim");
+    clearTimeout(sb._an); sb._an = setTimeout(() => sb.classList.remove("anim"), 400);
+  }
   if (isDesk()) erpSide();
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title;
@@ -6358,12 +6426,25 @@ function sellDesk2() {
   if (cart.step === "amount") cart.step = "details";
   if (!$("sell-l")) $("shop-body").innerHTML = `<div class="sell2"><div id="sell-l"></div><div id="sell-r"></div></div>`;
   try { sellBox = "sell-l"; sellPad(); sellBox = "sell-r"; sellDetails(); } finally { sellBox = "shop-body"; }
+  sellDeskHead();
+}
+function sellDeskHead() {
   $("sh-title").textContent = "Новая продажа";
   const head = $("sh-head-btn"); head.style.visibility = shopS.drafts.length ? "visible" : "hidden";
   head.textContent = "⏸"; head.title = "Отложенные"; head.onclick = () => { shopTab = "menu"; shopSub = "drafts"; loadShop(); };
   if ($("pad-next")) $("pad-next").style.display = "none";
   if ($("pad-find")) $("pad-find").parentElement.style.gridTemplateColumns = "1fr";
   if ($("sd-pay")) $("sd-pay").disabled = !cartTotal();
+}
+const padPartsHTML = total => cart.parts.length ? cart.parts.map(sm).join(" + ") + " + … = " + sm(total) : (shopS.drafts.length ? `⏸ отложенных: ${shopS.drafts.length}` : "&nbsp;");
+function padRefresh() {  // ввод цифр: меняются только суммы, экран не перерисовывается (плавно)
+  const sum = document.querySelector(".pad-sum"), parts = document.querySelector(".pad-parts");
+  if (!sum || !parts || cart.view === "cart") return shopSell();
+  const total = cartTotal();
+  sum.innerHTML = `${sm(snum(cart.amount))} <small>UZS</small>`; parts.innerHTML = padPartsHTML(total);
+  const cv = document.querySelector('[data-cv="cart"]'); if (cv) cv.textContent = "Корзина" + (cartCount() ? " · " + cartCount() : "");
+  const nx = $("pad-next"); if (nx) { nx.disabled = !total; nx.textContent = total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"; }
+  if ($("sell-r")) { try { sellBox = "sell-r"; sellDetails(); } finally { sellBox = "shop-body"; } sellDeskHead(); }
 }
 const sellDeskOn = () => isDesk() && sellBox === "shop-body" && (cart.step === "amount" || cart.step === "details");
 function padKey(k) {
@@ -6379,7 +6460,7 @@ document.addEventListener("keydown", e => {  // цифры, Backspace, «+», En
   if (!k) return;
   e.preventDefault();
   if (k === "enter") { const b = $("sd-pay") || $("pad-next"); if (b && !b.disabled) b.click(); return; }
-  padKey(k); shopSell();
+  padKey(k); padRefresh();
 });
 function shopSell() {
   if (sellDeskOn()) return sellDesk2();
@@ -6424,14 +6505,14 @@ function sellPad() {
   }
   $(sellBox).innerHTML = tabs + `<div class="card">
       <div class="pad-sum">${sm(snum(cart.amount))} <small>UZS</small></div>
-      <div class="pad-parts">${cart.parts.length ? cart.parts.map(sm).join(" + ") + " + … = " + sm(total) : (shopS.drafts.length ? `⏸ отложенных: ${shopS.drafts.length}` : "&nbsp;")}</div>
+      <div class="pad-parts">${padPartsHTML(total)}</div>
       <div class="numpad">${["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0", "⌫"].map(k =>
         `<button data-k="${k}" class="${k === "+" || k === "⌫" ? "fn" : ""}">${k}</button>`).join("")}</div>
       ${cart.items.length ? `<div class="hint" style="text-align:center;font-size:13px;margin-top:10px">🛒 товары: ${cart.items.length} на ${sm(cartItemsSum())} UZS</div>` : ""}</div>` + foot;
   document.querySelectorAll("[data-k]").forEach(b => b.onclick = () => {
     padKey(b.dataset.k);
     if (tg.HapticFeedback && tg.HapticFeedback.selectionChanged) tg.HapticFeedback.selectionChanged();
-    shopSell();
+    padRefresh();
   });
   bindFoot();
 }
@@ -6455,7 +6536,7 @@ function erpSide() {
     items = items.filter(Boolean); if (!items.length) return "";
     const here = items.some(x => x.includes('class="on"')), on = here || open.includes(t);
     return `<div class="ds-g ${on ? "open" : ""}"><button class="ds-h ${here ? "here" : ""}" data-dg="${t}"><span class="ds-i">${ERP_ICONS[ic]}</span><span class="ds-t">${t}</span><span class="ds-ch">›</span></button>
-      <div class="ds-items">${items.join("")}</div></div>`; };
+      <div class="ds-items"><div class="ds-in">${items.join("")}</div></div></div>`; };
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
   el.innerHTML = `<div class="ds-logo"><span>R</span><b>RADI ERP</b></div>
     <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
