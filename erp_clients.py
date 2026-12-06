@@ -268,6 +268,37 @@ def apply_pending_tiers() -> None:
             logging.exception("erp tier apply")
 
 
+_SRCH_JUNK = re.compile(r"[\s'`ʻʼ‘’\-+().,/№#]+")
+
+
+def _norm(t: str) -> str:
+    return _SRCH_JUNK.sub(" ", str(t or "").lower()).strip()
+
+
+def _hit(q: str, r: dict, extra: str, tbot, tstore) -> bool:
+    """Поиск клиента по всему: имя (и цифры в нём), оба телефона (любая часть), заметки, № чека / договора,
+    статус, менеджер. Регистр, пробелы и знаки не важны; слова можно смешивать: «iqboloy 4358»."""
+    try:
+        k = _tier_of(r, tbot, tstore) or ""
+        tier = f"{k} {tier_info(k)['title']}" if k else ""
+    except Exception:  # noqa: BLE001
+        tier = ""
+    phones = " ".join("".join(ch for ch in str(r.get(k) or "") if ch.isdigit()) for k in ("phone", "phone2"))
+    hay = _norm(" ".join([r.get("name") or "", phones, r.get("note") or "", r.get("billz_id") or "", r.get("birth") or "",
+                          tier, manager_name(r.get("manager_id")) or "", extra]))
+    qn = _norm(q)
+    if not qn:
+        return True
+    if all(w in hay for w in qn.split()):
+        return True
+    flat, qf = hay.replace(" ", ""), qn.replace(" ", "")
+    if len(qf) >= 3 and qf in flat:  # «iqboloy soliyeva» = «iqboloysoliyeva», «90 123 45 67» = «901234567»
+        return True
+    digits = "".join(ch for ch in qn if ch.isdigit())
+    words = [w for w in qn.split() if not w.isdigit()]
+    return len(digits) >= 3 and digits in phones and all(w in hay for w in words)
+
+
 def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False) -> dict:
     q = str(q or "").strip().lower()
     digits = "".join(ch for ch in q if ch.isdigit())
@@ -289,6 +320,13 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         rows = [dict(r) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC")]
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
         tbot, tstore = _tier_maps(c)
+        hay_extra = {}
+        if q:  # заметки и номера чеков / договоров — тоже ищутся
+            for n in c.execute("SELECT client_id, text FROM shop_client_notes"):
+                hay_extra[n[0]] = hay_extra.get(n[0], "") + " " + (n[1] or "")
+            for s in sales:
+                hay_extra[s["client_id"]] = (hay_extra.get(s["client_id"], "") + f" #{s['id']} {s['id']} "
+                                             f"{s.get('contract') or ''} {s.get('note') or ''}")
     owner = _owner_view(uid)
     out = []
     for r in rows:
@@ -297,16 +335,8 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             continue
         if not owner and not a and r["id"] not in my:
             continue
-        if q:
-            words = [w for w in q.split() if not w.isdigit()]
-            ph = "".join(ch for ch in (r["phone"] or "") if ch.isdigit())
-            name = (r["name"] or "").lower()
-            if len(digits) >= 3 and digits not in ph:
-                continue
-            if words and not all(w in name for w in words):
-                continue
-            if len(digits) < 3 and not words:
-                continue
+        if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
+            continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
                     "manager": manager_name(r.get("manager_id")), "tier": _tier_of(r, tbot, tstore),

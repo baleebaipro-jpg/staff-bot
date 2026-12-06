@@ -3811,7 +3811,7 @@ function radiBack() {
     const sb = document.getElementById("sheet-bg");
     if (sb && !sb.classList.contains("hidden")) { sb.classList.add("hidden"); return true; }
     if (view === "shop") {
-      if (shopTab === "sell" && cart.step !== "amount") { cart.step = cart.step === "pay" ? "details" : "amount"; shopSell(); return true; }
+      if (shopTab === "sell" && cart.step !== "amount" && !(cart.step === "details" && sellDeskOn())) { cart.step = cart.step === "details" ? "amount" : "details"; shopSell(); return true; }
       if (shopTab === "menu" && shopSub) { shopSub = shopSub === "client" && shopSubPrev ? shopSubPrev : null; shopSubPrev = null; renderShop(); return true; }
       if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
       if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
@@ -3820,6 +3820,38 @@ function radiBack() {
   } catch (e) {}
   return false;
 }
+
+/* Можно ли сделать шаг «назад» внутри кабинета (то же, что radiBack, но ничего не меняет). */
+function radiCanBack() {
+  try {
+    if (!document.getElementById("rec").classList.contains("hidden")) return true;
+    const bg = document.getElementById("inv-sheet-bg"), sb = document.getElementById("sheet-bg");
+    if ((bg && !bg.classList.contains("hidden")) || (sb && !sb.classList.contains("hidden"))) return true;
+    if (view === "shop") {
+      if (shopTab === "sell" && cart.step !== "amount" && !(cart.step === "details" && sellDeskOn())) return true;
+      if (shopTab === "menu" && shopSub) return true;
+      if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) return true;
+      if (ERP_APP) return false;
+    }
+    return view in SUBPAGES;
+  } catch (e) { return false; }
+}
+/* Кнопка «Назад» браузера (мышь, Android, Alt+←): шаг назад внутри кабинета, а не уход с сайта.
+   Пока есть куда вернуться — держим одну «запасную» запись в истории; «Назад» её снимает → radiBack() → ставим снова.
+   На самом первом экране записи нет — «Назад» уходит с сайта как обычно. В Telegram и в приложении не нужно. */
+const backTrap = (function () {
+  const on = IS_APP && !!(window.history && history.pushState);
+  let armed = false;
+  function sync() {
+    if (!on || armed || !radiCanBack()) return;
+    try { history.pushState({radiBack: 1}, ""); armed = true; } catch (e) {}
+  }
+  if (on) {
+    window.addEventListener("popstate", () => { armed = false; if (radiBack()) setTimeout(sync, 0); else history.back(); });
+    ["click", "keyup", "change"].forEach(ev => document.addEventListener(ev, () => setTimeout(sync, 60), true));
+  }
+  return {sync};
+})();
 
 /* Свайп от левого края вправо = «назад» (как в мини-приложении BotFather) */
 (function edgeSwipeBack() {
@@ -4061,6 +4093,7 @@ function show(v, refresh = false) {
     if (v === "receipts") { renderRcForm(); loadReceipts(); }
   }
   applyAppSections();
+  setTimeout(backTrap.sync, 0);
 }
 tg.BackButton.onClick(() => { if (!radiBack()) show(SUBPAGES[view] || "me"); });
 
@@ -6282,6 +6315,7 @@ function renderShop() {
   $("shop-sub").innerHTML = (coT ? `<b class="co-sw">${esc(coT)}${shopS.companies.length > 1 ? " ▾" : ""}</b> · ` : "")
     + esc(`${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все филиалы"}`);
   $("shop-sub").onclick = shopS.companies && shopS.companies.length > 1 ? () => companyPicker(false) : null;
+  setTimeout(backTrap.sync, 0);
   if (shopTab === "home") return shopHome();
   if (shopTab === "sell") return shopSell();
   if (shopTab === "list") return shopList();
@@ -7175,7 +7209,7 @@ async function shopCompanyPage() {
 let cliMine = false;
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
-  if (!more) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск клиентов: имя или номер" value="${esc(cliQ)}" style="margin:0"></div>
+  if (!more) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0"></div>
     <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients") return;
