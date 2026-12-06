@@ -356,6 +356,29 @@ def set_login(uid: int, login: str, password: str):
     return True, f"{core.name(uid)}: логин и пароль сохранены"
 
 
+def my_login(uid: int) -> str:
+    with core.db() as c:
+        r = c.execute("SELECT login FROM shop_logins WHERE user_id=?", (uid,)).fetchone()
+    return r["login"] if r else ""
+
+
+def change_my_password(uid: int, old: str, new: str):
+    """Сотрудник сам меняет свой пароль (нужен старый). Логин задаёт владелец."""
+    new = str(new or "")
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_logins WHERE user_id=?", (uid,)).fetchone()
+        if not r:
+            return False, "У вас нет входа по логину и паролю — его даёт руководитель."
+        if not hmac.compare_digest(_hash(str(old or ""), r["salt"]), r["hash"]):
+            return False, "Старый пароль неверный."
+        if len(new) < 6:
+            return False, "Новый пароль — не короче 6 символов."
+        salt = secrets.token_hex(16)
+        c.execute("UPDATE shop_logins SET salt=?, hash=?, fails=0, locked_until=NULL, set_at=? WHERE user_id=?",
+                  (salt, _hash(new, salt), core.now().strftime(core.FMT), uid))
+    return True, "🔑 Пароль изменён"
+
+
 def check_login(login: str, password: str):
     """(uid, None) — верно; (None, текст ошибки) — нет."""
     login = str(login or "").strip().lower()
@@ -715,6 +738,12 @@ def create_sale(uid: int, d: dict):
         return False, "Выберите продавца.", None
     # точка — магазин продавца; не указан — магазин кассира; иначе «Основной магазин» (первая активная точка)
     point_id = staff_row(seller).get("point_id") or me.get("point_id")
+    if not point_id and d.get("point_id"):  # руководитель выбрал магазин («Сменить магазин»)
+        try:
+            pid = int(d.get("point_id"))
+            point_id = pid if any(p["id"] == pid and p["active"] for p in points()) else None
+        except (TypeError, ValueError):
+            point_id = None
     if not point_id:
         with core.db() as c:
             r = c.execute("SELECT id FROM shop_points WHERE active=1 AND company_id=? ORDER BY id LIMIT 1", (company(),)).fetchone()

@@ -693,6 +693,22 @@ def debts(uid: int, flt: str = "all", q: str = "") -> dict:
             "overdue": round(sum(r["left"] for r in open_rows if r["state"] == "overdue"), 2)}
 
 
+def debt_stats(uid: int) -> dict:
+    """Статистика долгов (как в BILLZ): всего выдано в долг, погашено, осталось; должники; погашенные / непогашенные / просроченные."""
+    with core.db() as c:
+        sales = _visible_sales(c, uid, "status='ok' AND debt_amount>0")
+        paid = _paid_map(c)
+    rows = [_debt_row(s, paid, {}) for s in sales]
+    total = round(sum(r["amount"] for r in rows), 2)
+    repaid = round(sum(r["paid"] for r in rows), 2)
+    open_rows = [r for r in rows if r["state"] != "paid"]
+    return {"total": total, "repaid": repaid, "left": round(sum(r["left"] for r in open_rows), 2),
+            "debtors": len({r["client_id"] for r in open_rows}),
+            "paid_n": len(rows) - len(open_rows), "open_n": len(open_rows),
+            "overdue_n": sum(1 for r in open_rows if r["state"] == "overdue"),
+            "overdue": round(sum(r["left"] for r in open_rows if r["state"] == "overdue"), 2)}
+
+
 def repayments(uid: int, day_from: str = None, day_to: str = None) -> dict:
     t = core.now().strftime("%Y-%m-%d")
     day_from = day_from or (core.now() - timedelta(days=30)).strftime("%Y-%m-%d")
