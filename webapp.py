@@ -3105,6 +3105,12 @@ PAGE = r"""<!doctype html>
     <button class="btn btn-main" id="as-save" style="width:100%">💾 Сохранить</button>
   </div>
 
+  <div id="view-radichat" class="hidden" style="position:fixed;inset:0;z-index:60;background:#0e1621">
+    <button onclick="show('team')" style="position:absolute;top:calc(8px + env(safe-area-inset-top,0px));left:10px;z-index:2;
+      width:40px;height:40px;border-radius:50%;border:0;background:rgba(0,0,0,.45);color:#fff;font-size:20px">‹</button>
+    <iframe id="rc-frame" style="border:0;width:100%;height:100%" title="RADI Chat"></iframe>
+  </div>
+
   <div id="view-msgr" class="hidden">
     <div class="page-title">📱 RADI Chat</div>
     <div class="page-sub">Telegram рабочего аккаунта на телефонах менеджеров</div>
@@ -3384,7 +3390,8 @@ PAGE = r"""<!doctype html>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="crm" style="grid-column:1/-1"><div class="f-ic">💬</div><div><b style="font-size:16px">Чаты · CRM</b><span id="d-crm">переписки рабочих аккаунтов</span></div><i>›</i></button>
-      <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
+      <button class="card dtile" data-dgo="radichat" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">RADI Chat (веб)</b><span>чаты, воронки и этапы — как в приложении</span></div><i>›</i></button>
+      <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat — настройки</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
       <button class="card dtile" id="go-appsec" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">Разделы в приложении</b><span>что видно сотрудникам в RADI Team</span></div><i>›</i></button>
     </div>
     <div class="card bday hidden" id="bday">
@@ -3753,7 +3760,7 @@ async function action(path, body) {
 }
 
 /* ---------- экраны ---------- */
-const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
+const SUBPAGES = {crm: "team", crmchat: "crm", radichat: "team", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
                   projects: "team", project: "projects", posting: "team", earn: "me", "earn-admin": "team", msgr: "team", appsec: "team"};  // страница → куда ведёт «назад»
 /* Разделы, скрытые руководителем в приложении RADI Team (в Telegram-боте видно всё) */
 const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat: "crm", "invest-admin": "invest"};
@@ -3772,7 +3779,7 @@ function show(v, refresh = false) {
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "radichat"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
@@ -3789,6 +3796,7 @@ function show(v, refresh = false) {
     window.scrollTo(0, 0);
     crmOnShow(v);
     if (v === "msgr") msgrLoad();
+    if (v === "radichat" && !$("rc-frame").getAttribute("src")) $("rc-frame").setAttribute("src", "/static/radichat.html");
     if (v === "appsec") appSecLoad();
     if (v === "receipts") { renderRcForm(); loadReceipts(); }
   }

@@ -1,0 +1,391 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RADI Chat</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* RADI Chat — веб-превью приложения. Один тёмный мир (мессенджер), как Telegram-форк. */
+  :root{
+    --bg:#0e1621; --bg2:#17212b; --card:#182533; --card2:#202b36;
+    --line:#101a24; --hair:#213040;
+    --fg:#eef3f8; --muted:#7a8a99; --faint:#5b6a78;
+    --in:#182533; --out:#2b5278;          /* входящее / исходящее как в Telegram */
+    --accent:#8774e1; --accent2:#6d28d9;  /* RADI purple */
+    --grad:linear-gradient(150deg,#a78bfa,#6d28d9);
+    --ok:#4db36a; --warn:#e0a63b; --red:#e5584f;
+    color-scheme:dark;
+    --ff:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:#06080c;color:var(--fg);font-family:var(--ff);-webkit-font-smoothing:antialiased;
+    display:flex;justify-content:center}
+  .app{width:100%;max-width:440px;min-height:100%;background:var(--bg);position:relative;display:flex;flex-direction:column;
+    overflow:hidden}
+  @media(min-width:460px){.app{box-shadow:0 0 60px rgba(0,0,0,.6);min-height:860px;height:92vh;margin:4vh 0;border-radius:22px}}
+  button{font-family:inherit;cursor:pointer;color:inherit}
+  .hide{display:none!important}
+
+  /* ---- общая шапка ---- */
+  .bar{background:var(--bg2);display:flex;align-items:center;gap:10px;flex:none;
+    padding:10px 12px; padding-top:calc(10px + env(safe-area-inset-top,0px));
+    padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px));
+    border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+  .bar .ttl{font-size:17px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar .sub{font-size:12px;color:var(--muted);font-weight:400}
+  .ic{width:38px;height:38px;border-radius:50%;border:0;background:transparent;font-size:19px;display:flex;
+    align-items:center;justify-content:center;flex:none}
+  .ic:active{background:rgba(255,255,255,.06)}
+
+  /* ---- роль (демо-переключатель) ---- */
+  .role{display:flex;gap:0;background:var(--card);margin:0;flex:none;border-bottom:1px solid var(--line)}
+  .role button{flex:1;border:0;background:transparent;color:var(--muted);font-size:12.5px;font-weight:600;padding:8px 4px}
+  .role button.on{color:var(--fg);box-shadow:inset 0 -2px 0 var(--accent)}
+  .role .note{font-size:11px;color:var(--faint);text-align:center;padding:5px 12px;background:var(--bg2)}
+
+  /* ---- лента воронок + этапов (RadiFunnelBar наверху) ---- */
+  .fbar{background:var(--bg2);flex:none;border-bottom:1px solid var(--line);
+    padding-left:max(0px,env(safe-area-inset-left,0px));padding-right:max(0px,env(safe-area-inset-right,0px))}
+  .frow{display:flex;gap:7px;overflow-x:auto;padding:8px 12px;scrollbar-width:none}
+  .frow::-webkit-scrollbar{display:none}
+  .srow{padding-top:0;padding-bottom:10px}
+  .fch{flex:none;border:1.5px solid var(--hair);border-radius:99px;padding:7px 14px;font-size:13.5px;font-weight:700;
+    background:var(--card2);color:var(--fg);white-space:nowrap}
+  .fch.on{border-color:var(--accent);background:rgba(135,116,225,.25)}
+  .sch{flex:none;border:1.5px solid var(--hair);border-radius:99px;padding:6px 14px;font-size:13px;
+    background:var(--card2);color:var(--fg);white-space:nowrap}
+  .sch.on{border-color:transparent;background:var(--grad);color:#fff;font-weight:600}
+  .sch.add{border-style:dashed;color:var(--muted);font-weight:700}
+
+  /* ---- список чатов ---- */
+  .list{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .arch{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);color:var(--muted)}
+  .arch .ava{background:#44525f}
+  .row{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .row:active{background:var(--card)}
+  .ava{width:52px;height:52px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
+    font-weight:700;font-size:19px;color:#fff;background:var(--grad)}
+  .mid{flex:1;min-width:0}
+  .nm{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+  .nm b{font-size:15.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nm .tm{font-size:12px;color:var(--muted);flex:none}
+  .pv{display:flex;justify-content:space-between;gap:8px;margin-top:3px}
+  .pv span{color:var(--muted);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .badge{min-width:22px;height:22px;border-radius:11px;background:var(--accent);color:#fff;font-size:12px;font-weight:700;
+    display:flex;align-items:center;justify-content:center;padding:0 7px;flex:none}
+  .badge.mut{background:#45535f}
+  .tags{display:flex;gap:5px;margin-top:4px;flex-wrap:wrap}
+  .tag{font-size:11px;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--muted)}
+  .empty{color:var(--muted);text-align:center;padding:48px 24px;font-size:14px;line-height:1.5}
+
+  /* ---- экран чата ---- */
+  .feed{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:7px;
+    background:var(--bg) radial-gradient(circle at 20% 10%,rgba(135,116,225,.06),transparent 40%)}
+  .msg{max-width:78%;padding:7px 11px;border-radius:14px;font-size:14.5px;line-height:1.35;position:relative;word-wrap:break-word}
+  .msg.in{align-self:flex-start;background:var(--in);border-bottom-left-radius:5px}
+  .msg.out{align-self:flex-end;background:var(--out);border-bottom-right-radius:5px}
+  .msg .mt{font-size:10.5px;color:var(--faint);text-align:right;margin-top:2px}
+  .msg.out .mt{color:#9db6d6}
+  .day{align-self:center;background:rgba(0,0,0,.35);color:#c9d6e2;font-size:11.5px;padding:3px 10px;border-radius:99px;margin:4px 0}
+  .foot{flex:none;background:var(--bg2);border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;
+    padding:8px 10px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));
+    padding-left:max(10px,env(safe-area-inset-left,0px));padding-right:max(10px,env(safe-area-inset-right,0px))}
+  .foot input{flex:1;background:var(--card);border:0;border-radius:20px;color:var(--fg);padding:11px 14px;font-size:15px;outline:none}
+  .foot .snd{width:44px;height:44px;border-radius:50%;border:0;background:var(--grad);font-size:18px;flex:none}
+  .chip-st{background:rgba(135,116,225,.22);border:1px solid var(--accent);color:#cfc4ff;font-size:11.5px;
+    padding:2px 9px;border-radius:99px;white-space:nowrap}
+
+  /* ---- нижние шторки ---- */
+  .ov{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;display:flex;align-items:flex-end;justify-content:center}
+  .sheet{width:100%;max-width:440px;background:var(--bg2);border-radius:18px 18px 0 0;padding:16px;
+    padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));
+    border-top:1px solid var(--hair);animation:up .22s ease}
+  @keyframes up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+  .sheet h3{margin:2px 0 12px;font-size:17px}
+  .lbl{font-size:12px;color:var(--muted);margin:10px 0 7px;font-weight:600}
+  .opt{display:flex;align-items:center;gap:10px;padding:12px;border-radius:12px;background:var(--card);margin-bottom:8px;font-size:15px}
+  .opt:active{background:var(--card2)}
+  .btn{display:block;width:100%;border:0;border-radius:12px;padding:13px;font-size:15px;font-weight:600;background:var(--card2);color:var(--fg);margin-top:8px}
+  .btn.main{background:var(--grad);color:#fff}
+  .ed-row{display:flex;gap:8px;margin-bottom:8px}
+  .ed-row input{flex:1;background:var(--card);border:1px solid var(--hair);border-radius:10px;color:var(--fg);padding:10px 12px;font-size:15px;outline:none}
+  .ed-row .x{width:44px;border:0;border-radius:10px;background:var(--card2);color:var(--muted);font-size:16px;flex:none}
+
+  /* ---- карточка BILLZ ---- */
+  .billz .top{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+  .billz .lvl{font-size:12px;padding:3px 10px;border-radius:99px;font-weight:700}
+  .g-gold{background:rgba(224,166,59,.2);color:#f0c66b}
+  .g-silver{background:rgba(180,190,200,.2);color:#cfd8e0}
+  .g-bronze{background:rgba(205,127,80,.2);color:#e0a87f}
+  .stat{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 2px}
+  .stat>div{background:var(--card);border-radius:12px;padding:12px}
+  .stat b{display:block;font-size:19px}
+  .stat span{font-size:12px;color:var(--muted)}
+
+  /* ---- экран входа ---- */
+  .login{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:30px 26px;text-align:center}
+  .logo{font-size:30px;font-weight:800;letter-spacing:1px}
+  .logo span{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  .login .hint{color:var(--muted);font-size:13.5px;line-height:1.5;margin-bottom:14px;white-space:pre-line}
+  .login .btn{max-width:320px}
+  .build{color:var(--faint);font-size:12px;margin-top:2px}
+</style>
+
+<div class="app" id="app">
+
+  <!-- ЭКРАН ВХОДА -->
+  <section id="s-login" style="flex:1;display:flex;flex-direction:column">
+    <div class="login">
+      <div class="logo">RADI<span> Chat</span></div>
+      <div class="hint">Как войти в приложение?
+Ilovaga qanday kirish?</div>
+      <button class="btn main" onclick="login('staff')">🔑 Войти по ключу (сотрудник)</button>
+      <button class="btn" onclick="login('owner')">📱 Войти по номеру (руководитель)</button>
+      <div class="build">сборка 8 · веб-превью</div>
+    </div>
+  </section>
+
+  <!-- СПИСОК ЧАТОВ -->
+  <section id="s-list" class="hide" style="flex:1;display:flex;flex-direction:column;min-height:0">
+    <div class="bar">
+      <div class="ic">☰</div>
+      <div class="ttl">RADI Chat<div class="sub" id="role-sub"></div></div>
+      <div class="ic">🔍</div>
+    </div>
+    <div class="role">
+      <button id="r-staff" onclick="setRole('staff')">👤 Сотрудник</button>
+      <button id="r-owner" onclick="setRole('owner')">📱 Руководитель</button>
+    </div>
+    <div class="role" style="display:block"><div class="note" id="role-note"></div></div>
+
+    <div class="fbar">
+      <div class="frow" id="funnels"></div>
+      <div class="frow srow" id="stages"></div>
+    </div>
+
+    <div class="list" id="list"></div>
+  </section>
+
+  <!-- ЭКРАН ЧАТА -->
+  <section id="s-chat" class="hide" style="flex:1;display:flex;flex-direction:column;min-height:0">
+    <div class="bar">
+      <div class="ic" onclick="openList()">‹</div>
+      <div class="ava" id="c-ava" style="width:40px;height:40px;font-size:16px"></div>
+      <div class="ttl" id="c-name" style="font-size:16px">—<div class="sub" id="c-sub"></div></div>
+      <div class="ic" onclick="billzSheet()" title="Карточка BILLZ">💎</div>
+      <div class="ic" onclick="chatMenu()">⋮</div>
+    </div>
+    <div id="c-stage" style="background:var(--bg2);border-bottom:1px solid var(--line);padding:6px 12px;display:flex;gap:6px;align-items:center"></div>
+    <div class="feed" id="feed"></div>
+    <div class="foot">
+      <input id="c-input" placeholder="Сообщение">
+      <button class="snd" onclick="sendDemo()">➤</button>
+    </div>
+  </section>
+
+</div>
+
+<div id="ov" class="ov hide"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>(s==null?"":String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- данные-демо ---------- */
+let role="staff";
+const funnelNames=["Новые","Повторные","Постоянные"];
+let stages={1:["Новый","Звонок","Ждёт оплату","Оплатил"],2:["Повторный","Предложил новинки"],3:["VIP","Поздравить с ДР"]};
+let sel={f:1,s:1};
+let chats=[
+ {id:1,name:"Азиз Каримов",un:"aziz_k",f:1,s:1,last:"Здравствуйте! Есть серьги под золото 585?",tm:"10:59",unread:2,wait:true,tier:"bronze",buys:3,sum:"1 240 000",bonus:"62 000",debt:""},
+ {id:2,name:"Нигора Р.",un:"",f:1,s:3,last:"Хорошо, жду счёт на оплату 🙏",tm:"10:41",unread:0,wait:false,tier:"silver",buys:7,sum:"4 870 000",bonus:"243 000",debt:""},
+ {id:3,name:"Дильшод",un:"dil",f:1,s:2,last:"Наберите меня после обеда",tm:"09:58",unread:1,wait:true,tier:"bronze",buys:1,sum:"320 000",bonus:"16 000",debt:"180 000"},
+ {id:4,name:"Малика",un:"malika_xo",f:2,s:1,last:"Спасибо за прошлый заказ! 💍",tm:"Вчера",unread:0,wait:false,tier:"silver",buys:12,sum:"9 150 000",bonus:"457 000",debt:""},
+ {id:5,name:"Оксана",un:"",f:2,s:2,last:"Покажите новую коллекцию, пожалуйста",tm:"Вчера",unread:3,wait:true,tier:"silver",buys:9,sum:"6 300 000",bonus:"315 000",debt:""},
+ {id:6,name:"Феруза ханум",un:"feruza",f:3,s:1,last:"Как всегда, беру комплект 😊",tm:"Пн",unread:0,wait:false,tier:"gold",buys:28,sum:"41 700 000",bonus:"2 085 000",debt:""},
+ {id:7,name:"Севара",un:"",f:3,s:2,last:"Спасибо за поздравление! ❤️",tm:"Пн",unread:0,wait:false,tier:"gold",buys:19,sum:"23 400 000",bonus:"1 170 000",debt:""},
+];
+const demoFeed=[
+ {d:"Сегодня"},
+ {in:1,t:"Здравствуйте! Есть серьги под золото 585?",tm:"10:52"},
+ {in:1,t:"Хочу в подарок жене, бюджет до 1,5 млн",tm:"10:53"},
+ {in:0,t:"Здравствуйте! Да, конечно 💍 Есть несколько вариантов в этом бюджете. Сейчас пришлю фото.",tm:"10:55"},
+ {in:0,t:"Подскажите, какой размер и какой оттенок золота предпочитаете — жёлтое, белое или розовое?",tm:"10:55"},
+ {in:1,t:"Жёлтое. Размер не знаю 😅",tm:"10:59"},
+];
+
+/* ---------- вход и роль ---------- */
+function login(r){ setRole(r); $("s-login").classList.add("hide"); $("s-list").classList.remove("hide"); }
+function setRole(r){
+  role=r;
+  $("r-staff").classList.toggle("on",r==="staff");
+  $("r-owner").classList.toggle("on",r==="owner");
+  $("role-sub").textContent = r==="owner" ? "руководитель · все доступы" : "менеджер";
+  $("role-note").textContent = r==="owner"
+    ? "📱 Вход по номеру: все функции открыты — ссылки, @юзернеймы, пересылка, архив виден."
+    : "👤 Вход по ключу: нельзя отправлять ссылки/номера, архив скрыт.";
+  renderBars(); renderList();
+}
+
+/* ---------- лента воронок/этапов ---------- */
+function renderBars(){
+  $("funnels").innerHTML = funnelNames.map((n,i)=>
+    `<button class="fch ${i+1===sel.f?"on":""}" onclick="pickFunnel(${i+1})">🗂 ${esc(n)}</button>`).join("");
+  const st=stages[sel.f]||["Новый"];
+  $("stages").innerHTML = st.map((n,i)=>
+    `<button class="sch ${i+1===sel.s?"on":""}" onclick="pickStage(${i+1})">${esc(n)}</button>`).join("")
+    + `<button class="sch add" onclick="stagesEditor()">✏️ Этапы</button>`;
+}
+function pickFunnel(f){ funnelSwitcher(f); }
+function pickStage(s){ sel.s=s; renderBars(); renderList(); }
+
+/* ---------- список чатов ---------- */
+function renderList(){
+  const showArch = role==="owner";
+  const cc = chats.filter(c=>c.f===sel.f && c.s===sel.s);
+  let html = showArch
+    ? `<div class="arch"><div class="ava" style="width:40px;height:40px;font-size:16px">🗑</div>
+         <div class="mid"><div class="nm"><b style="font-weight:600">Архив</b></div>
+         <div class="pv"><span>удалённые клиентом сообщения видны</span></div></div></div>` : "";
+  html += cc.length ? cc.map(c=>`<div class="row" onclick="openChat(${c.id})">
+      <div class="ava">${esc(c.name[0])}</div>
+      <div class="mid">
+        <div class="nm"><b>${esc(c.name)}</b><span class="tm">${esc(c.tm)}</span></div>
+        <div class="pv"><span>${esc(c.last)}</span>${c.unread?`<span class="badge ${c.wait?"":"mut"}">${c.unread}</span>`:""}</div>
+        <div class="tags">${tierTag(c.tier)}${c.wait?`<span class="tag">⏳ ждёт ответа</span>`:""}${c.debt?`<span class="tag">💰 долг ${esc(c.debt)}</span>`:""}</div>
+      </div></div>`).join("")
+    : `<div class="empty">На этом этапе пока нет клиентов.<br>Перенесите сюда кнопкой 🗂 внутри чата.</div>`;
+  $("list").innerHTML = html;
+}
+function tierTag(t){ const m={gold:["g-gold","🥇 Gold"],silver:["g-silver","🥈 Silver"],bronze:["g-bronze","🥉 Bronza"]}[t];
+  return m?`<span class="tag ${m[0]}" style="padding:1px 8px">${m[1]}</span>`:""; }
+
+/* ---------- экран чата ---------- */
+let cur=null;
+function openChat(id){
+  cur=chats.find(c=>c.id===id); if(!cur)return;
+  $("c-ava").textContent=cur.name[0];
+  $("c-name").firstChild.textContent=cur.name;
+  $("c-sub").textContent = cur.un?("@"+cur.un+" · был(а) недавно"):"был(а) недавно";
+  renderStageChip();
+  let day="";
+  $("feed").innerHTML=demoFeed.map(m=>{
+    if(m.d) return `<div class="day">${esc(m.d)}</div>`;
+    return `<div class="msg ${m.in?"in":"out"}">${esc(m.t)}<div class="mt">${esc(m.tm)}${m.in?"":" ✓✓"}</div></div>`;
+  }).join("");
+  $("s-list").classList.add("hide"); $("s-chat").classList.remove("hide");
+  setTimeout(()=>{$("feed").scrollTop=$("feed").scrollHeight;},0);
+}
+function renderStageChip(){
+  const fn=funnelNames[cur.f-1], st=(stages[cur.f]||[])[cur.s-1]||"Новый";
+  $("c-stage").innerHTML=`<span style="color:var(--muted);font-size:12px">🗂</span>
+    <span class="chip-st">${esc(fn)} · ${esc(st)}</span>
+    <span style="flex:1"></span>
+    <button class="sch" style="padding:4px 12px" onclick="moveSheet()">Перенести ↗</button>`;
+}
+function openList(){ $("s-chat").classList.add("hide"); $("s-list").classList.remove("hide"); renderBars(); renderList(); }
+function sendDemo(){
+  const v=$("c-input").value.trim(); if(!v)return;
+  if(role==="staff" && /(@\w{4,}|https?:\/\/|t\.me\/|\+?\d[\d\s\-()]{7,})/i.test(v)){
+    toast("🚫 Сотруднику нельзя отправлять ссылки, @юзернеймы и номера"); return;
+  }
+  const now=new Date(),hm=now.getHours()+":"+String(now.getMinutes()).padStart(2,"0");
+  const d=document.createElement("div"); d.className="msg out";
+  d.innerHTML=esc(v)+`<div class="mt">${hm} ✓</div>`;
+  $("feed").appendChild(d); $("c-input").value=""; $("feed").scrollTop=$("feed").scrollHeight;
+}
+
+/* ---------- меню чата ---------- */
+function chatMenu(){
+  sheet(`<h3>⋮ Меню</h3>
+    <div class="opt" onclick="billzSheet()">💎 Карточка клиента (BILLZ)</div>
+    <div class="opt" onclick="moveSheet()">🗂 Воронка и этап сделки</div>
+    <div class="opt" onclick="close_()">🔍 Поиск по переписке</div>
+    ${role==="owner"?`<div class="opt" onclick="close_()">↩️ Переслать из закрытого канала</div>`:""}
+    <button class="btn" onclick="close_()">Закрыть</button>`);
+}
+
+/* ---------- перенос в воронку/этап ---------- */
+function moveSheet(){
+  const f=cur.f, st=stages[f]||["Новый"];
+  sheet(`<h3>🗂 Воронка и этап клиента</h3>
+    <div class="lbl">Воронка</div>
+    <div class="frow" style="padding:0 0 4px">${funnelNames.map((n,i)=>
+      `<button class="fch ${i+1===f?"on":""}" onclick="moveF(${i+1})">🗂 ${esc(n)}</button>`).join("")}</div>
+    <div class="lbl">Этап</div>
+    <div class="frow" style="padding:0 0 4px;flex-wrap:wrap">${st.map((n,i)=>
+      `<button class="sch ${i+1===cur.s?"on":""}" onclick="moveS(${i+1})">${esc(n)}</button>`).join("")}</div>
+    <button class="btn" onclick="close_()">Готово</button>`);
+}
+function moveF(f){ cur.f=f; cur.s=1; renderStageChip(); moveSheet(); }
+function moveS(s){ cur.s=s; renderStageChip(); close_(); toast("Клиент перенесён на этап «"+((stages[cur.f]||[])[s-1]||"")+"»"); }
+
+/* ---------- переключатель воронки (тап по 🗂 в ленте) ---------- */
+function funnelSwitcher(f){
+  sheet(`<h3>🗂 Воронка</h3>
+    ${funnelNames.map((n,i)=>`<div class="opt" onclick="goFunnel(${i+1})">
+      ${i+1===sel.f?"✅":"🗂"} ${esc(n)} <span style="flex:1"></span>
+      <span style="color:var(--muted);font-size:12px">${(stages[i+1]||[]).length} эт.</span></div>`).join("")}
+    <button class="btn main" onclick="stagesEditor()">✏️ Создать / изменить этапы</button>
+    <button class="btn" onclick="close_()">Закрыть</button>`);
+}
+function goFunnel(f){ sel.f=f; sel.s=1; close_(); renderBars(); renderList(); }
+
+/* ---------- редактор этапов (до 10) ---------- */
+let edV=[];
+function stagesEditor(){
+  edV=(stages[sel.f]||["Новый"]).slice();
+  drawEditor();
+}
+function drawEditor(){
+  sheet(`<h3>✏️ Этапы: ${esc(funnelNames[sel.f-1])}</h3>
+    <div style="color:var(--muted);font-size:12.5px;margin:-6px 0 12px">До 10 этапов. Клиентов двигаете по ним кнопкой 🗂 в чате.</div>
+    <div id="ed-list">${edV.map((n,i)=>`<div class="ed-row">
+      <input value="${esc(n)}" oninput="edV[${i}]=this.value" maxlength="30" placeholder="Название этапа">
+      <button class="x" onclick="edDel(${i})">✕</button></div>`).join("")}</div>
+    <button class="btn" onclick="edAdd()" ${edV.length>=10?"disabled style=opacity:.5":""}>➕ Добавить этап</button>
+    <button class="btn main" onclick="edSave()">💾 Сохранить</button>`);
+}
+function edAdd(){ if(edV.length<10){edV.push("");drawEditor();} }
+function edDel(i){ edV.splice(i,1); drawEditor(); }
+function edSave(){
+  const names=edV.map(x=>(x||"").trim()).filter(Boolean);
+  stages[sel.f]=names.length?names:["Новый"];
+  if(sel.s>stages[sel.f].length) sel.s=1;
+  close_(); renderBars(); renderList(); toast("Этапы сохранены ✅");
+}
+
+/* ---------- карточка BILLZ ---------- */
+function billzSheet(){
+  const c=cur, lv={gold:["g-gold","🥇 Gold"],silver:["g-silver","🥈 Silver"],bronze:["g-bronze","🥉 Bronza"]}[c.tier];
+  sheet(`<div class="billz">
+    <div class="top"><div class="ava">${esc(c.name[0])}</div>
+      <div style="flex:1"><div style="font-size:17px;font-weight:600">${esc(c.name)}</div>
+        <span class="lvl ${lv[0]}">${lv[1]}</span></div></div>
+    <div class="stat">
+      <div><b>${esc(c.sum)}</b><span>сум — всего покупок</span></div>
+      <div><b>${esc(c.buys)}</b><span>покупок</span></div>
+      <div><b>${esc(c.bonus)}</b><span>бонусов на счету</span></div>
+      <div><b style="color:${c.debt?"var(--red)":"var(--ok)"}">${c.debt?esc(c.debt):"нет"}</b><span>долг</span></div>
+    </div>
+    <button class="btn" onclick="close_()" style="margin-top:12px">Закрыть</button>
+    <div style="color:var(--faint);font-size:11px;text-align:center;margin-top:8px">данные из BILLZ (демо)</div>
+  </div>`);
+}
+
+/* ---------- шторки + тост ---------- */
+function sheet(html){ $("ov").innerHTML=`<div class="sheet">${html}</div>`; $("ov").classList.remove("hide"); }
+function close_(){ $("ov").classList.add("hide"); $("ov").innerHTML=""; }
+$("ov").addEventListener("click",e=>{ if(e.target===$("ov")) close_(); });
+let toastT=null;
+function toast(t){
+  let el=$("toast");
+  if(!el){el=document.createElement("div");el.id="toast";
+    el.style.cssText="position:fixed;left:50%;bottom:76px;transform:translateX(-50%);background:#000c;color:#fff;padding:10px 16px;border-radius:12px;font-size:13.5px;z-index:60;max-width:88%;text-align:center;border:1px solid var(--hair)";
+    document.body.appendChild(el);}
+  el.textContent=t; el.style.opacity="1"; clearTimeout(toastT);
+  toastT=setTimeout(()=>{el.style.transition="opacity .3s";el.style.opacity="0";},2200);
+}
+
+/* старт */
+setRole("staff");
+</script>
+</body></html>
