@@ -333,6 +333,8 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         a = agg.get(r["id"])
         if mine and r["id"] not in my:
             continue
+        if r.get("hidden"):  # «удалён» владельцем (есть продажи — только скрыт)
+            continue
         if not owner and not a and r["id"] not in my:
             continue
         if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
@@ -371,7 +373,14 @@ def client(uid: int, cid: int):
     debts = [_debt_row(s, paid, pts, r) for s in ok if (s["debt_amount"] or 0) > 0]
     fb = shop.frozen_bonuses(int(cid))
     nl = notes(int(cid))
-    return {"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
+    top = max((s["amount"] - (s["discount"] or 0) for s in ok), default=0)
+    pct = r["loyalty_pct"] if "loyalty_pct" in r.keys() else None
+    tags = (["XUPING Bonus"] if bot else []) + (["BILLZ"] if ("billz_id" in r.keys() and r["billz_id"]) else []) \
+        + (["Скрыт"] if ("hidden" in r.keys() and r["hidden"]) else [])
+    return {"top": round(top, 2), "loyalty_pct": pct, "pct_default": shop.settings()["loyalty_pct"], "tags": tags,
+            "added": _dmy(r["created_at"]), "hidden": bool("hidden" in r.keys() and r["hidden"]),
+            "bonus_hist": bonus_history(int(cid)),
+            "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
@@ -389,6 +398,131 @@ def client(uid: int, cid: int):
             "pays": [{"id": p["id"], "sale_id": p["sale_id"], "amount": p["amount"], "date": _dmy(p["created_at"]),
                       "time": p["created_at"][11:16], "type": f"{p['icon'] or ''} {p['title'] or ''}".strip(),
                       "by": core.name(p["by_uid"]) if p["by_uid"] else ""} for p in pays]}
+
+
+# ---------- бонусы клиента: баланс баллов, замороженные бонусы, свой % (владелец или право «Менять бонусы клиентов») ----------
+LOY_KIND = {"earn": "Баллы за покупку", "spend": "Оплата баллами", "bonus": "Бонус за покупку", "release": "Разморожен бонус",
+            "adjust": "Изменено вручную", "import": "Перенос из BILLZ", "expire": "Сгорели баллы"}
+
+
+def _blog(c, cid, kind, text, amount, uid):
+    c.execute("CREATE TABLE IF NOT EXISTS shop_bonus_log(id INTEGER PRIMARY KEY, client_id INTEGER, kind TEXT, text TEXT, "
+              "amount REAL, by_uid INTEGER, created_at TEXT)")
+    c.execute("INSERT INTO shop_bonus_log(client_id, kind, text, amount, by_uid, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+              (cid, kind, text, amount, uid, core.now().strftime(core.FMT)))
+
+
+def _sum(v) -> str:
+    return f"{v:,.0f}".replace(",", " ")
+
+
+def bonus_history(cid: int) -> list:
+    """Все движения баллов клиента + ручные изменения замороженных бонусов и процента — новые сверху."""
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? ORDER BY id DESC LIMIT 300", (cid,))]
+        logs = [dict(r) for r in c.execute("SELECT * FROM shop_bonus_log WHERE client_id=? AND kind<>'points' ORDER BY id DESC LIMIT 100", (cid,))] \
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='shop_bonus_log'").fetchone() else []
+    out = [{"t": r["created_at"] or "", "date": _dmy(r["created_at"]), "time": (r["created_at"] or "")[11:16], "amount": r["amount"],
+            "title": LOY_KIND.get(r["kind"], r["kind"] or ""), "kind": r["kind"], "sale_id": r["sale_id"], "note": r["note"] or "",
+            "by": core.name(r["by_uid"]) if r.get("by_uid") else ""} for r in rows]
+    out += [{"t": g["created_at"] or "", "date": _dmy(g["created_at"]), "time": (g["created_at"] or "")[11:16], "amount": None,
+             "title": g["text"], "kind": g["kind"], "sale_id": None, "note": "", "by": core.name(g["by_uid"]) if g["by_uid"] else ""} for g in logs]
+    out.sort(key=lambda x: x["t"], reverse=True)
+    for o in out:
+        o.pop("t")
+    return out
+
+
+def set_points(uid: int, cid: int, mode: str, value, reason: str = ""):
+    """Баланс баллов: mode «set» — поставить ровно эту сумму, «add» — прибавить (минус — отнять)."""
+    if not shop.can(uid, "bonus_edit"):
+        return False, "Менять бонусы может только владелец (или кому он дал доступ в Настройках)."
+    try:
+        v = round(float(str(value).replace(" ", "").replace(",", ".")), 2)
+    except (TypeError, ValueError):
+        return False, "Введите сумму."
+    reason = re.sub(r"\s+", " ", str(reason or "")).strip()[:200]
+    with core.db() as c:
+        if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (int(cid),)).fetchone():
+            return False, "Клиент не найден."
+        bal = round(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (int(cid),)).fetchone()[0], 2)
+        delta = round(v - bal, 2) if mode == "set" else v
+        if mode == "set" and v < 0:
+            return False, "Баланс не может быть меньше нуля."
+        if bal + delta < -0.005:
+            return False, f"Нельзя отнять больше, чем есть: у клиента {_sum(bal)}."
+        if abs(delta) < 0.005:
+            return False, "Баланс не изменился."
+        note = f"было {_sum(bal)} → стало {_sum(bal + delta)}" + (f" · {reason}" if reason else "")
+        c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, by_uid, created_at) VALUES(?, ?, 'adjust', ?, ?, ?)",
+                  (int(cid), delta, note, uid, core.now().strftime(core.FMT)))
+    return True, f"✅ Баланс: {_sum(bal + delta)}"
+
+
+def set_pct(uid: int, cid: int, value):
+    """Свой % баллов клиента (пусто — как в настройках). Кассе подставляется при продаже этому клиенту."""
+    if not shop.can(uid, "bonus_edit"):
+        return False, "Менять бонусы может только владелец."
+    v = None
+    if str(value if value is not None else "").strip() != "":
+        try:
+            v = round(float(str(value).replace(",", ".")), 2)
+        except (TypeError, ValueError):
+            return False, "Введите процент."
+        if not 0 <= v <= 100:
+            return False, "Процент — от 0 до 100."
+    with core.db() as c:
+        old = c.execute("SELECT loyalty_pct FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not old:
+            return False, "Клиент не найден."
+        c.execute("UPDATE shop_clients SET loyalty_pct=? WHERE id=?", (v, int(cid)))
+        d = shop.settings()["loyalty_pct"]
+        f = lambda x: f"{x:g}%" if x is not None else f"как у всех ({d:g}%)"
+        _blog(c, int(cid), "pct", f"Процент баллов: {f(old[0])} → {f(v)}", None, uid)
+    return True, "✅ Процент сохранён"
+
+
+def frozen_edit(uid: int, bonus_id: int, op: str, amount=None, reason: str = ""):
+    """Замороженный бонус: op «amount» — изменить сумму, «cancel» — отменить. Разморозка — shop.unfreeze."""
+    if not shop.can(uid, "bonus_edit"):
+        return False, "Менять бонусы может только владелец."
+    reason = re.sub(r"\s+", " ", str(reason or "")).strip()[:200]
+    with core.db() as c:
+        b = c.execute("SELECT * FROM shop_bonus WHERE id=? AND status='frozen'", (int(bonus_id),)).fetchone()
+        if not b:
+            return False, "Бонус уже разморожен или не найден."
+        tail = f" (продажа №{b['sale_id']})" + (f" · {reason}" if reason else "")
+        if op == "cancel":
+            c.execute("UPDATE shop_bonus SET status='cancelled', released_at=?, released_by=? WHERE id=?",
+                      (core.now().strftime(core.FMT), uid, b["id"]))
+            _blog(c, b["client_id"], "frozen", f"Отменён замороженный бонус {_sum(b['amount'])}" + tail, -b["amount"], uid)
+            return True, "Бонус отменён"
+        try:
+            v = round(float(str(amount).replace(" ", "").replace(",", ".")), 2)
+        except (TypeError, ValueError):
+            return False, "Введите сумму."
+        if v <= 0:
+            return False, "Сумма больше нуля (или нажмите «Отменить бонус»)."
+        c.execute("UPDATE shop_bonus SET amount=? WHERE id=?", (v, b["id"]))
+        _blog(c, b["client_id"], "frozen", f"Замороженный бонус: {_sum(b['amount'])} → {_sum(v)}" + tail, v - b["amount"], uid)
+    return True, "✅ Сумма бонуса изменена"
+
+
+def delete_client(uid: int, cid: int):
+    """Удалить клиента (только владелец). Есть продажи — только скрыть из списка: история продаж и отчёты не ломаются."""
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Удалять клиентов может только владелец."
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not r:
+            return False, "Клиент не найден."
+        if c.execute("SELECT 1 FROM shop_sales WHERE client_id=? LIMIT 1", (r["id"],)).fetchone():
+            c.execute("UPDATE shop_clients SET hidden=1 WHERE id=?", (r["id"],))
+            return True, "Клиент скрыт из списка (у него есть продажи). Купит снова — появится."
+        for t in ("shop_client_notes", "shop_loyalty", "shop_bonus"):
+            c.execute(f"DELETE FROM {t} WHERE client_id=?", (r["id"],))
+        c.execute("DELETE FROM shop_clients WHERE id=?", (r["id"],))
+    return True, "🗑 Клиент удалён"
 
 
 def save_client(uid: int, d: dict):

@@ -29,6 +29,8 @@ PERMS = {
     "settings": "Настройки ERP",
     "delete": "Удалять продажи",
     "debts": "Принимать погашение долгов",
+    "products": "Изменять товары",
+    "bonus_edit": "Менять бонусы клиентов",
 }
 ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
@@ -74,7 +76,10 @@ def init() -> None:
                               ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT"),
                               ("shop_sales", "contract", "TEXT"), ("shop_clients", "manager_id", "INTEGER"),
                               ("shop_clients", "tier", "TEXT"), ("shop_clients", "tier_at", "TEXT"),
-                              ("shop_clients", "tier_sync", "INTEGER DEFAULT 1")):
+                              ("shop_clients", "tier_sync", "INTEGER DEFAULT 1"),
+                              ("shop_clients", "loyalty_pct", "REAL"),     # свой % баллов клиента (пусто — как в настройках)
+                              ("shop_clients", "hidden", "INTEGER DEFAULT 0"),  # «удалён» владельцем, но есть продажи
+                              ("shop_loyalty", "by_uid", "INTEGER")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -479,7 +484,8 @@ def find_client(phone: str) -> dict:
     res = {"found": bool(r), "id": r["id"] if r else None, "phone": _phone(phone), "name": name,
            "in_bot": bool(bot), "tier": core.tier_title(core.tier_of(dict(bot))) if bot else None,
            "note": (r and r["note"]) or "", "birth": (r and r["birth"]) or "",
-           "gender": (r and r["gender"]) or "", "phone2": (r and r["phone2"]) or ""}
+           "gender": (r and r["gender"]) or "", "phone2": (r and r["phone2"]) or "",
+           "loyalty_pct": r["loyalty_pct"] if r and "loyalty_pct" in r.keys() else None}
     if r:
         res["points"] = loyalty_balance(r["id"])
         fb = frozen_bonuses(r["id"])
@@ -589,6 +595,7 @@ def _client_id(c, phone: str, name: str) -> int:
     r = c.execute("SELECT id, name FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
     bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
     if r:
+        c.execute("UPDATE shop_clients SET hidden=0 WHERE id=? AND hidden=1", (r["id"],))  # снова купил — снова в списке
         if name and not r["name"]:
             c.execute("UPDATE shop_clients SET name=? WHERE id=?", (name, r["id"]))
         if bot:
@@ -801,6 +808,64 @@ def create_sale(uid: int, d: dict):
     except Exception:  # noqa: BLE001 — продажа уже сохранена
         logging.exception("ERP тест-бот")
     return True, f"🧾 Продажа №{sid} сохранена", sid
+
+
+# ---------- удаление продажи (владелец или право «Удалять продажи») ----------
+# Продажа целиком уходит в архив shop_sales_deleted (снимок JSON: продажа, оплаты, товары, баллы, бонусы, погашения),
+# из рабочих таблиц удаляется: баллы, замороженный бонус и долг клиента — как до продажи; во всех списках и отчётах её нет.
+_SALE_LINKED = ("shop_sale_pay", "shop_sale_items", "shop_loyalty", "shop_bonus", "shop_debt_pays")
+
+
+def delete_sale(uid: int, sid: int, reason: str = ""):
+    if not can(uid, "delete"):
+        return False, "Удалять продажи может только владелец (или кому он дал доступ в Настройках)."
+    reason = re.sub(r"\s+", " ", str(reason or "")).strip()[:300]
+    with core.db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS shop_sales_deleted(id INTEGER PRIMARY KEY, sale_id INTEGER, company_id INTEGER, "
+                  "client_id INTEGER, amount REAL, data TEXT, reason TEXT, by_uid INTEGER, created_at TEXT)")
+        s = c.execute("SELECT * FROM shop_sales WHERE id=? AND company_id=?", (int(sid), company())).fetchone()
+        if not s:
+            return False, "Продажа не найдена."
+        snap = {"sale": dict(s)}
+        for t in _SALE_LINKED:
+            try:
+                snap[t] = [dict(r) for r in c.execute(f"SELECT * FROM {t} WHERE sale_id=?", (s["id"],))]
+            except Exception:  # noqa: BLE001 — таблицы может не быть (старая база)
+                snap[t] = []
+        c.execute("INSERT INTO shop_sales_deleted(sale_id, company_id, client_id, amount, data, reason, by_uid, created_at) "
+                  "VALUES(?, ?, ?, ?, ?, ?, ?, ?)", (s["id"], s["company_id"], s["client_id"], (s["amount"] or 0) - (s["discount"] or 0),
+                                                     json.dumps(snap, ensure_ascii=False, default=str), reason, uid, core.now().strftime(core.FMT)))
+        for t in _SALE_LINKED:
+            try:
+                c.execute(f"DELETE FROM {t} WHERE sale_id=?", (s["id"],))
+            except Exception:  # noqa: BLE001
+                pass
+        c.execute("DELETE FROM shop_sales WHERE id=?", (s["id"],))
+    logging.info("ERP: продажа %s удалена (%s): %s", sid, uid, reason)
+    return True, f"🗑 Продажа №{sid} удалена"
+
+
+def deleted_sales(uid: int, limit: int = 200) -> list:
+    if not can(uid, "delete"):
+        return []
+    with core.db() as c:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='shop_sales_deleted'").fetchone():
+            return []
+        rows = [dict(r) for r in c.execute("SELECT d.*, sc.name AS client_name, sc.phone AS client_phone FROM shop_sales_deleted d "
+                                           "LEFT JOIN shop_clients sc ON sc.id=d.client_id WHERE d.company_id=? ORDER BY d.id DESC LIMIT ?",
+                                           (company(), limit))]
+    out = []
+    for r in rows:
+        snap = json.loads(r["data"] or "{}")
+        s = snap.get("sale") or {}
+        ca = s.get("created_at") or ""
+        out.append({"id": r["id"], "sale_id": r["sale_id"], "amount": r["amount"], "client": r["client_name"] or r["client_phone"] or "—",
+                    "sale_date": f"{ca[8:10]}.{ca[5:7]}.{ca[:4]} {ca[11:16]}" if ca else "", "reason": r["reason"] or "",
+                    "by": core.name(r["by_uid"]) if r["by_uid"] else "", "at": f"{r['created_at'][8:10]}.{r['created_at'][5:7]}.{r['created_at'][:4]} {r['created_at'][11:16]}",
+                    "items": [i.get("name") for i in snap.get("shop_sale_items") or []],
+                    "loyalty": round(sum(x.get("amount") or 0 for x in snap.get("shop_loyalty") or []), 2),
+                    "debt": s.get("debt_amount") or 0})
+    return out
 
 
 def sale_token(sid: int) -> str:
@@ -1201,7 +1266,7 @@ def bonuses_due(limit: int = 100) -> list:
 
 
 def unfreeze(uid: int, bonus_id: int):
-    if staff_row(uid).get("role") != "owner":  # пока размораживает только владелец (вручную, в карточке клиента)
+    if not (can(uid, "unfreeze") or can(uid, "bonus_edit")):  # владелец или кому он дал доступ
         return False, "Размораживать бонусы может только владелец."
     with core.db() as c:
         b = c.execute("SELECT * FROM shop_bonus WHERE id=? AND status='frozen'", (bonus_id,)).fetchone()
