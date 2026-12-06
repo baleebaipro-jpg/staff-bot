@@ -274,3 +274,20 @@ def get(pid: str):
     with db() as c:
         r = c.execute("SELECT * FROM products WHERE id=?", (str(pid),)).fetchone()
     return _item(r, 0) if r else None
+
+
+def detail(pid: str):
+    """Товар для панели справа (кабинет на компьютере): цены и остатки по магазинам BILLZ."""
+    with db() as c:
+        r = c.execute("SELECT * FROM products WHERE id=?", (str(pid),)).fetchone()
+        if not r:
+            return None
+        shops = {str(x["idx"]): x["name"] for x in c.execute("SELECT idx, name FROM shops")}
+    it = _item(r, 0)
+    prices = json.loads(r["prices"]) if r["prices"] else {}
+    stocks = json.loads(r["stocks"]) if r["stocks"] else {}
+    it["supply"] = r["supply"]
+    it["brand"] = r["brand"] or ""
+    it["shops"] = [{"name": shops.get(k, "Магазин " + k), "price": prices.get(k, r["price"]), "stock": stocks.get(k, 0)}
+                   for k in sorted(set(prices) | set(stocks), key=lambda k: shops.get(k, k))]
+    return it
