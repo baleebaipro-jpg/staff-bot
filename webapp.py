@@ -1055,6 +1055,9 @@ def api_shop_clients(uid, data):
     if a == "save":
         ok, msg, cid = ec.save_client(uid, data)
         return jsonify(ok=ok, msg=msg, id=cid)
+    if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
+        ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
+        return jsonify(ok=ok, msg=msg)
     if a == "debts":
         return jsonify(ec.debts(uid, data.get("filter") or "all", data.get("q") or ""))
     if a == "repayments":
@@ -2697,6 +2700,7 @@ PAGE = r"""<!doctype html>
   body.erp-ui .tx, body.erp-ui .sale { border-top: .5px solid rgba(255,255,255,.08); }
   body.erp-ui .tx-date { font-size: 20px; font-weight: 700; letter-spacing: -.02em; margin: 20px 6px 8px; }
   body.erp-ui .pill { background: rgba(118,118,128,.22); font-weight: 500; }
+  .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
   body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
   body.erp-ui .btn-main { background: linear-gradient(180deg, #9b74ff, #7c3aed); box-shadow: 0 6px 18px rgba(124,58,237,.35), inset 0 .5px 0 rgba(255,255,255,.35); }
   body.erp-ui .btn-soft { background: rgba(118,118,128,.24); border: 0; }
@@ -6501,7 +6505,7 @@ async function shopClients(more) {
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
-  const html = r.items.map(x => `<div class="tx" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+  const html = r.items.map(x => `<div class="tx" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
       <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
       ${x.manager && !cliMine ? `<div class="hint" style="font-size:12px;margin-top:3px">👤 ${esc(x.manager)}</div>` : ""}
@@ -6545,6 +6549,16 @@ function wheelDate(cur, cb) {
    (день рождения — обязательно, пол, заметка). opt.sale — из продажи: после сохранения клиент сразу выбран. */
 let cfOpen = false;
 function clientForm(c) { clientEdit(c, {}); }
+const TIER_E = {bronza: "🥉", silver: "🥈", gold: "🥇"};
+function tierSheet(c) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
+  invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
+    ${c.tiers.map(t => `<button class="card row-btn" data-tr="${t.key}" style="padding:14px 16px !important">
+      <span class="rt"><b style="font-size:15px">${t.emoji} ${esc(t.title)}</b></span>${t.key === c.tier.key ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  document.querySelectorAll("[data-tr]").forEach(b => b.onclick = () => { invSheetClose(); if (b.dataset.tr === c.tier.key) return;
+    cpost({action: "tier", id: c.id, tier: b.dataset.tr}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); });
+}
 function managerSheet(cur, onPick) {
   const list = (shopS.staff || []).filter(x => x.role && x.role !== "none");
   invSheet(`<h3>👤 Менеджер клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Менеджер видит всех своих клиентов в «Клиенты → Мои клиенты».</div>
@@ -6632,6 +6646,8 @@ async function shopClient() {
       <div class="card" style="padding:4px 16px">${c.frozen_list.map(b => `<div class="sale"><div class="inv-top"><b>${b.contract ? "Договор №" + esc(b.contract) : "Продажа №" + b.sale_id}</b><b>${sm(b.amount)}</b></div>
         <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${b.due ? "color:var(--green);font-weight:700" : ""}">${b.due ? "✅ срок наступил" : "❄︎ до"} ${b.until}</span></div>
         ${shopS.me.role === "owner" ? `<button class="btn ${b.due ? "btn-main" : "btn-soft"} btn-sm" style="margin-top:6px" data-cunf="${b.id}">🔓 Разморозить</button>` : ""}</div>`).join("")}</div>` : ""}
+    <div class="card row-btn" id="cc-tier" style="${shopS.me.role === "owner" ? "" : "cursor:default"}"><span class="ri">${c.tier.emoji}</span><span class="rt"><b>Статус</b>
+      <span>${esc(c.tier.title)}</span></span>${shopS.me.role === "owner" ? '<span class="ra">Изменить ›</span>' : ""}</div>
     <div class="card row-btn" id="cc-mgr" style="${shopS.me.role === "owner" ? "" : "cursor:default"}"><span class="ri">👤</span><span class="rt"><b>Менеджер</b>
       <span>${c.manager ? esc(c.manager) : "не назначен"}</span></span>${shopS.me.role === "owner" ? '<span class="ra">Изменить ›</span>' : ""}</div>
     <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
@@ -6648,10 +6664,12 @@ async function shopClient() {
         <div class="pmeta"><span>продажа №${p.sale_id} · ${esc(p.type)}</span><span>${esc(p.by)}</span></div></div>`).join("")}</div>` : "")
     + (c.debt && shopS.me.perms.includes("debts") ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="cc-repay">💵 Погасить долги · ${sm(c.debt)}</button></div>` : "");
   $("shop-body").innerHTML = `<div class="card" style="text-align:center;padding:16px"><div class="cl-ava">${esc((c.name || "?").trim().slice(0, 1).toUpperCase())}</div>
-      <b style="font-size:19px">${esc(c.name || "Без имени")}</b><div class="hint" style="font-size:13.5px">${esc(c.phone)}</div></div>
+      <b style="font-size:19px">${esc(c.name || "Без имени")}</b><div class="hint" style="font-size:13.5px">${esc(c.phone)}</div>
+      <div style="margin-top:8px"><span class="pill tier-${c.tier.key}">${c.tier.emoji} ${esc(c.tier.title)}</span></div></div>
     <div class="seg" style="margin-bottom:10px">${tabs.map(([k, t]) => `<button data-ct="${k}" class="${cliTab === k ? "on" : ""}">${t}</button>`).join("")}</div>` + body;
   document.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { cliTab = b.dataset.ct; shopClient(); });
   if ($("cc-edit")) $("cc-edit").onclick = () => clientForm(c);
+  if ($("cc-tier") && shopS.me.role === "owner") $("cc-tier").onclick = () => tierSheet(c);
   if ($("cc-mgr") && shopS.me.role === "owner") $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
     cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
       .then(r => { toast(r.ok ? "👤 Менеджер сохранён" : r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)));
