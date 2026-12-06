@@ -2,13 +2,19 @@
 
 Точки продаж, роли и права сотрудников, типы оплаты, настройки лояльности,
 ввод продажи кассиром, баллы лояльности (1 балл = 1 сум) и бонусы
-(для Uzum Nasiya / рассрочки — заморожены на 6 месяцев, размораживает владелец вручную).
+(рассрочка — Uzum Nasiya, Variant, Iman, Anor Bank: заморожены на 210 дней, потом сами переходят в баллы).
 
 Клиент ERP — по номеру телефона (shop_clients), связан с клиентом бота (clients.user_id),
 если тот зарегистрирован с этим номером. Баланс баллов — сумма проводок shop_loyalty.
 """
+import hashlib
+import hmac
 import json
+import logging
 import re
+import secrets
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import config
@@ -22,10 +28,12 @@ PERMS = {
     "unfreeze": "Размораживать бонусы",
     "settings": "Настройки ERP",
     "delete": "Удалять продажи",
+    "debts": "Принимать погашение долгов",
 }
-ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell"}, "senior": set(), "seller": set()}
-PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "Рассрочка / Uzum Nasiya (бонус замораживается)"}
-FREEZE_MONTHS = 6
+ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
+PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
+FREEZE_DAYS = 210  # замороженный бонус за рассрочку: 7 месяцев, потом сам переходит в баллы клиента
+NASIYA_RE = r"nasiya|насия|насийя|рассроч|imanum|iman|иман|muddatli|installment|variant|вариант|anor|анор|uzum(?!\s*(bank|card|karta|pay))|узум"
 DEFAULT_SETTINGS = {
     "loyalty_pct": 2.0,          # % баллов лояльности по умолчанию
     "loyalty_expire_days": 0,    # сгорание баллов после N дней без покупок (0 — не сгорают)
@@ -58,17 +66,50 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS shop_bonus(id INTEGER PRIMARY KEY, client_id INTEGER, sale_id INTEGER, amount REAL,
                 unfreeze_at TEXT, status TEXT DEFAULT 'frozen', released_at TEXT, released_by INTEGER, reminded INTEGER DEFAULT 0);
         """)
-        for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_points", "billz_id", "TEXT"),
-                              ("shop_pay_types", "billz_id", "TEXT")):
+        c.execute("CREATE TABLE IF NOT EXISTS shop_promos(id INTEGER PRIMARY KEY, code TEXT UNIQUE COLLATE NOCASE, mode TEXT, "
+                  "value REAL, max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0, until TEXT, active INTEGER DEFAULT 1, created_at TEXT)")
+        for tbl, col, ddl in (("shop_sales", "discount", "REAL DEFAULT 0"), ("shop_sales", "promo", "TEXT"),
+                              ("shop_sales", "rtoken", "TEXT"), ("shop_points", "billz_id", "TEXT"),
+                              ("shop_pay_types", "billz_id", "TEXT"), ("shop_clients", "birth", "TEXT"),
+                              ("shop_clients", "gender", "TEXT"), ("shop_clients", "phone2", "TEXT"),
+                              ("shop_sales", "contract", "TEXT"), ("shop_clients", "manager_id", "INTEGER"),
+                              ("shop_clients", "tier", "TEXT"), ("shop_clients", "tier_at", "TEXT"),
+                              ("shop_clients", "tier_sync", "INTEGER DEFAULT 1")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
+                  "barcode TEXT, price REAL, qty REAL)")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_logins(user_id INTEGER PRIMARY KEY, login TEXT UNIQUE COLLATE NOCASE, "
+                  "salt TEXT, hash TEXT, fails INTEGER DEFAULT 0, locked_until TEXT, set_at TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS shop_drafts(id INTEGER PRIMARY KEY, cashier_id INTEGER, data TEXT, title TEXT, "
                   "created_at TEXT)")
         if not c.execute("SELECT 1 FROM shop_pay_types").fetchone():
             for i, (t, ic, k) in enumerate(DEFAULT_PAY_TYPES):
                 c.execute("INSERT INTO shop_pay_types(title, icon, kind, sort) VALUES(?, ?, ?, ?)", (t, ic, k, i))
-        if not c.execute("SELECT 1 FROM shop_points").fetchone():
-            c.execute("INSERT INTO shop_points(title, address) VALUES('Основной магазин', '')")
+        # компании (RADI, XUPING …): у каждой свои филиалы (точки), сотрудники с доступами и продажи
+        c.execute("CREATE TABLE IF NOT EXISTS shop_companies(id INTEGER PRIMARY KEY, title TEXT, active INTEGER DEFAULT 1, "
+                  "sort INTEGER DEFAULT 0)")
+        if not c.execute("SELECT 1 FROM shop_companies").fetchone():  # всё, что было до компаний, — XUPING
+            c.execute("INSERT INTO shop_companies(id, title, sort) VALUES(1, 'XUPING', 2)")
+            c.execute("INSERT INTO shop_companies(id, title, sort) VALUES(2, 'RADI', 1)")
+        for tbl in ("shop_points", "shop_sales", "shop_drafts"):
+            if "company_id" not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
+                c.execute(f"ALTER TABLE {tbl} ADD COLUMN company_id INTEGER DEFAULT 1")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_access(user_id INTEGER, company_id INTEGER, role TEXT, point_id INTEGER, "
+                  "kpi_pct REAL DEFAULT 0, senior_id INTEGER, senior_pct REAL DEFAULT 0, perms TEXT DEFAULT '[]', "
+                  "PRIMARY KEY(user_id, company_id))")
+        if not c.execute("SELECT 1 FROM shop_access").fetchone():  # прежние доступы — в XUPING
+            c.execute("INSERT OR IGNORE INTO shop_access(user_id, company_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
+                      "SELECT user_id, 1, role, point_id, kpi_pct, senior_id, senior_pct, perms FROM shop_staff")
+        for co in c.execute("SELECT id, title FROM shop_companies").fetchall():  # у каждой компании — хотя бы один филиал
+            if not c.execute("SELECT 1 FROM shop_points WHERE company_id=?", (co["id"],)).fetchone():
+                c.execute("INSERT INTO shop_points(title, address, company_id) VALUES('Основной магазин', '', ?)", (co["id"],))
+    import catalog  # каталог товаров (копия BILLZ) — в отдельном файле базы
+    catalog.init()
+    import erp_clients  # долги и погашения
+    erp_clients.init()
+    import erp_slides  # слайдер рекламы в кабинете клиента
+    erp_slides.init()
 
 
 # ---------- настройки ----------
@@ -101,13 +142,87 @@ def save_settings(data: dict):
 
 # ---------- сотрудники, роли, права ----------
 
+# ---------- компании ----------
+# Текущая компания — на время одного запроса (кабинет присылает её в заголовке X-Co, см. webapp.bind_company).
+# Без запроса (фоновые задачи) — компания 1 (XUPING).
+_ctx = threading.local()
+
+
+def billz_company() -> int:
+    """К какой компании подключён BILLZ (выбирает владелец на странице компании; 0 — ни к какой). Сначала — XUPING (1)."""
+    v = core.flag_json("billz_company")
+    return int(v.get("id", 1)) if isinstance(v, dict) else 1
+
+
+def set_billz_company(cid: int) -> None:
+    core.flag_json("billz_company", {"id": int(cid or 0)})
+
+
+@contextmanager
+def company_ctx(cid):
+    """Временно работать с другой компанией (страница компании у владельца)."""
+    old = getattr(_ctx, "co", None)
+    _ctx.co = int(cid)
+    try:
+        yield
+    finally:
+        _ctx.co = old
+
+
+def set_company(req) -> None:
+    """Начало запроса: какую компанию просит кабинет (ещё не проверено)."""
+    try:
+        _ctx.req = int(req or 0) or None
+    except (TypeError, ValueError):
+        _ctx.req = None
+    _ctx.co = None
+
+
+def company() -> int:
+    return getattr(_ctx, "co", None) or getattr(_ctx, "req", None) or 1
+
+
+def companies(uid=None) -> list:
+    """Компании: все (uid не указан или владелец) или те, где у сотрудника есть доступ."""
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_companies WHERE active=1 ORDER BY sort, id")]
+        if uid is None or core.is_admin(uid):
+            return rows
+        mine = {r[0] for r in c.execute("SELECT company_id FROM shop_access WHERE user_id=?", (uid,))}
+    return [r for r in rows if r["id"] in mine]
+
+
+def bind_company(uid) -> int:
+    """Проверить запрошенную компанию: можно только ту, где у сотрудника есть доступ; иначе — первая доступная."""
+    ids = [r["id"] for r in companies(uid)]
+    req = getattr(_ctx, "req", None)
+    _ctx.co = req if req in ids else (ids[0] if ids else 1)
+    return _ctx.co
+
+
+def save_company(cid, title, active=True):
+    title = str(title or "").strip()[:60]
+    if not title:
+        return False, "Введите название компании."
+    with core.db() as c:
+        if cid:
+            if not active and c.execute("SELECT COUNT(*) FROM shop_companies WHERE active=1 AND id<>?", (int(cid),)).fetchone()[0] == 0:
+                return False, "Нужна хотя бы одна компания."
+            c.execute("UPDATE shop_companies SET title=?, active=? WHERE id=?", (title, int(bool(active)), int(cid)))
+        else:
+            cid = c.execute("INSERT INTO shop_companies(title, sort) VALUES(?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM shop_companies))",
+                            (title,)).lastrowid
+            c.execute("INSERT INTO shop_points(title, address, company_id) VALUES('Основной магазин', '', ?)", (cid,))
+    return True, f"Компания «{title}» сохранена"
+
+
 def staff_row(uid: int) -> dict:
-    """Роль сотрудника в ERP. Руководитель бота — всегда владелец."""
+    """Роль сотрудника в ERP в текущей компании. Руководитель бота — всегда владелец."""
     if core.is_admin(uid):
         return {"user_id": uid, "role": "owner", "point_id": None, "kpi_pct": 0, "senior_id": None, "senior_pct": 0,
                 "perms": sorted(PERMS)}
     with core.db() as c:
-        r = c.execute("SELECT * FROM shop_staff WHERE user_id=?", (uid,)).fetchone()
+        r = c.execute("SELECT * FROM shop_access WHERE user_id=? AND company_id=?", (uid, company())).fetchone()
     if not r:
         return {}
     d = dict(r)
@@ -120,16 +235,25 @@ def can(uid: int, perm: str) -> bool:
 
 
 def has_access(uid: int) -> bool:
-    return bool(staff_row(uid))
+    """Есть ли доступ к ERP хотя бы в одной компании (вход в приложение)."""
+    if core.is_admin(uid):
+        return True
+    with core.db() as c:
+        return bool(c.execute("SELECT 1 FROM shop_access WHERE user_id=?", (uid,)).fetchone())
 
 
 def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, senior_pct, perms):
     if not core.employee(uid):
         return False, "Сотрудник не найден."
     if role == "none":
+        co = company()
         with core.db() as c:
-            c.execute("DELETE FROM shop_staff WHERE user_id=?", (uid,))
-            c.execute("UPDATE shop_staff SET senior_id=NULL WHERE senior_id=?", (uid,))
+            c.execute("DELETE FROM shop_access WHERE user_id=? AND company_id=?", (uid, co))
+            c.execute("UPDATE shop_access SET senior_id=NULL WHERE senior_id=? AND company_id=?", (uid, co))
+            if c.execute("SELECT 1 FROM shop_access WHERE user_id=?", (uid,)).fetchone():  # в другой компании доступ остался
+                return True, f"{core.name(uid)}: доступ к этой компании закрыт"
+            c.execute("DELETE FROM shop_logins WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform LIKE 'erp%'", (uid,))
             import staff_text as st
             c.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, 'staff_kb', 'staff')",
                       (uid, st.s(core.staff_lang(uid), "shop_closed")))
@@ -140,6 +264,8 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
         kpi_pct, senior_pct = float(kpi_pct or 0), float(senior_pct or 0)
         point_id = int(point_id) if point_id else None
         senior_id = int(senior_id) if senior_id else None
+        if point_id and point_id not in {p["id"] for p in points()}:
+            return False, "Этот филиал — в другой компании."
     except (TypeError, ValueError):
         return False, "Проверьте числа."
     if not (0 <= kpi_pct <= 100 and 0 <= senior_pct <= 100):
@@ -156,9 +282,9 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
         s = (staff_row(s) or {}).get("senior_id")
     perms = sorted(p for p in (perms or []) if p in PERMS)
     with core.db() as c:
-        had = c.execute("SELECT role FROM shop_staff WHERE user_id=?", (uid,)).fetchone()
-        c.execute("INSERT OR REPLACE INTO shop_staff(user_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
-                  "VALUES(?, ?, ?, ?, ?, ?, ?)", (uid, role, point_id, kpi_pct, senior_id, senior_pct, json.dumps(perms)))
+        had = c.execute("SELECT role FROM shop_access WHERE user_id=?", (uid,)).fetchone()
+        c.execute("INSERT OR REPLACE INTO shop_access(user_id, company_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
+                  "VALUES(?, ?, ?, ?, ?, ?, ?, ?)", (uid, company(), role, point_id, kpi_pct, senior_id, senior_pct, json.dumps(perms)))
         if not had or had["role"] != role:  # сотруднику — сообщение и новая клавиатура с кнопкой «🧾 Продажи»
             import staff_text as st
             L = core.staff_lang(uid)
@@ -169,27 +295,96 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
 
 def staff_list() -> list:
     with core.db() as c:
-        rows = {r["user_id"]: dict(r) for r in c.execute("SELECT * FROM shop_staff")}
+        rows = {r["user_id"]: dict(r) for r in c.execute("SELECT * FROM shop_access WHERE company_id=?", (company(),))}
+        logins = {r["user_id"]: r["login"] for r in c.execute("SELECT user_id, login FROM shop_logins")}
     out = []
     for uid in config.EMPLOYEES:
         r = rows.get(uid) or {}
         out.append({"id": uid, "name": core.name(uid), "role": r.get("role") or "none", "point_id": r.get("point_id"),
                     "kpi_pct": r.get("kpi_pct") or 0, "senior_id": r.get("senior_id"), "senior_pct": r.get("senior_pct") or 0,
-                    "perms": json.loads(r.get("perms") or "[]")})
+                    "perms": json.loads(r.get("perms") or "[]"), "login": logins.get(uid) or ""})
     return out
+
+
+# ---------- вход в приложение RADI ERP по логину и паролю ----------
+# Логин и пароль задаёт владелец (Настройки ERP → сотрудник). Пароль хранится только как хэш.
+# 5 неверных паролей подряд — вход по этому логину закрыт на 15 минут.
+
+LOGIN_FAILS, LOGIN_LOCK_MIN = 5, 15
+
+
+def _hash(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
+
+
+def set_login(uid: int, login: str, password: str):
+    """Владелец задаёт сотруднику логин и пароль. Пустой логин — вход по паролю закрыт."""
+    login = str(login or "").strip().lower()
+    password = str(password or "")
+    if not login:
+        with core.db() as c:
+            c.execute("DELETE FROM shop_logins WHERE user_id=?", (uid,))
+        return True, f"{core.name(uid)}: вход по паролю закрыт"
+    if not has_access(uid):
+        return False, "Сначала дайте сотруднику роль в ERP."
+    if not re.fullmatch(r"[a-z0-9._-]{3,32}", login):
+        return False, "Логин — от 3 до 32 латинских букв / цифр (можно . _ -)."
+    with core.db() as c:
+        other = c.execute("SELECT user_id FROM shop_logins WHERE login=? AND user_id<>?", (login, uid)).fetchone()
+        if other:
+            return False, "Такой логин уже занят."
+        old = c.execute("SELECT * FROM shop_logins WHERE user_id=?", (uid,)).fetchone()
+        if not password:
+            if not old:
+                return False, "Введите пароль (не короче 6 символов)."
+            c.execute("UPDATE shop_logins SET login=? WHERE user_id=?", (login, uid))
+            return True, f"{core.name(uid)}: логин изменён"
+        if len(password) < 6:
+            return False, "Пароль — не короче 6 символов."
+        salt = secrets.token_hex(16)
+        c.execute("INSERT OR REPLACE INTO shop_logins(user_id, login, salt, hash, fails, locked_until, set_at) "
+                  "VALUES(?, ?, ?, ?, 0, NULL, ?)", (uid, login, salt, _hash(password, salt), core.now().strftime(core.FMT)))
+        # новый пароль — старые входы по паролю выходят
+        c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform='erp-pass'", (uid,))
+    return True, f"{core.name(uid)}: логин и пароль сохранены"
+
+
+def check_login(login: str, password: str):
+    """(uid, None) — верно; (None, текст ошибки) — нет."""
+    login = str(login or "").strip().lower()
+    bad = "Неверный логин или пароль · Login yoki parol noto'g'ri"
+    if not login or not password:
+        return None, bad
+    now = core.now()
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_logins WHERE login=?", (login,)).fetchone()
+        if not r:
+            return None, bad
+        if r["locked_until"] and r["locked_until"] > now.strftime(core.FMT):
+            return None, f"Слишком много попыток — подождите {LOGIN_LOCK_MIN} минут · {LOGIN_LOCK_MIN} daqiqa kuting"
+        if not hmac.compare_digest(_hash(str(password), r["salt"]), r["hash"]):
+            fails = (r["fails"] or 0) + 1
+            lock = (now + timedelta(minutes=LOGIN_LOCK_MIN)).strftime(core.FMT) if fails >= LOGIN_FAILS else None
+            c.execute("UPDATE shop_logins SET fails=?, locked_until=? WHERE user_id=?", (0 if lock else fails, lock, r["user_id"]))
+            return None, bad
+        c.execute("UPDATE shop_logins SET fails=0, locked_until=NULL WHERE user_id=?", (r["user_id"],))
+    if not has_access(r["user_id"]):
+        return None, "Доступ к ERP закрыт · ERP ga kirish yopiq"
+    return r["user_id"], None
 
 
 def team_of(uid: int) -> list:
     """Прямые помощники старшего."""
     with core.db() as c:
-        return [r["user_id"] for r in c.execute("SELECT user_id FROM shop_staff WHERE senior_id=?", (uid,))]
+        return [r["user_id"] for r in c.execute("SELECT user_id FROM shop_access WHERE senior_id=? AND company_id=?", (uid, company()))]
 
 
 # ---------- точки и типы оплаты ----------
 
 def points(active_only=False) -> list:
     with core.db() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM shop_points" + (" WHERE active=1" if active_only else "") + " ORDER BY id")]
+        return [dict(r) for r in c.execute("SELECT * FROM shop_points WHERE company_id=?" + (" AND active=1" if active_only else "")
+                                           + " ORDER BY id", (company(),))]
 
 
 def save_point(pid, title, address, active=True):
@@ -198,10 +393,10 @@ def save_point(pid, title, address, active=True):
         return False, "Введите название точки."
     with core.db() as c:
         if pid:
-            c.execute("UPDATE shop_points SET title=?, address=?, active=? WHERE id=?",
-                      (title, str(address or "")[:200], int(bool(active)), int(pid)))
+            c.execute("UPDATE shop_points SET title=?, address=?, active=? WHERE id=? AND company_id=?",
+                      (title, str(address or "")[:200], int(bool(active)), int(pid), company()))
         else:
-            c.execute("INSERT INTO shop_points(title, address) VALUES(?, ?)", (title, str(address or "")[:200]))
+            c.execute("INSERT INTO shop_points(title, address, company_id) VALUES(?, ?, ?)", (title, str(address or "")[:200], company()))
     return True, f"Точка «{title}» сохранена"
 
 
@@ -236,6 +431,19 @@ def _phone(p) -> str:
     return "+" + d if len(d) >= 9 else ""
 
 
+def birth_iso(v) -> str:
+    """Дата рождения «ГГГГ-ММ-ДД» (или «ДД.ММ.ГГГГ») → «ГГГГ-ММ-ДД»; неверная — пустая строка."""
+    v = str(v or "").strip()
+    m = re.fullmatch(r"(\d{2})\.(\d{2})\.(\d{4})", v)
+    if m:
+        v = f"{m[3]}-{m[2]}-{m[1]}"
+    try:
+        d = datetime.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return v if 1920 <= d.year <= core.now().year - 5 else ""
+
+
 def _tail(p) -> str:
     return re.sub(r"\D", "", str(p or ""))[-9:]
 
@@ -258,22 +466,43 @@ def find_client(phone: str) -> dict:
     if len(tail) < 9:
         return {"found": False, "error": "Введите номер полностью"}
     with core.db() as c:
-        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
+        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone() or \
+            c.execute("SELECT * FROM shop_clients WHERE phone2 LIKE ?", ("%" + tail,)).fetchone()
+        if r:  # нашли по второму номеру — дальше работаем с основным
+            phone, tail = r["phone"], _tail(r["phone"])
         bot = c.execute("SELECT * FROM clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
         store = c.execute("SELECT * FROM billz_clients WHERE phone_tail=?", (tail,)).fetchone()
     name = (r and r["name"]) or (bot and core.client_full_name(dict(bot))) or \
         (store and " ".join(x for x in (store["first_name"], store["last_name"]) if x)) or ""
     res = {"found": bool(r), "id": r["id"] if r else None, "phone": _phone(phone), "name": name,
            "in_bot": bool(bot), "tier": core.tier_title(core.tier_of(dict(bot))) if bot else None,
-           "note": (r and r["note"]) or ""}
+           "note": (r and r["note"]) or "", "birth": (r and r["birth"]) or "",
+           "gender": (r and r["gender"]) or "", "phone2": (r and r["phone2"]) or ""}
     if r:
         res["points"] = loyalty_balance(r["id"])
         fb = frozen_bonuses(r["id"])
         res["frozen"] = sum(b["amount"] for b in fb)
         res["frozen_until"] = fb[0]["unfreeze_at"][:10] if fb else None
+        res["debt"] = client_debt(r["id"])  # активный долг — кассир видит при новой продаже
     else:
         res["points"], res["frozen"], res["frozen_until"] = 0, 0, None
     return res
+
+
+def client_debt(cid: int):
+    """Активный долг клиента в этой компании: {left, n, due, overdue_days} или None."""
+    with core.db() as c:
+        rows = [dict(x) for x in c.execute("SELECT s.id, s.debt_amount, s.debt_due, s.created_at, "
+                                           "(SELECT COALESCE(SUM(amount), 0) FROM shop_debt_pays d WHERE d.sale_id=s.id) AS paid "
+                                           "FROM shop_sales s WHERE s.client_id=? AND s.company_id=? AND s.status='ok' AND s.debt_amount>0",
+                                           (int(cid), company()))]
+    rows = [r for r in rows if r["debt_amount"] - r["paid"] >= 0.5]
+    if not rows:
+        return None
+    due = min((r["debt_due"] or r["created_at"][:10]) for r in rows)
+    late = (core.now().date() - datetime.strptime(due, "%Y-%m-%d").date()).days
+    return {"left": round(sum(r["debt_amount"] - r["paid"] for r in rows), 2), "n": len(rows),
+            "due": f"{due[8:10]}.{due[5:7]}.{due[:4]}", "overdue_days": max(0, late)}
 
 
 def search_clients(q: str, limit: int = 20) -> list:
@@ -311,7 +540,8 @@ def search_clients(q: str, limit: int = 20) -> list:
     with core.db() as c:
         if cond:
             w, a = cond("phone")
-            rows = c.execute(f"SELECT * FROM shop_clients WHERE {w} LIMIT 50", a).fetchall()
+            w2, a2 = cond("COALESCE(phone2, '')")
+            rows = c.execute(f"SELECT * FROM shop_clients WHERE {w} OR {w2} LIMIT 50", a + a2).fetchall()
         else:
             rows = [r for r in c.execute("SELECT * FROM shop_clients") if name_ok(r["name"])][:50]
         for r in rows:
@@ -343,6 +573,12 @@ def search_clients(q: str, limit: int = 20) -> list:
     return out[:limit]
 
 
+def recent_clients(uid: int, limit: int = 30) -> list:
+    """Список под поиском клиента в продаже: последние покупатели (и новые клиенты) — сверху."""
+    import erp_clients
+    return [dict(o, tail=_tail(o["phone"]), src=["erp"]) for o in erp_clients.clients(uid, "", 0, limit)["items"]]
+
+
 def _client_id(c, phone: str, name: str) -> int:
     tail = _tail(phone)
     r = c.execute("SELECT id, name FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
@@ -364,6 +600,57 @@ def _num(v) -> float:
     return round(float(str(v or 0).replace(" ", "").replace(",", ".")), 2)
 
 
+# ---------- промокоды ----------
+# Владелец создаёт промокод (скидка % или сумма, срок, лимит использований); кассир вводит его в продаже.
+
+def promos() -> list:
+    with core.db() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM shop_promos ORDER BY active DESC, id DESC")]
+
+
+def save_promo(d: dict):
+    code = re.sub(r"\s+", "", str(d.get("code") or "")).upper()[:32]
+    if d.get("id") and d.get("delete"):
+        with core.db() as c:
+            c.execute("DELETE FROM shop_promos WHERE id=?", (int(d["id"]),))
+        return True, "Промокод удалён"
+    if not re.fullmatch(r"[A-Z0-9А-ЯЁ_-]{3,32}", code):
+        return False, "Промокод — от 3 букв / цифр, без пробелов."
+    mode = "pct" if d.get("mode") == "pct" else "sum"
+    try:
+        value, max_uses = float(d.get("value") or 0), int(d.get("max_uses") or 0)
+    except (TypeError, ValueError):
+        return False, "Проверьте числа."
+    if value <= 0 or (mode == "pct" and value > 100) or max_uses < 0:
+        return False, "Скидка: больше 0 (процент — до 100)."
+    until = str(d.get("until") or "")[:10] or None
+    with core.db() as c:
+        other = c.execute("SELECT id FROM shop_promos WHERE code=? AND id<>?", (code, int(d.get("id") or 0))).fetchone()
+        if other:
+            return False, "Такой промокод уже есть."
+        if d.get("id"):
+            c.execute("UPDATE shop_promos SET code=?, mode=?, value=?, max_uses=?, until=?, active=? WHERE id=?",
+                      (code, mode, value, max_uses, until, int(bool(d.get("active", True))), int(d["id"])))
+        else:
+            c.execute("INSERT INTO shop_promos(code, mode, value, max_uses, until, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                      (code, mode, value, max_uses, until, core.now().strftime(core.FMT)))
+    return True, f"Промокод {code} сохранён"
+
+
+def check_promo(code: str):
+    """(промокод, None) — можно применить; (None, причина) — нет."""
+    code = re.sub(r"\s+", "", str(code or "")).upper()
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_promos WHERE code=?", (code,)).fetchone()
+    if not r or not r["active"]:
+        return None, "Промокод не найден."
+    if r["until"] and r["until"] < core.now().strftime("%Y-%m-%d"):
+        return None, "Срок промокода истёк."
+    if r["max_uses"] and r["uses"] >= r["max_uses"]:
+        return None, "Промокод уже использован максимальное число раз."
+    return dict(r), None
+
+
 def create_sale(uid: int, d: dict):
     """Кассир вводит продажу. Возвращает (ok, msg, sale_id)."""
     me = staff_row(uid)
@@ -376,12 +663,29 @@ def create_sale(uid: int, d: dict):
         pays = [(int(p["type_id"]), _num(p["amount"])) for p in (d.get("payments") or []) if _num(p.get("amount"))]
         loyalty_val = _num(d.get("loyalty_value"))
         bonus_val = _num(d.get("bonus_value"))
+        frozen_val = _num(d.get("frozen_bonus"))
     except (TypeError, ValueError, KeyError):
         return False, "Проверьте суммы.", None
     try:
         disc_val = _num(d.get("discount_value"))
     except (TypeError, ValueError):
         return False, "Проверьте скидку.", None
+    items = []  # товары из каталога в чеке (сумма товаров входит в amount)
+    for it in (d.get("items") or [])[:200]:
+        try:
+            items.append({"id": str(it.get("id") or "")[:64], "name": str(it.get("name") or "")[:200], "sku": str(it.get("sku") or "")[:64],
+                          "barcode": str(it.get("barcode") or "")[:64], "price": _num(it.get("price")), "qty": _num(it.get("qty")) or 1})
+        except (TypeError, ValueError, AttributeError):
+            return False, "Проверьте товары в корзине.", None
+    if any(it["price"] < 0 or it["qty"] <= 0 for it in items) or sum(it["price"] * it["qty"] for it in items) > amount + 0.5:
+        return False, "Проверьте товары в корзине.", None
+    promo = None
+    if d.get("promo"):  # скидку по промокоду считает сервер — подменить её в кабинете нельзя
+        promo, why = check_promo(d.get("promo"))
+        if not promo:
+            return False, why, None
+        d = dict(d, discount_mode=promo["mode"], discount_value=promo["value"])
+        disc_val = promo["value"]
     discount = round(amount * disc_val / 100, 2) if d.get("discount_mode") == "pct" else disc_val
     if discount < 0 or discount > amount:
         return False, "Скидка не может быть больше суммы.", None
@@ -391,13 +695,18 @@ def create_sale(uid: int, d: dict):
         return False, "Введите номер клиента.", None
     if amount <= 0:
         return False, "Введите сумму покупки.", None
-    point_id = int(d.get("point_id") or me.get("point_id") or 0) or None
     try:
         seller = int(seller)
     except (TypeError, ValueError):
         return False, "Выберите продавца.", None
     if not core.employee(seller) and not core.is_admin(seller):
         return False, "Выберите продавца.", None
+    # точка — магазин продавца; не указан — магазин кассира; иначе «Основной магазин» (первая активная точка)
+    point_id = staff_row(seller).get("point_id") or me.get("point_id")
+    if not point_id:
+        with core.db() as c:
+            r = c.execute("SELECT id FROM shop_points WHERE active=1 AND company_id=? ORDER BY id LIMIT 1", (company(),)).fetchone()
+        point_id = r["id"] if r else None
     types = {t["id"]: t for t in pay_types()}
     if any(t not in types for t, _ in pays):
         return False, "Неизвестный тип оплаты.", None
@@ -420,44 +729,100 @@ def create_sale(uid: int, d: dict):
         pct, loyalty_amount = None, 0.0
     bonus_mode = d.get("bonus_mode") or "sum"
     bonus_amount = round(total * bonus_val / 100, 2) if bonus_mode == "pct" else bonus_val
-    freeze = any(types[t]["kind"] == "nasiya" for t, _ in pays) or bool(d.get("bonus_freeze"))
+    # замороженный бонус — только при оплате рассрочкой (тип оплаты «❄︎ Рассрочка»: Uzum Nasiya, Variant, Iman, Anor Bank)
+    nasiya = any(types[t]["kind"] == "nasiya" for t, _ in pays)
+    if frozen_val < 0 or (frozen_val and not nasiya):
+        return False, "Замороженный бонус — только при оплате рассрочкой (Uzum Nasiya, Variant, Iman, Anor Bank).", None
+    freeze = frozen_val > 0
+    contract = re.sub(r"\s+", " ", str(d.get("contract") or "")).strip()[:40] if nasiya else ""  # номер договора рассрочки
+    bonus_amount = round(bonus_amount + frozen_val, 2)
     debt = sum(a for t, a in pays if types[t]["kind"] == "debt")
+    debt_due = str(d.get("debt_due") or "")[:10]
+    if debt and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", debt_due) or debt_due < core.now().strftime("%Y-%m-%d")):
+        return False, "Продажа в долг: выберите дату, когда клиент оплатит.", None
     now = core.now()
+    birth = birth_iso(d.get("birth"))
+    with core.db() as c:
+        known = c.execute("SELECT id, birth FROM shop_clients WHERE phone LIKE ?", ("%" + _tail(phone),)).fetchone()
+    if not known and not birth:
+        return False, "Новый клиент: выберите дату рождения.", None
     with core.db() as c:
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
+        if birth and not (known and known["birth"]):
+            c.execute("UPDATE shop_clients SET birth=? WHERE id=?", (birth, cid))
+        # менеджер клиента: не назначен — им становится продавец первой продажи (владелец потом может сменить в карточке)
+        c.execute("UPDATE shop_clients SET manager_id=? WHERE id=? AND manager_id IS NULL", (seller, cid))
         bal = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (cid,)).fetchone()[0]
         if spent > bal + 0.5:
             raise_msg = f"У клиента только {bal:,.0f} баллов.".replace(",", " ")
             return False, raise_msg, None
         sid = c.execute(
-            "INSERT INTO shop_sales(point_id, cashier_id, seller_id, client_id, amount, points_spent, revenue, loyalty_on, "
-            "loyalty_pct, loyalty_amount, bonus_amount, bonus_frozen, exchange, debt_amount, kpi_mode, note, created_at, discount) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (point_id, uid, seller, cid, amount, spent, revenue, int(loyalty_on), pct, loyalty_amount, bonus_amount,
+            "INSERT INTO shop_sales(company_id, point_id, cashier_id, seller_id, client_id, amount, points_spent, revenue, loyalty_on, "
+            "loyalty_pct, loyalty_amount, bonus_amount, bonus_frozen, exchange, debt_amount, kpi_mode, note, created_at, discount, "
+            "promo, rtoken, debt_due) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (company(), point_id, uid, seller, cid, amount, spent, revenue, int(loyalty_on), pct, loyalty_amount, bonus_amount,
              int(freeze and bonus_amount > 0), int(bool(d.get("exchange"))), debt, "pending" if debt else "now",
-             str(d.get("note") or "")[:300], now.strftime(core.FMT), discount)).lastrowid
+             str(d.get("note") or "")[:300], now.strftime(core.FMT), discount, promo["code"] if promo else None,
+             secrets.token_urlsafe(12), debt_due if debt else None)).lastrowid
+        if contract:
+            c.execute("UPDATE shop_sales SET contract=? WHERE id=?", (contract, sid))
+        if promo:
+            c.execute("UPDATE shop_promos SET uses=uses+1 WHERE id=?", (promo["id"],))
         for t, a in pays:
             c.execute("INSERT INTO shop_sale_pay(sale_id, pay_type_id, amount) VALUES(?, ?, ?)", (sid, t, a))
+        for it in items:
+            c.execute("INSERT INTO shop_sale_items(sale_id, product_id, name, sku, barcode, price, qty) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                      (sid, it["id"], it["name"], it["sku"], it["barcode"], it["price"], it["qty"]))
         if spent:
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'spend', ?, ?)",
                       (cid, -spent, sid, now.strftime(core.FMT)))
         if loyalty_amount:
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'earn', ?, ?)",
                       (cid, loyalty_amount, sid, now.strftime(core.FMT)))
-        if bonus_amount:
-            if freeze:  # Uzum Nasiya / рассрочка — заморожен на 6 месяцев, разморозка вручную
-                until = _add_months(now, FREEZE_MONTHS)
-                c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at) VALUES(?, ?, ?, ?)",
-                          (cid, sid, bonus_amount, until.strftime(core.FMT)))
-            else:  # обычный бонус сразу становится баллами
-                c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'bonus', ?, ?)",
-                          (cid, bonus_amount, sid, now.strftime(core.FMT)))
+        if freeze:  # рассрочка — заморожен на 210 дней, потом сам переходит в баллы (daily → auto_unfreeze)
+            c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at) VALUES(?, ?, ?, ?)",
+                      (cid, sid, frozen_val, (now + timedelta(days=FREEZE_DAYS)).strftime(core.FMT)))
+        if bonus_amount - frozen_val > 0.005:  # обычный бонус сразу становится баллами
+            c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'bonus', ?, ?)",
+                      (cid, round(bonus_amount - frozen_val, 2), sid, now.strftime(core.FMT)))
         bot_uid = c.execute("SELECT bot_uid FROM shop_clients WHERE id=?", (cid,)).fetchone()["bot_uid"]
         if d.get("draft_id"):  # провели отложенную — черновик больше не нужен
             c.execute("DELETE FROM shop_drafts WHERE id=?", (int(d["draft_id"]),))
     if settings()["client_live"] and bot_uid:
         _notify_sale(bot_uid, sid)
+    try:  # тестовый бот «XUPING Bonus TEST» (данные ERP) — «спасибо за покупку» сразу
+        import erp_testbot
+        erp_testbot.notify_sale(sid)
+    except Exception:  # noqa: BLE001 — продажа уже сохранена
+        logging.exception("ERP тест-бот")
     return True, f"🧾 Продажа №{sid} сохранена", sid
+
+
+def sale_token(sid: int) -> str:
+    with core.db() as c:
+        r = c.execute("SELECT rtoken FROM shop_sales WHERE id=?", (int(sid),)).fetchone()
+    return (r["rtoken"] or "") if r else ""
+
+
+def receipt(token: str):
+    """Чек продажи по секретной ссылке (для клиента): магазин, товары, суммы, оплаты, баллы."""
+    if not token or len(token) < 10:
+        return None
+    with core.db() as c:
+        r = c.execute("SELECT s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point, p.address FROM shop_sales s "
+                      "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
+                      "WHERE s.rtoken=?", (str(token),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["items"] = [dict(x) for x in c.execute("SELECT * FROM shop_sale_items WHERE sale_id=?", (d["id"],))]
+        d["pays"] = [dict(x) for x in c.execute("SELECT sp.amount, t.title FROM shop_sale_pay sp LEFT JOIN shop_pay_types t "
+                                                 "ON t.id=sp.pay_type_id WHERE sale_id=?", (d["id"],))]
+        d["balance"] = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (d["client_id"],)).fetchone()[0]
+    d["seller"] = core.name(d["seller_id"]) if d["seller_id"] else ""
+    ph = d.get("client_phone") or ""
+    d["client_phone"] = ph[:-7] + "***" + ph[-4:] if len(ph) > 8 else ph  # в чеке номер скрыт
+    return d
 
 
 def _add_months(t: datetime, n: int) -> datetime:
@@ -490,10 +855,10 @@ def _notify_sale(bot_uid: int, sid: int) -> None:
         extra.append(i18n.t(lang, "erp_earned", sum=_money(s["loyalty_amount"], lang)))
     if s["points_spent"]:
         extra.append(i18n.t(lang, "erp_spent", sum=_money(s["points_spent"], lang)))
-    if s["bonus_amount"] and s["bonus_frozen"]:
-        with core.db() as c:
-            b = c.execute("SELECT unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
-        extra.append(i18n.t(lang, "erp_frozen", sum=_money(s["bonus_amount"], lang), date=b["unfreeze_at"][8:10] + "." +
+    with core.db() as c:
+        b = c.execute("SELECT amount, unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
+    if b:
+        extra.append(i18n.t(lang, "erp_frozen", sum=_money(b["amount"], lang), date=b["unfreeze_at"][8:10] + "." +
                             b["unfreeze_at"][5:7] + "." + b["unfreeze_at"][:4]))
     if extra:
         text += "\n" + "\n".join(extra)
@@ -513,7 +878,16 @@ def visible_sellers(uid: int):
     return ids
 
 
-def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 300, q: str = "", point_id=None) -> list:
+def sale_net(r) -> float:
+    """Сколько денег продажа принесла (в продажи магазина и продавца): без скидки и без части «в долг».
+    Погашение долга — его сумма (в день погашения)."""
+    if r.get("status") == "repay":
+        return r["amount"]
+    return (r["amount"] or 0) - (r.get("discount") or 0) - (r.get("debt_amount") or 0)
+
+
+def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 300, q: str = "", point_id=None,
+               repays_on: bool = True) -> list:
     t = core.now()
     day_from = day_from or t.strftime("%Y-%m-%d")
     day_to = day_to or day_from
@@ -522,11 +896,23 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         rows = [dict(r) for r in c.execute(
             "SELECT s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point FROM shop_sales s "
             "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
-            "WHERE substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT ?", (day_from, day_to, limit))]
+            "WHERE s.company_id=? AND substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT ?",
+            (company(), day_from, day_to, limit))]
         pays = {}
-        for r in c.execute("SELECT sp.*, t.title, t.icon FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
+        for r in c.execute("SELECT sp.*, t.title, t.icon, t.kind FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
                            "WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows) if rows else "SELECT 1 WHERE 0"):
-            pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"]})
+            pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"], "kind": r["kind"]})
+        # погашения долгов за период — это деньги, полученные в день погашения (продажа в долг до оплаты продажей не считается)
+        repays = [dict(r) for r in c.execute(
+            "SELECT d.id AS pay_id, d.amount AS pay_amount, d.created_at AS pay_at, d.by_uid, d.note AS pay_note, t.title AS ptitle, "
+            "t.icon AS picon, s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point FROM shop_debt_pays d "
+            "JOIN shop_sales s ON s.id=d.sale_id LEFT JOIN shop_pay_types t ON t.id=d.pay_type_id "
+            "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
+            "WHERE s.company_id=? AND substr(d.created_at, 1, 10) BETWEEN ? AND ?", (company(), day_from, day_to))] if repays_on else []
+        items = {}
+        if rows:
+            for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows)):
+                items.setdefault(r["sale_id"], []).append({"name": r["name"], "sku": r["sku"], "price": r["price"], "qty": r["qty"]})
     out = []
     q = str(q or "").strip().lower()
     for r in rows:
@@ -537,16 +923,40 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         r["seller"] = core.name(r["seller_id"]) if r["seller_id"] else "—"
         r["cashier"] = core.name(r["cashier_id"]) if r["cashier_id"] else "—"
         r["pays"] = pays.get(r["id"], [])
+        r["items"] = items.get(r["id"], [])
         r["time"] = r["created_at"][11:16]
         r["date"] = r["created_at"][8:10] + "." + r["created_at"][5:7] + "." + r["created_at"][:4]
-        if q and q not in f"{r['id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} {r['cashier']}".lower():
+        r["net"] = sale_net(r) if r["status"] == "ok" else 0
+        if q and q not in f"{r['id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} {r['cashier']} {r.get('contract') or ''}".lower():
             continue
         out.append(r)
+    for d in repays:
+        if who is not None and d["seller_id"] not in who and d["cashier_id"] != uid:
+            continue
+        if point_id and d["point_id"] != int(point_id):
+            continue
+        r = {"id": "П" + str(d["pay_id"]), "status": "repay", "sale_id": d["id"], "sale_date": d["created_at"][8:10] + "." + d["created_at"][5:7]
+             + "." + d["created_at"][:4], "amount": d["pay_amount"], "discount": 0, "debt_amount": 0, "points_spent": 0, "loyalty_amount": 0,
+             "bonus_amount": 0, "bonus_frozen": 0, "exchange": 0, "revenue": d["pay_amount"], "seller_id": d["seller_id"],
+             "cashier_id": d["by_uid"], "client_id": d["client_id"], "client_name": d["client_name"], "client_phone": d["client_phone"],
+             "point_id": d["point_id"], "point": d["point"], "created_at": d["pay_at"], "note": d["pay_note"] or "",
+             "pays": [{"title": d["ptitle"] or "", "icon": d["picon"] or "💵", "amount": d["pay_amount"], "kind": "normal"}], "items": []}
+        r["seller"] = core.name(r["seller_id"]) if r["seller_id"] else "—"
+        r["cashier"] = core.name(r["cashier_id"]) if r["cashier_id"] else "—"
+        r["time"], r["date"] = d["pay_at"][11:16], d["pay_at"][8:10] + "." + d["pay_at"][5:7] + "." + d["pay_at"][:4]
+        r["net"] = r["amount"]
+        if q and q not in f"{r['sale_id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} долг погашение".lower():
+            continue
+        out.append(r)
+    if repays:
+        out.sort(key=lambda r: r["created_at"], reverse=True)
     return out
 
 
 def billz_sales_list(day_from: str = None, day_to: str = None, q: str = "", point_id=None) -> list:
     """Продажи из BILLZ (копия) в том же виде, что и наши, — для транзакций, главной и сверки."""
+    if company() != billz_company():  # копия BILLZ — только у компании, к которой подключён BILLZ
+        return []
     t = core.now()
     day_from = day_from or t.strftime("%Y-%m-%d")
     day_to = day_to or day_from
@@ -646,22 +1056,40 @@ def save_note(phone: str, note: str, name: str = ""):
 
 
 def summary(rows: list) -> dict:
+    """Итоги за период. Продажи магазина и продавцов — только полученные деньги: продажа без части «в долг»
+    + погашения долгов в день погашения. Часть «в долг» — отдельно (debt_new), к продажам не прибавляется."""
     ok = [r for r in rows if r["status"] == "ok"]
+    act = [r for r in rows if r["status"] in ("ok", "repay")]
+    net = lambda r: r["net"] if "net" in r else sale_net(r)
     by_pay = {}
-    for r in ok:
+    for r in act:
         for p in r["pays"]:
+            if p.get("kind") == "debt":  # «в долг» — не деньги, они придут погашением
+                continue
             by_pay[p["icon"] + " " + p["title"]] = by_pay.get(p["icon"] + " " + p["title"], 0) + p["amount"]
-    by_point, by_seller, by_hour = {}, {}, [0] * 24
-    for r in ok:
-        by_point[r["point"] or "—"] = by_point.get(r["point"] or "—", 0) + r["amount"] - (r["discount"] or 0)
-        by_seller[r["seller"]] = by_seller.get(r["seller"], 0) + r["amount"] - (r["discount"] or 0)
-        by_hour[int(r["time"][:2])] += r["amount"] - (r["discount"] or 0)
-    tot = sum(r["amount"] - (r["discount"] or 0) for r in ok)
-    return {"count": len(ok), "total": tot, "avg": tot / len(ok) if ok else 0, "discount": sum(r["discount"] or 0 for r in ok),
+    by_point, by_seller, by_hour, by_day = {}, {}, [0] * 24, {}
+    for r in act:
+        v = net(r)
+        if abs(v) < 0.005:
+            continue
+        by_point[r["point"] or "—"] = by_point.get(r["point"] or "—", 0) + v
+        by_seller[r["seller"]] = by_seller.get(r["seller"], 0) + v
+        by_hour[int(r["time"][:2])] += v
+        by_day[r["date"]] = by_day.get(r["date"], 0) + v  # «ДД.ММ.ГГГГ» → сумма за день (для графика за период)
+    tot = sum(net(r) for r in act)
+    n = sum(1 for r in act if net(r) >= 0.5)
+    by_day = sorted(by_day.items(), key=lambda x: x[0][6:] + x[0][3:5] + x[0][:2])
+    repays = [r for r in rows if r["status"] == "repay"]
+    tx = {"sale": len(ok), "return": sum(1 for r in rows if r["status"] == "return"), "repay": len(repays),
+          "exchange": sum(1 for r in rows if r["status"] == "exchange" or (r["status"] == "ok" and r.get("exchange")))}
+    return {"by_day": by_day, "tx": tx, "tx_total": len(rows), "count": n, "total": tot, "avg": tot / n if n else 0,
+            "discount": sum(r["discount"] or 0 for r in ok),
             "by_point": sorted(by_point.items(), key=lambda x: -x[1]), "by_seller": sorted(by_seller.items(), key=lambda x: -x[1]),
             "by_hour": by_hour, "amount": sum(r["amount"] for r in ok), "revenue": sum(r["revenue"] for r in ok),
             "points_spent": sum(r["points_spent"] for r in ok), "loyalty": sum(r["loyalty_amount"] for r in ok),
-            "bonus": sum(r["bonus_amount"] for r in ok), "by_pay": by_pay}
+            "bonus": sum(r["bonus_amount"] for r in ok), "by_pay": by_pay,
+            "debt_new": sum(r.get("debt_amount") or 0 for r in ok), "repaid": sum(r["amount"] for r in repays),
+            "gross": sum(r["amount"] - (r["discount"] or 0) for r in ok), "sales_n": len(ok)}
 
 
 # ---------- отложенные продажи ----------
@@ -678,16 +1106,16 @@ def save_draft(uid: int, data: dict, draft_id=None):
                       (json.dumps(data, ensure_ascii=False), title, int(draft_id), uid))
             did = int(draft_id)
         else:
-            did = c.execute("INSERT INTO shop_drafts(cashier_id, data, title, created_at) VALUES(?, ?, ?, ?)",
-                            (uid, json.dumps(data, ensure_ascii=False), title, core.now().strftime(core.FMT))).lastrowid
+            did = c.execute("INSERT INTO shop_drafts(cashier_id, data, title, created_at, company_id) VALUES(?, ?, ?, ?, ?)",
+                            (uid, json.dumps(data, ensure_ascii=False), title, core.now().strftime(core.FMT), company())).lastrowid
     return True, "⏸ Продажа отложена", did
 
 
 def drafts(uid: int) -> list:
     me = staff_row(uid)
     with core.db() as c:
-        rows = c.execute("SELECT * FROM shop_drafts" + ("" if me.get("role") == "owner" else " WHERE cashier_id=?") +
-                         " ORDER BY id DESC", () if me.get("role") == "owner" else (uid,)).fetchall()
+        rows = c.execute("SELECT * FROM shop_drafts WHERE company_id=?" + ("" if me.get("role") == "owner" else " AND cashier_id=?") +
+                         " ORDER BY id DESC", (company(),) if me.get("role") == "owner" else (company(), uid)).fetchall()
     return [{"id": r["id"], "title": r["title"], "data": json.loads(r["data"]), "cashier": core.name(r["cashier_id"]),
              "when": r["created_at"][8:10] + "." + r["created_at"][5:7] + " " + r["created_at"][11:16]} for r in rows]
 
@@ -718,23 +1146,24 @@ def import_from_billz():
             if s.get("deleted_at") or not s.get("name"):
                 continue
             r = c.execute("SELECT id FROM shop_points WHERE billz_id=?", (s["id"],)).fetchone() or next(
-                (x for x in c.execute("SELECT id, title FROM shop_points WHERE billz_id IS NULL").fetchall()
+                (x for x in c.execute("SELECT id, title FROM shop_points WHERE billz_id IS NULL AND company_id=?", (billz_company(),)).fetchall()
                  if (x["title"] or "").strip().lower() == s["name"].strip().lower()), None)
             if r:
                 c.execute("UPDATE shop_points SET title=?, billz_id=?, address=COALESCE(NULLIF(?, ''), address) WHERE id=?",
                           (s["name"], s["id"], s.get("address") or "", r["id"]))
             else:
-                c.execute("INSERT INTO shop_points(title, address, billz_id) VALUES(?, ?, ?)", (s["name"], s.get("address") or "", s["id"]))
+                c.execute("INSERT INTO shop_points(title, address, billz_id, company_id) VALUES(?, ?, ?, ?)",
+                          (s["name"], s.get("address") or "", s["id"], billz_company()))
                 np += 1
         # «Основной магазин» по умолчанию больше не нужен, если пришли настоящие и по нему нет продаж
         if shops:
-            c.execute("UPDATE shop_points SET active=0 WHERE billz_id IS NULL AND title='Основной магазин' AND "
-                      "id NOT IN (SELECT DISTINCT point_id FROM shop_sales WHERE point_id IS NOT NULL)")
+            c.execute("UPDATE shop_points SET active=0 WHERE billz_id IS NULL AND company_id=? AND title='Основной магазин' AND "
+                      "id NOT IN (SELECT DISTINCT point_id FROM shop_sales WHERE point_id IS NOT NULL)", (billz_company(),))
         for t in sorted(ptypes, key=lambda x: x.get("sequence_number") or 0):
             if t.get("dont_show_in_make_payment") or not t.get("name"):
                 continue
             name, low = t["name"], t["name"].lower()
-            kind = "nasiya" if re.search(r"nasiya|насия|рассроч|imanum|muddatli|installment", low) else \
+            kind = "nasiya" if re.search(NASIYA_RE, low) else \
                 "debt" if re.search(r"долг|qarz|debt", low) else "normal"
             icon = "💵" if t.get("is_cash_payment_type") or "налич" in low or "naqd" in low else "🟣" if kind == "nasiya" else \
                 "📝" if kind == "debt" else "💳"
@@ -767,8 +1196,8 @@ def bonuses_due(limit: int = 100) -> list:
 
 
 def unfreeze(uid: int, bonus_id: int):
-    if not can(uid, "unfreeze"):
-        return False, "Нет права размораживать бонусы."
+    if staff_row(uid).get("role") != "owner":  # пока размораживает только владелец (вручную, в карточке клиента)
+        return False, "Размораживать бонусы может только владелец."
     with core.db() as c:
         b = c.execute("SELECT * FROM shop_bonus WHERE id=? AND status='frozen'", (bonus_id,)).fetchone()
         if not b:
@@ -784,23 +1213,104 @@ def unfreeze(uid: int, bonus_id: int):
         with core.db() as c:
             c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (bot_uid, i18n.t(
                 lang, "erp_released", sum=_money(b["amount"], lang), bal=_money(loyalty_balance(b["client_id"]), lang))))
+    try:  # тестовый бот «XUPING Bonus TEST»
+        import erp_testbot
+        erp_testbot.notify_release(b["client_id"], b["amount"])
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP тест-бот: разморозка")
     return True, f"🔓 Бонус {b['amount']:,.0f} разморожен — переведён в баллы".replace(",", " ")
 
 
 # ---------- ежедневно: напоминания о разморозке и сгорание баллов ----------
 
+def auto_unfreeze() -> list:
+    """Наступил срок (210 дней) — замороженный бонус сам переходит в баллы клиента, клиенту приходит сообщение."""
+    now = core.now().strftime(core.FMT)
+    with core.db() as c:
+        due = [dict(r) for r in c.execute("SELECT b.*, sc.name, sc.phone FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
+                                          "WHERE b.status='frozen' AND b.unfreeze_at<=?", (now,))]
+    owner = (config.ADMINS or [0])[0]
+    done = [r for r in due if unfreeze(owner, r["id"])[0]]
+    if done:
+        lines = [f"• {r['name'] or r['phone']}: {r['amount']:,.0f} (продажа №{r['sale_id']})".replace(",", " ") for r in done[:30]]
+        with core.db() as c:
+            core.notify_admins(c, "🔓 Замороженные бонусы разморожены автоматически (7 месяцев прошло):\n" + "\n".join(lines))
+    return done
+
+
+def _fix_freeze_dates() -> None:
+    """Один раз: срок у уже замороженных бонусов — 210 дней от покупки (было 6 месяцев)."""
+    if not core.flag_once("shop_freeze_210"):
+        return
+    with core.db() as c:
+        for b in c.execute("SELECT b.id, s.created_at FROM shop_bonus b JOIN shop_sales s ON s.id=b.sale_id WHERE b.status='frozen'").fetchall():
+            t = datetime.strptime(b["created_at"][:19], core.FMT) + timedelta(days=FREEZE_DAYS)
+            c.execute("UPDATE shop_bonus SET unfreeze_at=? WHERE id=?", (t.strftime(core.FMT), b["id"]))
+        for t in c.execute("SELECT id, title FROM shop_pay_types WHERE kind='normal'").fetchall():
+            if re.search(NASIYA_RE, (t["title"] or "").lower()):
+                c.execute("UPDATE shop_pay_types SET kind='nasiya' WHERE id=?", (t["id"],))
+
+
+def fill_managers() -> None:
+    """Один раз: у клиентов без менеджера — продавец их первой покупки."""
+    if not core.flag_once("shop_fill_managers"):
+        return
+    with core.db() as c:
+        c.execute("UPDATE shop_clients SET manager_id=(SELECT seller_id FROM shop_sales s WHERE s.client_id=shop_clients.id "
+                  "AND s.status='ok' AND s.seller_id IS NOT NULL ORDER BY s.id LIMIT 1) WHERE manager_id IS NULL")
+
+
+def mark_nasiya_kinds() -> None:
+    """Типы оплат рассрочки (Uzum Nasiya, Iman, Variant, Anor Bank) — вид «❄︎ Рассрочка» по названию (один раз на версию правила)."""
+    if not core.flag_once("shop_nasiya_kinds_2"):
+        return
+    with core.db() as c:
+        for t in c.execute("SELECT id, title FROM shop_pay_types WHERE kind='normal'").fetchall():
+            if re.search(NASIYA_RE, (t["title"] or "").lower()):
+                c.execute("UPDATE shop_pay_types SET kind='nasiya' WHERE id=?", (t["id"],))
+
+
+def freeze_reminders() -> None:
+    """Срок замороженного бонуса наступил — напомнить владельцу (размораживает он вручную в карточке клиента)."""
+    t = core.now().strftime(core.FMT)
+    with core.db() as c:
+        due = c.execute("SELECT b.*, sc.name, sc.phone, s.contract FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
+                        "LEFT JOIN shop_sales s ON s.id=b.sale_id WHERE b.status='frozen' AND b.reminded=0 AND b.unfreeze_at<=?", (t,)).fetchall()
+        if due:
+            lines = [(f"• {r['name'] or r['phone']}: {r['amount']:,.0f}" + (f" · договор {r['contract']}" if r["contract"] else "")
+                      + f" (продажа №{r['sale_id']})").replace(",", " ") for r in due[:30]]
+            core.notify_admins(c, "🔓 Срок замороженных бонусов наступил (210 дней). Разморозить — RADI ERP → Клиенты → карточка "
+                                  "клиента → «❄︎ Замороженные бонусы»:\n" + "\n".join(lines))
+            c.execute("UPDATE shop_bonus SET reminded=1 WHERE status='frozen' AND reminded=0 AND unfreeze_at<=?", (t,))
+
+
 def daily() -> None:
+    try:
+        _fix_freeze_dates()
+        mark_nasiya_kinds()
+        fill_managers()
+        freeze_reminders()  # авторазморозка (auto_unfreeze) пока выключена — владелец размораживает вручную
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: замороженные бонусы")
+    try:
+        import erp_clients
+        erp_clients.debt_reminders()
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: напоминания о долгах")
+    try:
+        import erp_clients
+        erp_clients.apply_pending_tiers()  # статус из ERP — клиенту, который только что пришёл в бот
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: статусы клиентов")
+    try:
+        import catalog
+        catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.exception("Каталог BILLZ")
     t = core.now()
     if not core.flag_once(f"shop_daily:{t:%Y-%m-%d}"):
         return
-    with core.db() as c:
-        due = c.execute("SELECT b.*, sc.name, sc.phone FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
-                        "WHERE b.status='frozen' AND b.reminded=0 AND b.unfreeze_at<=?", (t.strftime(core.FMT),)).fetchall()
-        if due:
-            lines = [f"• {r['name'] or r['phone']}: {r['amount']:,.0f} (продажа №{r['sale_id']})".replace(",", " ") for r in due[:30]]
-            core.notify_admins(c, "🔓 Пора проверить рассрочку и разморозить бонусы (ERP → Бонусы):\n" + "\n".join(lines))
-            c.execute("UPDATE shop_bonus SET reminded=1 WHERE status='frozen' AND reminded=0 AND unfreeze_at<=?",
-                      (t.strftime(core.FMT),))
     days = settings()["loyalty_expire_days"]
     if days:
         edge = (t - timedelta(days=days)).strftime(core.FMT)

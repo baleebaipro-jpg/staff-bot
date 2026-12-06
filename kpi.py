@@ -120,35 +120,45 @@ def pay(uid: int, sid: int = 0):
     if not rows:
         return False, "Нечего выплачивать."
     total = sum(r["kpi"] for r in rows)
-    d1, d2 = rows[0]["day"], rows[-1]["day"]
-    note = (f"KPI: {rows[0]['type_name']} {_money(rows[0]['amount'])} × {_pct_txt(rows[0]['pct'])}%" if len(rows) == 1
-            else f"KPI: продажи {len(rows)} дн.")
-    ok, msg = core.add_earning(uid, total, d2[:7], note, d1, d2)
-    if not ok:
-        return False, msg
+    # по периодам сотрудника (1–30/31, 11–10, этапы): каждая выплата целиком внутри своего периода
+    start = core.earn_slot(uid)
+    groups = {}
+    for r in rows:
+        k = core.slot_range(start, datetime.strptime(r["day"], "%Y-%m-%d").date())[0]
+        groups.setdefault(k, []).append(r)
     t = core.now().strftime(core.FMT)
+    for k in sorted(groups):
+        g = groups[k]
+        d1, d2 = g[0]["day"], g[-1]["day"]
+        note = (f"KPI: {g[0]['type_name']} {_money(g[0]['amount'])} × {_pct_txt(g[0]['pct'])}%" if len(g) == 1
+                else f"KPI: продажи {len(g)} дн.")
+        ok, msg = core.add_earning(uid, sum(r["kpi"] for r in g), d2[:7], note, d1, d2)
+        if not ok:
+            return False, msg
+        with core.db() as c:
+            eid = c.execute("SELECT MAX(id) FROM earnings WHERE user_id=?", (uid,)).fetchone()[0]
+            c.executemany("UPDATE kpi_sales SET paid_at=?, earning_id=? WHERE id=?", [(t, eid, r["id"]) for r in g])
     with core.db() as c:
-        eid = c.execute("SELECT MAX(id) FROM earnings WHERE user_id=?", (uid,)).fetchone()[0]
-        c.executemany("UPDATE kpi_sales SET paid_at=?, earning_id=? WHERE id=?", [(t, eid, r["id"]) for r in rows])
         L = core.staff_lang(uid)
         core.notify(c, uid, st.s(L, "kpi_paid_msg", k=_money(total)))
     return True, f"KPI выплачен: {_money(total)} сум → в «Foyda»"
 
 
 def summary(uid: int) -> dict:
-    """Ожидаемый доход (не выплаченный KPI), выплачено и продажи за месяц, список: ожидающие + этот месяц."""
-    month = core.now().strftime("%Y-%m")
+    """Ожидаемый доход (не выплаченный KPI), выплачено и продажи за «месяц» сотрудника (слот 1–30 или 15–15),
+    список: ожидающие + этот «месяц»."""
+    a, b = (d.strftime("%Y-%m-%d") for d in core.slot_range(core.earn_slot(uid)))
     with core.db() as c:
-        rows = c.execute("SELECT * FROM kpi_sales WHERE user_id=? AND (paid_at IS NULL OR substr(day, 1, 7)=?) "
-                         "ORDER BY day DESC, id DESC LIMIT 200", (uid, month)).fetchall()
+        rows = c.execute("SELECT * FROM kpi_sales WHERE user_id=? AND (paid_at IS NULL OR day BETWEEN ? AND ?) "
+                         "ORDER BY day DESC, id DESC LIMIT 200", (uid, a, b)).fetchall()
         exp = c.execute("SELECT COALESCE(SUM(kpi), 0) FROM kpi_sales WHERE user_id=? AND paid_at IS NULL", (uid,)).fetchone()[0]
         paid_m = c.execute("SELECT COALESCE(SUM(kpi), 0) FROM kpi_sales WHERE user_id=? AND paid_at IS NOT NULL "
-                           "AND substr(day, 1, 7)=?", (uid, month)).fetchone()[0]
-        sales_m = c.execute("SELECT COALESCE(SUM(amount), 0) FROM kpi_sales WHERE user_id=? AND substr(day, 1, 7)=?",
-                            (uid, month)).fetchone()[0]
+                           "AND day BETWEEN ? AND ?", (uid, a, b)).fetchone()[0]
+        sales_m = c.execute("SELECT COALESCE(SUM(amount), 0) FROM kpi_sales WHERE user_id=? AND day BETWEEN ? AND ?",
+                            (uid, a, b)).fetchone()[0]
         by_type = [dict(r) for r in c.execute(
             "SELECT type_name AS name, SUM(amount) AS amount, SUM(kpi) AS kpi FROM kpi_sales WHERE user_id=? "
-            "AND substr(day, 1, 7)=? GROUP BY type_name ORDER BY SUM(amount) DESC", (uid, month))]
+            "AND day BETWEEN ? AND ? GROUP BY type_name ORDER BY SUM(amount) DESC", (uid, a, b))]
     return {"types": types(uid), "expected": exp, "paid_month": paid_m, "sales_month": sales_m, "by_type": by_type,
             "items": [{"id": r["id"], "day": f"{r['day'][8:10]}.{r['day'][5:7]}", "type": r["type_name"],
                        "amount": r["amount"], "pct": r["pct"], "kpi": r["kpi"], "paid": bool(r["paid_at"]),

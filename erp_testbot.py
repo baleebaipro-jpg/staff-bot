@@ -1,0 +1,761 @@
+"""ERP: тестовый бот «XUPING Bonus TEST» — те же разделы, что у клиента, но данные из RADI ERP (не BILLZ).
+
+Нужен, чтобы сравнить скорость: настоящий XUPING Bonus ждёт BILLZ, этот читает нашу базу сразу.
+- Токен — Railway → Variables → ERP_TEST_BOT_TOKEN. Нет токена — бот просто не запускается (остальное работает).
+- Клиенты — только те, кто есть в RADI ERP (продажа в ERP на этот номер). Из BILLZ ничего не переносится.
+- Привязка — своя таблица erp_test_users; настоящий XUPING Bonus (shop_clients.bot_uid, clients) не трогается.
+- «Спасибо за покупку» — сразу после продажи в ERP (`notify_sale` из shop.create_sale), с временем доставки.
+- Работает в своём потоке со своим циклом: если бот упал / токен неверный — повтор через минуту, другие боты не страдают.
+"""
+import asyncio
+import html
+import logging
+import os
+import threading
+import time
+
+import config
+import core
+
+TOKEN = os.getenv("ERP_TEST_BOT_TOKEN", "").strip()
+RETRY_SECONDS = 60
+BOT_NAME = "XUPING Bonus TEST"
+_st = {"app": None, "loop": None, "started": False}
+
+T = {
+    "uz": {
+        "hello": "👋 Assalomu alaykum! Bu <b>XUPING Bonus TEST</b> — ma'lumotlar RADI ERP dan.\n\n"
+                 "Raqamingizni yuboring 👇",
+        "share": "📱 Raqamni yuborish",
+        "own": "Iltimos, o'z raqamingizni tugma orqali yuboring 👇",
+        "notfound": "😔 Bu raqam RADI ERP da topilmadi.\nAvval RADI ERP orqali xarid qiling — keyin /start bosing.",
+        "ok": "✅ Topildi: <b>{name}</b>\nEndi bonuslar va xaridlarni ko'rishingiz mumkin 👇",
+        "bonus": "💰 Bonuslar", "buys": "🧾 Xaridlar", "debt": "📝 Qarz", "lang": "🌐 Til / Язык",
+        "need": "Avval /start bosing va raqamingizni yuboring.",
+        "bal": "💰 <b>Bonuslar</b>\n\nBallar: <b>{bal}</b>\n{frozen}Jami xaridlar: <b>{total}</b> ({n} ta)",
+        "frozen": "❄️ Muzlatilgan: <b>{sum}</b> ({date} gacha)\n",
+        "nobuys": "Hali xarid yo'q.",
+        "buys_t": "🧾 <b>Oxirgi xaridlar</b>",
+        "check": "chek",
+        "nodebt": "✅ Qarz yo'q.",
+        "rem": {3: "⏰ <b>Eslatma:</b> 3 kundan keyin qarz to'lash muddati.", 1: "⏰ <b>Eslatma:</b> ertaga qarz to'lash muddati.",
+                0: "⏰ <b>Bugun qarz to'lash muddati.</b>", -5: "⚠️ <b>Qarz muddati 5 kun oldin o'tgan.</b> Iltimos, to'lang."},
+        "rem_row": "Xarid №{id} · {date}: <b>{left}</b> · muddati {due}",
+        "debt_t": "📝 Qarz: <b>{sum}</b>",
+        "debt_all": "📝 <b>Jami qarzingiz: {sum}</b>", "debt_row": "• №{id} · {date}: <b>{left}</b>{of} · muddati {due}{late}",
+        "debt_of": " ({amount} dan)", "late": " ⚠️ muddati o'tgan",
+        "debt_new": "📝 Qarzga: <b>{sum}</b> · muddati {due}", "pay_ok": "✅ <b>To'lov qabul qilindi: {sum}</b>",
+        "pay_left": "Qolgan qarz: <b>{sum}</b>", "pay_done": "🎉 <b>Qarzingiz to'liq yopildi!</b> Rahmat!",
+        "thanks": "🛍 <b>Xaridingiz uchun rahmat, {name}!</b>\n\nSumma: <b>{sum}</b>\n{extra}Ballar: <b>{bal}</b>", "check_btn": "🧾 Chek",
+        "earned": "➕ Ball: {sum}\n", "spent": "➖ Ball bilan to'landi: {sum}\n",
+        "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
+        "rel": "🎉 <b>Bonusingiz muzdan chiqdi: {sum}</b>\nEndi xaridda ishlatishingiz mumkin. Ballar: <b>{bal}</b>",
+        "speed": "⚡ {ms} ms", "speed_sale": "⚡ Xariddan {sec} s o'tib keldi",
+        "cur": "so'm", "client": "Hurmatli mijoz", "app": "📱 Kabinet",
+    },
+    "ru": {
+        "hello": "👋 Здравствуйте! Это <b>XUPING Bonus TEST</b> — данные из RADI ERP.\n\nОтправьте свой номер 👇",
+        "share": "📱 Отправить номер",
+        "own": "Пожалуйста, отправьте свой номер кнопкой 👇",
+        "notfound": "😔 Номер не найден в RADI ERP.\nСначала сделайте покупку через RADI ERP — потом нажмите /start.",
+        "ok": "✅ Нашли: <b>{name}</b>\nТеперь можно смотреть бонусы и покупки 👇",
+        "bonus": "💰 Бонусы", "buys": "🧾 Покупки", "debt": "📝 Долг", "lang": "🌐 Til / Язык",
+        "need": "Сначала нажмите /start и отправьте номер.",
+        "bal": "💰 <b>Бонусы</b>\n\nБаллы: <b>{bal}</b>\n{frozen}Всего покупок: <b>{total}</b> ({n} шт.)",
+        "frozen": "❄️ Заморожено: <b>{sum}</b> (до {date})\n",
+        "nobuys": "Покупок пока нет.",
+        "buys_t": "🧾 <b>Последние покупки</b>",
+        "check": "чек",
+        "nodebt": "✅ Долга нет.",
+        "rem": {3: "⏰ <b>Напоминание:</b> через 3 дня срок оплаты долга.", 1: "⏰ <b>Напоминание:</b> завтра срок оплаты долга.",
+                0: "⏰ <b>Сегодня срок оплаты долга.</b>", -5: "⚠️ <b>Срок оплаты долга прошёл 5 дней назад.</b> Пожалуйста, оплатите."},
+        "rem_row": "Покупка №{id} · {date}: <b>{left}</b> · срок {due}",
+        "debt_t": "📝 Долг: <b>{sum}</b>",
+        "debt_all": "📝 <b>Общий долг: {sum}</b>", "debt_row": "• №{id} от {date}: <b>{left}</b>{of} · срок {due}{late}",
+        "debt_of": " (из {amount})", "late": " ⚠️ просрочен",
+        "debt_new": "📝 В долг: <b>{sum}</b> · срок {due}", "pay_ok": "✅ <b>Оплата принята: {sum}</b>",
+        "pay_left": "Осталось оплатить: <b>{sum}</b>", "pay_done": "🎉 <b>Долг полностью погашен!</b> Спасибо!",
+        "thanks": "🛍 <b>Спасибо за покупку, {name}!</b>\n\nСумма: <b>{sum}</b>\n{extra}Баллы: <b>{bal}</b>", "check_btn": "🧾 Чек",
+        "earned": "➕ Начислено: {sum}\n", "spent": "➖ Оплачено баллами: {sum}\n",
+        "frz": "❄️ Бонус {sum} заморожен до {date}\n",
+        "rel": "🎉 <b>Бонус разморожен: {sum}</b>\nТеперь его можно потратить на покупку. Баллы: <b>{bal}</b>",
+        "speed": "⚡ {ms} мс", "speed_sale": "⚡ Пришло через {sec} с после продажи",
+        "cur": "сум", "client": "Дорогой клиент", "app": "📱 Кабинет",
+    },
+}
+
+
+def init() -> None:
+    with core.db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS erp_test_users(user_id INTEGER PRIMARY KEY, client_id INTEGER, phone TEXT, "
+                  "lang TEXT DEFAULT 'uz', created_at TEXT)")
+
+
+def _user(uid: int):
+    with core.db() as c:
+        r = c.execute("SELECT * FROM erp_test_users WHERE user_id=?", (uid,)).fetchone()
+    return dict(r) if r else None
+
+
+def _lang(uid: int) -> str:
+    u = _user(uid)
+    return u["lang"] if u and u.get("lang") in T else ("ru" if u and u.get("lang") == "en" else "uz")
+
+
+def _money(v, lang) -> str:
+    return f"{int(round(v or 0)):,}".replace(",", " ") + " " + T[lang]["cur"]
+
+
+def _date(s) -> str:
+    s = str(s or "")
+    return f"{s[8:10]}.{s[5:7]}.{s[:4]}" if len(s) >= 10 else s
+
+
+def _url(token) -> str:
+    return f"{config.WEBAPP_URL}/check/{token}" if token else ""
+
+
+# ---------- данные из ERP (чистые функции — их же проверяет тест) ----------
+
+def bind(uid: int, phone: str, lang: str = "uz"):
+    """Номер → клиент ERP. Возвращает имя клиента или None, если в ERP такого нет."""
+    import shop
+    tail = shop._tail(phone)
+    if len(tail) < 9:
+        return None
+    with core.db() as c:
+        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
+        if not r:
+            return None
+        c.execute("INSERT OR REPLACE INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?)",
+                  (uid, r["id"], shop._phone(phone), lang, core.now().strftime(core.FMT)))
+    return r["name"] or ""
+
+
+def bonus_text(cid: int, lang: str) -> str:
+    import shop
+    t = T[lang]
+    with core.db() as c:
+        s = c.execute("SELECT COUNT(*), COALESCE(SUM(amount - COALESCE(discount, 0)), 0) FROM shop_sales "
+                      "WHERE client_id=? AND status='ok'", (cid,)).fetchone()
+    fb = shop.frozen_bonuses(cid)
+    frozen = t["frozen"].format(sum=_money(sum(b["amount"] for b in fb), lang), date=_date(fb[0]["unfreeze_at"])) if fb else ""
+    return t["bal"].format(bal=_money(shop.loyalty_balance(cid), lang), frozen=frozen, total=_money(s[1], lang), n=s[0])
+
+
+def buys_text(cid: int, lang: str) -> str:
+    t = T[lang]
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p "
+                                           "ON p.id=s.point_id WHERE client_id=? AND status='ok' ORDER BY s.id DESC LIMIT 10", (cid,))]
+        for r in rows:
+            r["items"] = [dict(x) for x in c.execute("SELECT name, qty FROM shop_sale_items WHERE sale_id=?", (r["id"],))]
+    if not rows:
+        return t["nobuys"]
+    out = [t["buys_t"]]
+    for r in rows:
+        line = f"\n<b>{_date(r['created_at'])} {r['created_at'][11:16]}</b> — {_money(r['amount'] - (r['discount'] or 0), lang)}"
+        if r.get("point"):
+            line += f" · {html.escape(r['point'])}"
+        for it in r["items"][:5]:
+            line += f"\n  • {html.escape(it['name'] or '')}" + (f" ×{it['qty']:g}" if (it["qty"] or 1) != 1 else "")
+        if r.get("rtoken"):
+            line += f"\n  <a href=\"{_url(r['rtoken'])}\">{t['check']} №{r['id']}</a>"
+        out.append(line)
+    return "\n".join(out)
+
+
+def open_debts(cid: int) -> list:
+    """Непогашенные покупки в долг клиента (с учётом оплат): [{sale_id, date, due, amount, paid, left, state}]."""
+    import erp_clients
+    with core.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE client_id=? AND status='ok' AND debt_amount>0 ORDER BY "
+                                           "COALESCE(debt_due, created_at), id", (cid,))]
+        paid = erp_clients._paid_map(c)
+    return [d for d in (erp_clients._debt_row(r, paid, {}) for r in rows) if d["state"] != "paid"]
+
+
+def debt_block(cid: int, lang: str) -> str:
+    """«Общий долг» и по каждой покупке: сколько осталось (из скольких), срок."""
+    t, ds = T[lang], open_debts(cid)
+    if not ds:
+        return ""
+    lines = [t["debt_all"].format(sum=_money(sum(d["left"] for d in ds), lang))]
+    for d in ds:
+        lines.append(t["debt_row"].format(id=d["sale_id"], date=d["date"], left=_money(d["left"], lang), due=d["due"],
+                                          of=t["debt_of"].format(amount=_money(d["amount"], lang)) if d["paid"] > 0.5 else "",
+                                          late=t["late"] if d["state"] == "overdue" else ""))
+    return "\n".join(lines)
+
+
+def debt_text(cid: int, lang: str) -> str:
+    return debt_block(cid, lang) or T[lang]["nodebt"]
+
+
+def thanks_text(sid: int):
+    """Текст «спасибо за покупку» и список (user_id, lang) тестового бота для этой продажи."""
+    import shop
+    with core.db() as c:
+        s = c.execute("SELECT s.*, sc.name AS cname FROM shop_sales s LEFT JOIN shop_clients sc ON sc.id=s.client_id "
+                      "WHERE s.id=?", (sid,)).fetchone()
+        if not s:
+            return []
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (s["client_id"],))]
+        b = c.execute("SELECT amount, unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
+    res = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        t = T[lang]
+        extra = ""
+        if s["loyalty_amount"]:
+            extra += t["earned"].format(sum=_money(s["loyalty_amount"], lang))
+        if s["points_spent"]:
+            extra += t["spent"].format(sum=_money(s["points_spent"], lang))
+        if b:
+            extra += t["frz"].format(sum=_money(b["amount"], lang), date=_date(b["unfreeze_at"]))
+        if s["debt_amount"]:
+            extra += t["debt_new"].format(sum=_money(s["debt_amount"], lang), due=_date(s["debt_due"] or "")) + "\n"
+        name = html.escape((s["cname"] or "").split(" ")[0]) or t["client"]
+        res.append((u["user_id"], lang, t["thanks"].format(name=name, sum=_money(s["amount"] - (s["discount"] or 0), lang),
+                                                            extra=extra, bal=_money(shop.loyalty_balance(s["client_id"]), lang))
+                    + ("\n\n" + debt_block(s["client_id"], lang) if s["debt_amount"] else ""),
+                    _url(s["rtoken"])))
+    return res
+
+
+# ---------- бот ----------
+
+def _kb(lang):
+    from telegram import KeyboardButton, ReplyKeyboardMarkup
+    t = T[lang]
+    from telegram import WebAppInfo
+    return ReplyKeyboardMarkup([[KeyboardButton(t["app"], web_app=WebAppInfo(url=app_url()))],
+                                [KeyboardButton(t["bonus"]), KeyboardButton(t["buys"])],
+                                [KeyboardButton(t["debt"]), KeyboardButton(t["lang"])]], resize_keyboard=True)
+
+
+async def _start(update, context):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    await update.message.reply_text("Tilni tanlang / Выберите язык", reply_markup=InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🇺🇿 O'zbekcha", callback_data="tl:uz"), InlineKeyboardButton("🇷🇺 Русский", callback_data="tl:ru")]]))
+
+
+async def _lang_cb(update, context):
+    from telegram import KeyboardButton, ReplyKeyboardMarkup
+    q = update.callback_query
+    lang = q.data.split(":")[1] if q.data.split(":")[1] in T else "uz"
+    await q.answer()
+    uid = q.from_user.id
+    u = _user(uid)
+    if u:  # уже привязан — только сменить язык
+        with core.db() as c:
+            c.execute("UPDATE erp_test_users SET lang=? WHERE user_id=?", (lang, uid))
+        await q.message.reply_text("✅", reply_markup=_kb(lang))
+        return
+    context.user_data["lang"] = lang
+    await q.message.reply_text(T[lang]["hello"], parse_mode="HTML", reply_markup=ReplyKeyboardMarkup(
+        [[KeyboardButton(T[lang]["share"], request_contact=True)]], resize_keyboard=True, one_time_keyboard=True))
+
+
+async def _contact(update, context):
+    m = update.message
+    lang = context.user_data.get("lang") or _lang(m.from_user.id)
+    if not m.contact or m.contact.user_id != m.from_user.id:
+        await m.reply_text(T[lang]["own"])
+        return
+    name = await asyncio.to_thread(bind, m.from_user.id, m.contact.phone_number, lang)
+    if name is None:
+        await m.reply_text(T[lang]["notfound"])
+        return
+    await m.reply_text(T[lang]["ok"].format(name=html.escape(name) or "—"), parse_mode="HTML", reply_markup=_kb(lang))
+
+
+async def _text(update, context):
+    m = update.message
+    uid = m.from_user.id
+    t0 = time.perf_counter()
+    u = await asyncio.to_thread(_user, uid)
+    if not u:
+        await m.reply_text(T["uz"]["need"] + "\n" + T["ru"]["need"])
+        return
+    lang = u["lang"] if u["lang"] in T else "uz"
+    txt = (m.text or "").strip()
+    fn = None
+    for k, f in (("bonus", bonus_text), ("buys", buys_text), ("debt", debt_text)):
+        if txt in (T["uz"][k], T["ru"][k]):
+            fn = f
+    if txt in (T["uz"]["lang"], T["ru"]["lang"]):
+        await _start(update, context)
+        return
+    if not fn:
+        await m.reply_text("👇", reply_markup=_kb(lang))
+        return
+    body = await asyncio.to_thread(fn, u["client_id"], lang)
+    ms = int((time.perf_counter() - t0) * 1000)
+    await m.reply_text(body + "\n\n" + T[lang]["speed"].format(ms=ms), parse_mode="HTML",
+                       disable_web_page_preview=True, reply_markup=_kb(lang))
+
+
+def _send_bg(msgs) -> None:
+    """Отправить [(user_id, текст)] из потока кабинета в тестовый бот, не дожидаясь."""
+    app, loop = _st["app"], _st["loop"]
+    if not msgs or not app or not loop or loop.is_closed():
+        return
+
+    async def send():
+        for uid, text in msgs:
+            try:
+                await app.bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True)
+            except Exception as e:  # noqa: BLE001
+                logging.warning("ERP тест-бот: не отправилось %s: %s", uid, e)
+    asyncio.run_coroutine_threadsafe(send(), loop)
+
+
+def repay_texts(cid: int, amount: float) -> list:
+    """Сообщение клиенту о погашении долга: принято, сколько осталось и по каждой покупке (или «долг закрыт»)."""
+    with core.db() as c:
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
+    out = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        t = T[lang]
+        block = debt_block(cid, lang)
+        out.append((u["user_id"], t["pay_ok"].format(sum=_money(amount, lang)) + "\n\n" + (block or t["pay_done"])))
+    return out
+
+
+def notify_repay(cid: int, amount: float) -> None:
+    """Из erp_clients.repay: клиенту в тестовый бот — оплата принята, остаток долга."""
+    try:
+        _send_bg(repay_texts(cid, amount))
+    except Exception:  # noqa: BLE001 — погашение уже сохранено
+        logging.exception("ERP тест-бот: сообщение о погашении")
+
+
+def debt_remind_texts(cid: int, rows: list, days: int) -> list:
+    """Напоминание клиенту о долге: rows — [{sale_id, date, left, due}] с одинаковым сроком; days — сколько дней до срока (−5 — просрочка)."""
+    with core.db() as c:
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
+    out = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        t = T[lang]
+        out.append((u["user_id"], t["rem"][days] + "\n\n" + "\n".join(
+            t["rem_row"].format(id=r["sale_id"], date=r["date"], left=_money(r["left"], lang), due=r["due"]) for r in rows)))
+    return out
+
+
+def notify_release(cid: int, amount: float) -> None:
+    """Из shop.unfreeze: замороженный бонус перешёл в баллы — клиенту в тестовый бот."""
+    import shop
+    with core.db() as c:
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
+    msgs = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        msgs.append((u["user_id"], T[lang]["rel"].format(sum=_money(amount, lang), bal=_money(shop.loyalty_balance(cid), lang))))
+    if msgs:
+        _send_bg(msgs)
+
+
+def notify_sale(sid: int) -> None:
+    """Из shop.create_sale (поток кабинета): сразу отправить «спасибо за покупку» в тестовый бот. Без ожидания."""
+    app, loop = _st["app"], _st["loop"]
+    if not app or not loop or loop.is_closed():
+        return
+    try:
+        msgs = thanks_text(sid)
+    except Exception:  # noqa: BLE001 — продажа уже сохранена, тест-бот не должен ей мешать
+        logging.exception("ERP тест-бот: текст продажи")
+        return
+
+    async def send():
+        for uid, lang, text, _url_ in msgs:  # без чека — только текст
+            try:
+                await app.bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True)
+            except Exception as e:  # noqa: BLE001
+                logging.warning("ERP тест-бот: не отправилось %s: %s", uid, e)
+    asyncio.run_coroutine_threadsafe(send(), loop)
+
+
+async def _setup(app):
+    """Старую кнопку мини-приложения (от прежнего бота) — заменить на кабинет ERP; имя бота — «XUPING Bonus TEST»."""
+    from telegram import MenuButtonWebApp, WebAppInfo
+    try:
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Kabinet", WebAppInfo(url=app_url())))
+    except Exception as e:  # noqa: BLE001
+        logging.warning("ERP тест-бот: кнопка меню: %s", e)
+    try:
+        if (await app.bot.get_my_name()).name != BOT_NAME:
+            await app.bot.set_my_name(BOT_NAME)
+    except Exception as e:  # noqa: BLE001 — имя меняется не чаще нескольких раз в день
+        logging.warning("ERP тест-бот: имя: %s", e)
+
+
+def _run_once():
+    from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    app = Application.builder().token(TOKEN).concurrent_updates(True).post_init(_setup).build()
+    app.add_handler(CommandHandler("start", _start))
+    app.add_handler(CallbackQueryHandler(_lang_cb, pattern=r"^tl:"))
+    app.add_handler(MessageHandler(filters.CONTACT, _contact))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, _text))
+    _st["app"], _st["loop"] = app, loop
+    try:
+        app.run_polling(stop_signals=None, close_loop=False, drop_pending_updates=True)
+    finally:
+        _st["app"] = None
+        loop.close()
+
+
+def _forever():
+    while True:
+        try:
+            _run_once()
+            logging.warning("ERP тест-бот остановился — повтор через %s с", RETRY_SECONDS)
+        except Exception as e:  # noqa: BLE001 — тест-бот не должен мешать основным ботам
+            logging.error("❌ ERP тест-бот не запустился (проверьте ERP_TEST_BOT_TOKEN): %s: %s", type(e).__name__, e)
+        time.sleep(RETRY_SECONDS)
+
+
+def start() -> None:
+    """Запуск в фоне (из main.py). Без токена — ничего не делает."""
+    if not TOKEN or _st["started"]:
+        return
+    _st["started"] = True
+    init()
+    threading.Thread(target=_forever, daemon=True, name="erp-testbot").start()
+
+
+# ---------- мини-приложение (/erptest) ----------
+
+def app_url() -> str:
+    return f"{config.WEBAPP_URL}/erptest"
+
+
+def check_init(init_data: str):
+    """Подпись Telegram от тестового бота → id пользователя (или None)."""
+    import hashlib
+    import hmac
+    from urllib.parse import parse_qsl
+    if not TOKEN or not init_data:
+        return None
+    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    received = pairs.pop("hash", None)
+    if not received:
+        return None
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), received):
+        return None
+    if time.time() - int(pairs.get("auth_date", 0) or 0) > 86400:
+        return None
+    try:
+        import json
+        return int(json.loads(pairs.get("user") or "{}").get("id") or 0) or None
+    except (ValueError, TypeError):
+        return None
+
+
+APP_LANGS = ("uz", "ru", "en")
+TEST_BIRTH = "1999-01-10"  # у кого в ERP нет даты рождения — тестовая (решение владельца)
+
+
+def set_lang(uid: int, lang: str) -> bool:
+    if lang not in APP_LANGS:
+        return False
+    with core.db() as c:
+        return c.execute("UPDATE erp_test_users SET lang=? WHERE user_id=?", (lang, uid)).rowcount > 0
+
+
+def me_data(uid: int) -> dict:
+    """Всё для мини-приложения одним запросом — только из базы RADI ERP."""
+    import erp_clients
+    import shop
+    t0 = time.perf_counter()
+    u = _user(uid)
+    if not u:
+        return {"linked": False, "lang": "uz", "slides": _slides()}
+    cid = u["client_id"]
+    month = core.now().strftime("%Y-%m")
+    with core.db() as c:
+        cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p ON p.id=s.point_id "
+                                           "WHERE client_id=? AND status IN ('ok', 'return') ORDER BY s.id DESC", (cid,))]
+        items = {}
+        if rows:
+            for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows[:50])):
+                items.setdefault(r["sale_id"], []).append({"name": r["name"], "qty": r["qty"], "price": r["price"]})
+        paid = erp_clients._paid_map(c)
+        loy = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? ORDER BY id DESC LIMIT 100", (cid,))]
+        pays = [dict(r) for r in c.execute("SELECT * FROM shop_debt_pays WHERE client_id=? ORDER BY id DESC", (cid,))]
+        inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
+            "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst "
+            "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
+            "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' ORDER BY s.id DESC", (cid,))]
+    net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
+    fb = shop.frozen_bonuses(cid)
+    debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
+    debts = [d for d in debts if d["state"] != "paid"]
+    birth = (cl["birth"] if cl and "birth" in cl.keys() else "") or TEST_BIRTH
+    res = {"linked": True, "lang": u["lang"] if u["lang"] in APP_LANGS else "uz", "name": (cl["name"] if cl else "") or "",
+           "birth": _date(birth)[:5], "slides": _slides(),
+           "phone": u["phone"] or "", "points": shop.loyalty_balance(cid),
+           "frozen": sum(b["amount"] for b in fb), "frozen_until": _date(fb[0]["unfreeze_at"]) if fb else "",
+           "total": sum(net(r) for r in rows), "count": sum(1 for r in rows if r["status"] == "ok"),
+           "month": sum(net(r) for r in rows if r["created_at"][:7] == month),
+           "month_count": sum(1 for r in rows if r["status"] == "ok" and r["created_at"][:7] == month),
+           "sales": [{"id": r["id"], "date": _date(r["created_at"]), "time": r["created_at"][11:16], "sum": net(r),
+                      "ret": r["status"] == "return", "point": r.get("point") or "", "loyalty": r["loyalty_amount"] or 0,
+                      "items": items.get(r["id"], []), "url": _url(r["rtoken"])} for r in rows[:50]],
+           "debts": [{"sale_id": d["sale_id"], "left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due"],
+                      "date": d["date"], "overdue": d["state"] == "overdue"} for d in debts],
+           "debt": round(sum(d["left"] for d in debts), 2),
+           "loy": [{"d": _date(x["created_at"]), "t": (x["created_at"] or "")[11:16], "a": x["amount"], "k": x["kind"], "s": x["sale_id"]}
+                   for x in loy if abs(x["amount"] or 0) > 0.5],
+           "frz": [{"s": b["sale_id"], "a": b["amount"], "u": _date(b["unfreeze_at"]),
+                    "c": next((r.get("contract") or "" for r in rows if r["id"] == b["sale_id"]), ""),
+                    "d": next((_date(r["created_at"]) for r in rows if r["id"] == b["sale_id"]), "")} for b in fb],
+           "inst": [{"s": x["id"], "d": _date(x["created_at"]), "c": x.get("contract") or "", "a": x["amount"], "p": x["title"] or "",
+                     "b": x["bonus"] or 0, "u": _date(x["unfreeze_at"]) if x["unfreeze_at"] else "", "fz": x["bst"] == "frozen"} for x in inst],
+           "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
+                            if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
+                           + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
+                           key=lambda e: (e["at"] or "", e["k"] == "pay", e.get("i", 0)), reverse=True)}
+    for e in res["dhist"]:
+        e.pop("i", None)
+        e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
+    if cl:  # статус Bronza / Silver / Gold — тот же, что в ERP и в боте XUPING Bonus
+        with core.db() as c:
+            tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
+        res["tier"] = erp_clients.tier_info(tk)
+    mid = cl["manager_id"] if cl and "manager_id" in cl.keys() else None
+    if mid and (core.employee(mid) or core.is_admin(mid)):  # «👤 Ваш менеджер» — из RADI ERP (карточка клиента)
+        import managers
+        ct = managers.contact(mid)
+        res["manager"] = {"name": ct["name"], "role": (core.employee(mid) or {}).get("role") or "",
+                          "url": f"https://t.me/{ct['username']}" if ct["username"] else f"tg://user?id={mid}"}
+    res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return res
+
+
+def _slides() -> list:
+    try:
+        import erp_slides
+        return erp_slides.slides(active_only=True)
+    except Exception:  # noqa: BLE001
+        return []
+
+# Кабинет клиента: светлая «девичья» тема RADI jewelry в стиле iOS (стекло, мягкие тени, тонкие линейные иконки).
+PAGE = r"""<!doctype html><html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>RADI jewelry</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--pink:#ef7fb0;--pink2:#f6a8c9;--rose:#e2689c;--ink:#1d1d1f;--sub:#8e8e93;--line:rgba(60,60,67,.12);
+ --glass:rgba(255,255,255,.72);--shadow:0 10px 30px rgba(226,104,156,.12),0 1px 2px rgba(0,0,0,.04)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:#fbf6f8;color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",Inter,Roboto,sans-serif;
+ -webkit-font-smoothing:antialiased;letter-spacing:-.01em}
+body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,0) 60%),radial-gradient(90% 50% at 0% 30%,#fff0f6 0%,rgba(255,240,246,0) 70%),#fbf6f8;min-height:100vh}
+.w{max-width:520px;margin:0 auto;padding:18px 16px calc(40px + env(safe-area-inset-bottom))}
+.fade{animation:up .55s cubic-bezier(.2,.8,.2,1) both}@keyframes up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.hdr{display:flex;gap:16px;align-items:center;margin:4px 2px 18px}
+.ava{width:104px;height:104px;border-radius:50%;flex:none;padding:4px;background:conic-gradient(from 200deg,#f9c5da,#ef7fb0,#fbd9e7,#e2689c,#f9c5da);
+ box-shadow:0 12px 30px rgba(226,104,156,.28)}
+.ava img{width:100%;height:100%;border-radius:50%;object-fit:cover;border:3px solid #fff;background:#fff}
+.hi{color:var(--rose);font-size:14px;font-weight:600}.nm{font-size:25px;font-weight:700;line-height:1.12;margin:3px 0 4px;letter-spacing:-.02em}
+.ph{color:var(--sub);font-size:14.5px}.bd{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:13.5px;color:#6e6e73}
+.seg{display:flex;background:rgba(118,118,128,.12);border-radius:10px;padding:2px;margin-top:10px;width:max-content}
+.seg button{border:0;background:none;font:600 13px inherit;font-family:inherit;color:var(--ink);padding:6px 14px;border-radius:8px;transition:.25s}
+.seg button.on{background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.04)}
+.sl{position:relative;margin:0 -16px 6px}.track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;padding:2px 16px;gap:12px}
+.track::-webkit-scrollbar{display:none}
+.slide{flex:0 0 100%;scroll-snap-align:center;aspect-ratio:16/9;border-radius:22px;overflow:hidden;box-shadow:var(--shadow);background:#fff;position:relative}
+.slide img{width:100%;height:100%;object-fit:cover;display:block}
+.ph-slide{display:flex;flex-direction:column;justify-content:flex-end;padding:20px;color:#fff;
+ background:linear-gradient(135deg,#f9b8d3 0%,#ef7fb0 55%,#d9578f 100%)}
+.ph-slide b{font-size:22px;letter-spacing:-.02em}.ph-slide span{opacity:.9;font-size:13.5px;margin-top:4px}
+.ph-slide i{position:absolute;right:-30px;top:-30px;width:160px;height:160px;border-radius:50%;background:rgba(255,255,255,.18)}
+.dots{display:flex;justify-content:center;gap:6px;margin:10px 0 14px}.dots i{width:6px;height:6px;border-radius:3px;background:rgba(60,60,67,.18);transition:.3s}
+.dots i.on{width:18px;background:var(--pink)}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.card{background:var(--glass);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);
+ border:.5px solid rgba(255,255,255,.9);border-radius:22px;box-shadow:var(--shadow);padding:16px}
+.ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,#ffe3ef,#ffd0e3);color:var(--rose)}
+.ic svg{width:20px;height:20px}.cap{font-size:12px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin-top:12px}
+.num{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:2px}.num small{font-size:13px;font-weight:600;color:var(--sub)}
+.mini{font-size:12.5px;color:var(--sub);margin-top:2px}
+.bonus{position:relative;overflow:hidden;color:#fff;border:0;background:linear-gradient(135deg,#f7a6c8 0%,#ec77aa 50%,#d6588e 100%);
+ box-shadow:0 18px 40px rgba(226,104,156,.35);padding:20px;margin-bottom:12px}
+.bonus:before{content:"";position:absolute;right:-40px;top:-50px;width:190px;height:190px;border-radius:50%;background:rgba(255,255,255,.16)}
+.bonus:after{content:"";position:absolute;left:-30px;bottom:-70px;width:160px;height:160px;border-radius:50%;background:rgba(255,255,255,.10)}
+.bonus .ic{background:rgba(255,255,255,.25);color:#fff}.bonus .cap{color:rgba(255,255,255,.85)}
+.bonus .num{font-size:38px}.bonus .num small{color:rgba(255,255,255,.85);font-size:16px}.bonus .mini{color:rgba(255,255,255,.9)}
+.sec{font-size:20px;font-weight:700;letter-spacing:-.02em;margin:22px 4px 10px;display:flex;justify-content:space-between;align-items:baseline}
+.sec span{font-size:14px;font-weight:600;color:var(--rose)}
+.list{padding:0 0 0 16px;overflow:hidden}.row{display:flex;gap:12px;align-items:center;padding:13px 16px 13px 0;border-bottom:.5px solid var(--line);cursor:pointer}
+.row:last-child{border-bottom:0}.row:active{opacity:.6}.rt{flex:1;min-width:0}.rt b{display:block;font-size:15.5px;font-weight:600}
+.rt div{font-size:13px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.am{font-weight:600;font-size:15.5px;text-align:right;white-space:nowrap}.am div{font-size:12px;color:#34c759;font-weight:600}
+.chev{color:#c7c7cc;font-size:20px;margin-left:2px}.neg{color:#ff3b30}
+.debt{border:.5px solid rgba(255,59,48,.18)}
+.dl{margin-top:10px;border-top:.5px solid rgba(60,60,67,.12)}.dr{position:relative;display:flex;justify-content:space-between;gap:10px;padding:11px 0 13px;border-bottom:.5px solid rgba(60,60,67,.1)}
+.dr:last-child{border-bottom:0}.dt b{display:block;font-size:15px;color:#1c1c1e}.dt span,.da span{font-size:12.5px;color:#8e8e93}
+.da{text-align:right}.da b{display:block;font-size:17px;color:#ff3b30}.dr.late .dt span{color:#ff3b30}
+.dr i{position:absolute;left:0;bottom:4px;height:3px;border-radius:2px;background:#34c759}.debt .ic{background:#ffe5e3;color:#ff3b30}.debt .num{color:#ff3b30}
+.tap{cursor:pointer}.tap:active{transform:scale(.985)}.more{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:14px;font-weight:600}
+.bonus .more{color:#fff}.debt .more{color:#ff3b30;border-top:.5px solid rgba(60,60,67,.12);padding-top:12px}
+.back{border:0;background:none;color:var(--rose);font:600 16px inherit;font-family:inherit;padding:4px 0 10px;cursor:pointer}
+.pg{font-size:30px;font-weight:700;letter-spacing:-.03em;margin:0 4px 14px}.dh{font-size:13px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin:18px 4px 8px}
+.pos{color:#34c759}
+.tier{display:inline-block;margin:4px 0 2px;padding:4px 12px;border-radius:99px;font-size:13px;font-weight:700;letter-spacing:.02em}
+.tier.t-bronza{background:linear-gradient(135deg,#f3d2b3,#e0a77a);color:#6b3e1c}.tier.t-silver{background:linear-gradient(135deg,#f1f3f6,#c9ced6);color:#4a4f58}
+.tier.t-gold{background:linear-gradient(135deg,#fff1c2,#e8bf55);color:#6a4c00}
+.mgr{display:flex;align-items:center;gap:14px;margin-bottom:12px}.mgr .av{width:52px;height:52px;border-radius:50%;flex:none;display:grid;place-items:center;
+ font-size:22px;font-weight:700;color:#fff;background:linear-gradient(135deg,#f7a6c8,#d6588e);box-shadow:0 8px 20px rgba(214,88,142,.3)}
+.mgr .mt{flex:1;min-width:0}.mgr .mt b{display:block;font-size:17px}.mgr .mt span{font-size:13px;color:var(--sub)}
+.mgr button{border:0;border-radius:14px;padding:10px 14px;font:600 14px inherit;font-family:inherit;color:#fff;background:var(--pink);cursor:pointer}
+.dcard{background:linear-gradient(135deg,#ffb4a8 0%,#ff7a6b 50%,#e8505b 100%);box-shadow:0 18px 40px rgba(232,80,91,.3)}
+.icard{background:linear-gradient(135deg,#c9b6ff 0%,#9d7bf5 50%,#7a55e0 100%);box-shadow:0 18px 40px rgba(122,85,224,.3)}
+.dcard .num,.icard .num{font-size:34px}.tag{display:inline-block;font-size:12px;font-weight:600;padding:3px 8px;border-radius:8px;background:rgba(122,85,224,.1);color:#6a47d1;margin-top:4px}.frzc{background:linear-gradient(135deg,#bfe3ff 0%,#7fbef5 55%,#4f97e0 100%);box-shadow:0 18px 40px rgba(79,151,224,.3)}
+.ms{text-align:center;color:var(--sub);font-size:12px;margin-top:22px}.ms b{color:#34c759;font-weight:600}
+.e{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.6;font-size:15px}
+.load{display:grid;place-items:center;height:70vh}.load img{width:120px;height:120px;border-radius:50%;animation:pulse 1.4s ease-in-out infinite;box-shadow:var(--shadow)}
+@keyframes pulse{50%{transform:scale(.94);opacity:.7}}
+</style></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#fbf6f8"); tg.setBackgroundColor("#fbf6f8"); } catch (e) {} }
+const I = {
+ bag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l1 13H5L6 7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
+ cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
+ gift: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M3 9h18M12 9v11M12 9c-2-4-6-4-6-1.5S10 9 12 9zm0 0c2-4 6-4 6-1.5S14 9 12 9z"/></svg>',
+ cake: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#e2689c" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6zM4 16c2 1.3 4 1.3 6 0s4-1.3 6 0 3 1 4 0M12 12V8M12 5.5v.5"/></svg>',
+ bill: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6"/></svg>',
+ sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z"/></svg>'};
+const L = {
+ uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
+  pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
+  paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
+  more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
+  nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
+ ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
+  pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
+  paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
+  more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
+  nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
+ en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
+  pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
+  paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
+  more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
+  nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const pl = (n, f) => !Array.isArray(f) ? f : f.length === 2 ? f[n === 1 ? 0 : 1]
+  : f[n % 10 === 1 && n % 100 !== 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2];
+const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
+const open = u => { try { if (/^https:\/\/t\.me\//.test(u)) return tg.openTelegramLink(u); tg.openLink(u); } catch (e) { location.href = u; } };
+const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tg ? tg.initData : ""}, body))});
+let D = null, lang = "uz", timer = null, t0 = performance.now(), loadMs = 0;
+function slider(t) {
+  const list = D.slides || [];
+  const items = list.length ? list.map(s => `<div class="slide" ${s.link ? `data-link="${esc(s.link)}"` : ""}><img src="${esc(s.url)}" alt="" loading="lazy"></div>`).join("")
+    : `<div class="slide ph-slide"><i></i><b>${t.slide[0]}</b><span>${t.slide[1]}</span></div>`;
+  return `<div class="sl"><div class="track" id="trk">${items}</div></div>${list.length > 1 ? `<div class="dots" id="dots">${list.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : '<div style="height:14px"></div>'}`;
+}
+function bindSlider() {
+  const trk = document.getElementById("trk"), dots = document.getElementById("dots");
+  trk.querySelectorAll("[data-link]").forEach(s => s.onclick = () => open(s.dataset.link));
+  if (!dots) return;
+  const n = dots.children.length, step = () => trk.firstElementChild.offsetWidth + 12, at = () => Math.round(trk.scrollLeft / step());
+  trk.onscroll = () => [...dots.children].forEach((d, i) => d.classList.toggle("on", i === at()));
+  clearInterval(timer);
+  timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
+  trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
+}
+let view = null, bTab = "act", mainY = 0;
+function go(v) { haptic(); if (!view) mainY = window.scrollY; view = v; render(); window.scrollTo(0, 0);
+  try { tg.BackButton.show(); } catch (e) {} }
+function back() { view = null; render(); window.scrollTo(0, mainY); try { tg.BackButton.hide(); } catch (e) {} }
+if (tg) try { tg.BackButton.onClick(back); } catch (e) {}
+const byDay = (list, row) => { const g = []; list.forEach(x => { const last = g[g.length - 1]; if (last && last.d === x.d) last.items.push(x); else g.push({d: x.d, items: [x]}); });
+  return g.map(x => `<div class="dh">${x.d}</div><div class="card list">${x.items.map(row).join("")}</div>`).join(""); };
+function renderBonus(t) {
+  const frzSum = (D.frz || []).reduce((a, x) => a + x.a, 0), act = bTab === "act";
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.pts}</div>
+   <div class="seg" style="margin:0 0 14px"><button data-bt="act" class="${act ? "on" : ""}">${t.act} · ${m(D.points)}</button><button data-bt="frz" class="${act ? "" : "on"}">❄︎ ${t.frzT} · ${m(frzSum)}</button></div>
+   ${act ? `<div class="card bonus"><div class="ic">${I.gift}</div><div class="cap">${t.act}</div><div class="num">${m(D.points)} <small>${t.cur}</small></div><div class="mini">${t.actH}</div></div>
+     ${D.loy.length ? byDay(D.loy, x => `<div class="row" style="cursor:default"><div class="rt"><b>${t["k_" + x.k] || x.k}</b><div>${x.t}${x.s ? " · " + t.sale + " №" + x.s : ""}</div></div>
+       <div class="am ${x.a < 0 ? "neg" : "pos"}">${x.a > 0 ? "+" : "−"}${m(Math.abs(x.a))}</div></div>`) : `<div class="card e" style="padding:30px 10px">${t.noh}</div>`}`
+   : `<div class="card bonus frzc"><div class="ic">❄︎</div><div class="cap">${t.frzT}</div><div class="num">${m(frzSum)} <small>${t.cur}</small></div><div class="mini">${t.frzH}</div></div>
+     ${D.frz.length ? `<div class="card list">${D.frz.map(x => `<div class="row" style="cursor:default"><div class="rt"><b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}${x.d ? " · " + x.d : ""}</b><div>❄︎ ${t.till} ${x.u}</div></div>
+       <div class="am">${m(x.a)}</div></div>`).join("")}</div>` : `<div class="card e" style="padding:30px 10px">${t.nofrz}</div>`}`}`;
+}
+function renderDebt(t) {
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.debt}</div>
+   <div class="card debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div><div class="num">${m(D.debt)} <small>${t.cur}</small></div>
+    ${D.debts.length ? `<div class="mini">${t.dact}</div><div class="dl">${D.debts.map(x => `<div class="dr ${x.overdue ? "late" : ""}"><div class="dt"><b>№${x.sale_id} · ${x.date}</b>
+      <span>${t.due} ${x.due}${x.overdue ? " · " + t.late : ""}</span></div><div class="da"><b>${m(x.left)}</b><span>${t.of.replace("{a}", m(x.amount))}</span></div></div>`).join("")}</div>` : `<div class="mini">${t.nodebt}</div>`}</div>
+   <div class="sec">${t.byday}</div>
+   ${D.dhist.length ? byDay(D.dhist, x => `<div class="row" style="cursor:default"><div class="rt"><b>${x.k === "buy" ? t.d_buy : t.d_pay}</b><div>${x.t} · ${t.sale} №${x.s}</div></div>
+     <div class="am ${x.k === "buy" ? "neg" : "pos"}">${x.k === "buy" ? "+" : "−"}${m(x.a)}</div></div>`) : `<div class="card e" style="padding:30px 10px">${t.noh}</div>`}`;
+}
+function renderInst(t) {
+  const sum = D.inst.reduce((a, x) => a + x.a, 0);
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.inst}</div>
+   <div class="card bonus icard"><div class="ic">📄</div><div class="cap">${t.inst}</div><div class="num">${m(sum)} <small>${t.cur}</small></div>
+    <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)} · ${t.instH}</div></div>
+   <div class="card list">${D.inst.map(x => `<div class="row" style="cursor:default"><div class="rt">
+     <b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</b><div>${x.d} · ${esc(x.p)}</div>
+     ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : "🎁 +" + m(x.b)}</span>` : ""}</div>
+     <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
+}
+function render() {
+  const t = L[lang] || L.uz, A = document.getElementById("app");
+  if (view && D.linked) {
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : renderDebt(t)}</div>`;
+    document.getElementById("bk").onclick = back;
+    A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
+    return;
+  }
+  if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
+  const first = (D.name || "").trim().split(/\s+/)[0] || "";
+  A.innerHTML = `<div class="fade">
+   <div class="hdr"><div class="ava"><img src="/static/radi-jewelry.jpg" alt="RADI jewelry"></div>
+    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}
+     <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
+     <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
+   ${slider(t)}
+   <div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
+    <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
+    <div class="more">${t.more}<span>›</span></div></div>
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   ${D.debt ? `<div class="card bonus dcard tap" data-v="debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div>
+     <div class="num">${m(D.debt)} <small>${t.cur}</small></div>
+     <div class="mini">${D.debts.length} ${pl(D.debts.length, t.dcount)}${D.debts.length ? " · " + t.nearest + " " + D.debts.map(x => x.due).sort((a, b) => a.split(".").reverse().join("").localeCompare(b.split(".").reverse().join("")))[0] : ""}</div>
+     <div class="more">${t.more}<span>›</span></div></div>` : ""}
+   ${D.inst.length ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
+     <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
+     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
+   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+     <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
+   <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
+   <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
+     <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
+      <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
+     <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
+   <div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div></div>`;
+  A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
+  A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
+  if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
+  A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
+  bindSlider();
+}
+(async () => {
+  try { const r = await post("/api/erptest/me", {}); D = await r.json(); if (!r.ok) throw 0; }
+  catch (e) { document.getElementById("app").innerHTML = `<div class="e">${L.uz.err}<br><br>${L.ru.err}</div>`; return; }
+  loadMs = Math.round(performance.now() - t0); lang = D.lang in L ? D.lang : "uz"; document.documentElement.lang = lang; render();
+})();
+</script></body></html>"""

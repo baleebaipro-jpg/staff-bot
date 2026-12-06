@@ -916,6 +916,22 @@ def _debt_items(billz_id: str):
     return sorted(out, key=lambda x: (x["due"] or "9999"))
 
 
+def client_purchases(uid: int) -> dict:
+    """Покупки клиента по чекам (копия продаж BILLZ) — для «по месяцам» в мини-приложении.
+    items: [{"date": "YYYY-MM-DD HH:MM", "shop", "type": SALE/RETURN/EXCHANGE, "total"}]; since — с какой даты есть история."""
+    cl = core.get_client(uid) or {}
+    bid = cl.get("billz_id")
+    if not bid:
+        return {"items": [], "since": None}
+    with core.db() as c:
+        rows = c.execute("SELECT date, shop_name, order_type, total FROM billz_sales WHERE customer_id=? "
+                         "ORDER BY date DESC LIMIT 1000", (bid,)).fetchall()
+    hist = core.flag_json("billz_history") or {}
+    return {"items": [{"date": (r["date"] or "")[:16], "shop": r["shop_name"] or "", "type": r["order_type"] or "SALE",
+                       "total": float(r["total"] or 0)} for r in rows],
+            "since": hist.get("from")}
+
+
 def _stats(cl: dict) -> dict:
     return {"linked": bool(cl.get("billz_id")), "purchases": cl.get("billz_purchases"), "debt": cl.get("billz_debt"),
             "balance": cl.get("billz_balance"), "synced": cl.get("billz_synced")}

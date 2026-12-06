@@ -57,16 +57,33 @@ def check_login(code: str, platform: str = "") -> dict:
             return {"status": "wait"}
         if r["used"]:
             return {"status": "expired"}
-        token = secrets.token_urlsafe(32)
-        now = core.now().strftime(core.FMT)
+        if str(platform or "").startswith("erp"):  # приложение RADI ERP — только у кого есть доступ к ERP
+            import shop
+            if not shop.has_access(r["user_id"]):
+                c.execute("UPDATE app_logins SET used=1 WHERE code=?", (code,))
+                return {"status": "denied", "msg": "Доступ к ERP закрыт · ERP ga kirish yopiq"}
         c.execute("UPDATE app_logins SET used=1 WHERE code=?", (code,))
+    return {"status": "ok", "token": new_session(r["user_id"], platform), "name": core.name(r["user_id"])}
+
+
+def new_session(uid: int, platform: str = "") -> str:
+    token = secrets.token_urlsafe(32)
+    now = core.now().strftime(core.FMT)
+    with core.db() as c:
         c.execute("INSERT INTO app_sessions(token, user_id, platform, created_at, last_seen) VALUES(?, ?, ?, ?, ?)",
-                  (token, r["user_id"], str(platform or "")[:20], now, now))
-    return {"status": "ok", "token": token, "name": core.name(r["user_id"])}
+                  (token, uid, str(platform or "")[:20], now, now))
+    return token
+
+
+def session_platform(token: str) -> str:
+    with core.db() as c:
+        r = c.execute("SELECT platform FROM app_sessions WHERE token=?", (str(token or ""),)).fetchone()
+    return (r["platform"] or "") if r else ""
 
 
 def session_user(token: str):
-    """ID пользователя по токену приложения (или None). Сотрудник, которого убрали из команды, — выходит."""
+    """ID пользователя по токену приложения (или None). Сотрудник, которого убрали из команды, — выходит.
+    Приложение RADI ERP (platform erp / erp-pass) — выходит и тот, у кого закрыли доступ к ERP."""
     if not token:
         return None
     with core.db() as c:
@@ -78,6 +95,10 @@ def session_user(token: str):
             return None
         if not (core.employee(r["user_id"]) or core.is_admin(r["user_id"])):
             return None
+        if (r["platform"] or "").startswith("erp"):
+            import shop
+            if not shop.has_access(r["user_id"]):
+                return None
         c.execute("UPDATE app_sessions SET last_seen=? WHERE token=?", (core.now().strftime(core.FMT), token))
     return r["user_id"]
 

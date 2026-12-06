@@ -1,9 +1,11 @@
 """Мини-апп: личный кабинет сотрудника и панель руководителя."""
 import base64
 from datetime import timedelta
+import gzip
 import hashlib
 import hmac
 import json
+import logging
 import time
 from functools import wraps
 from urllib.parse import parse_qsl
@@ -23,6 +25,7 @@ import kpi
 import sellers
 import followup
 import crm
+import autoreply
 import msgr
 import tgnumbers
 import posts
@@ -43,6 +46,9 @@ def _signed_by(token: str, check: str, received: str) -> bool:
     return hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), received)
 
 
+ERP_APP_PATHS = ("/api/me", "/api/shop/", "/api/app/")
+
+
 def telegram_user_id():
     """Проверить подпись Telegram и вернуть ID пользователя (или None).
     Запоминает в g.via, из какого бота открыт кабинет: "staff" (BOT_TOKEN) или "client" (CLIENT_BOT_TOKEN).
@@ -50,6 +56,9 @@ def telegram_user_id():
     body = request.get_json(silent=True) or {}
     if body.get("appToken") and not body.get("initData"):
         uid = appauth.session_user(body["appToken"])
+        if uid and appauth.session_platform(body["appToken"]).startswith("erp") \
+                and not request.path.startswith(ERP_APP_PATHS):  # приложение RADI ERP — только раздел ERP
+            return None
         if uid:
             g.via = "staff"
         return uid
@@ -91,9 +100,17 @@ def need_user(admin=False, staff=False):
                 return jsonify(error="Только для сотрудников."), 403
             if g.via == "client" and not core.client_allowed(uid):  # закрытый клиентский бот
                 return jsonify(error="🔒 Faqat XUPING mijozlari uchun · Только для клиентов XUPING"), 403
+            if request.path.startswith("/api/shop"):  # ERP: только компания, где у сотрудника есть доступ
+                shop.bind_company(uid)
             return fn(uid, request.get_json(silent=True) or {})
         return wrapper
     return deco
+
+
+@app.before_request
+def shop_company():
+    """ERP: какую компанию просит кабинет (заголовок X-Co); проверяется в need_user по доступам сотрудника."""
+    shop.set_company(request.headers.get("X-Co"))
 
 
 @app.before_request
@@ -103,9 +120,28 @@ def invest_closed():
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
 
+_PAGE_CACHE = {}
+
+
 @app.route("/")
 def index():
-    return PAGE
+    """Кабинет: сжатый (gzip, в ~4 раза меньше) и с меткой версии (ETag) — телефон хранит страницу у себя
+    и скачивает заново только после обновления (иначе ответ «не изменилось», несколько байт)."""
+    if not _PAGE_CACHE:
+        raw = PAGE.encode()
+        _PAGE_CACHE.update(raw=raw, gz=gzip.compress(raw, 9), etag='"' + hashlib.sha1(raw).hexdigest()[:20] + '"')
+    pc = _PAGE_CACHE
+    if pc["etag"] in request.headers.get("If-None-Match", ""):
+        resp = app.response_class(status=304)
+    else:
+        gz = "gzip" in request.headers.get("Accept-Encoding", "")
+        resp = app.response_class(pc["gz"] if gz else pc["raw"], mimetype="text/html")
+        if gz:
+            resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["ETag"] = pc["etag"]
+    resp.headers["Vary"] = "Accept-Encoding"
+    resp.headers["Cache-Control"] = "no-cache"  # хранить можно, но перед показом — сверить версию
+    return resp
 
 
 # ---------- мобильное приложение ----------
@@ -119,6 +155,28 @@ def api_app_login_start():
 def api_app_login_check():
     d = request.get_json(silent=True) or {}
     return jsonify(appauth.check_login(d.get("code"), d.get("platform")))
+
+
+@app.post("/api/app/login_password")
+def api_app_login_password():
+    """Приложение RADI ERP: вход по логину и паролю, которые задал владелец."""
+    d = request.get_json(silent=True) or {}
+    uid, err = shop.check_login(d.get("login"), d.get("password"))
+    if not uid:
+        return jsonify(status="bad", msg=err)
+    return jsonify(status="ok", token=appauth.new_session(uid, "erp-pass"), name=core.name(uid))
+
+
+ERP_APK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "radi-erp.apk")
+
+
+@app.route("/app/radi-erp.apk")
+def erp_apk_download():
+    """Android-приложение RADI ERP — скачать и установить."""
+    if not os.path.exists(ERP_APK_PATH):
+        return "APK ещё не собран", 404
+    return send_file(ERP_APK_PATH, mimetype="application/vnd.android.package-archive", as_attachment=True,
+                     download_name="RADI-ERP.apk")
 
 
 # ---------- RADI Chat (приложение Telegram для рабочих аккаунтов) ----------
@@ -339,10 +397,26 @@ def apk_download():
 def no_cache(resp):
     """Telegram запоминает страницу мини-приложения — без этого после обновления бота
     у людей может открываться старая версия кабинета (например, без бонусов)."""
-    if request.path == "/" or request.path.startswith("/api/"):
+    if request.path.startswith("/api/"):  # «/» — своя проверка версии (ETag) в index()
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
+    return resp
+
+
+@app.after_request
+def gzip_text(resp):
+    """Сжимать ответы (данные кабинета, страницы) — по мобильному интернету в разы быстрее."""
+    if (resp.direct_passthrough or resp.is_streamed or resp.status_code != 200 or resp.headers.get("Content-Encoding")
+            or "gzip" not in request.headers.get("Accept-Encoding", "")
+            or not (resp.mimetype.startswith("text/") or resp.mimetype in ("application/json", "application/javascript"))):
+        return resp
+    data = resp.get_data()
+    if len(data) < 1400:
+        return resp
+    resp.set_data(gzip.compress(data, 5))
+    resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Vary"] = "Accept-Encoding"
     return resp
 
 
@@ -465,6 +539,15 @@ def api_client_debts(uid, data):
     return jsonify(ok=True, items=erp.debts(uid))
 
 
+@app.post("/api/client_purchases")
+@need_user()
+def api_client_purchases(uid, data):
+    """Клиент: покупки по чекам — сумма за выбранный месяц и список."""
+    if not as_client(uid):
+        return jsonify(ok=False, items=[])
+    return jsonify(ok=True, **erp.client_purchases(uid))
+
+
 @app.post("/api/client_lang")
 @need_user()
 def api_client_lang(uid, data):
@@ -536,6 +619,7 @@ def api_me(uid, data):
         res["tasks"] = core.tasks(uid)
         res["history"] = core.history(uid)
         res["earnings"] = core.earnings_of(uid, core.staff_lang(uid))
+        res["my_team"] = _team_tree(uid)
         if can_assign(uid) and not core.is_admin(uid):  # может ставить задачи всем
             res["assign_team"] = [{"id": e, "name": core.name(e)} for e in config.EMPLOYEES if e != uid]
         res["kpi_me"] = kpi.summary_for_employee(uid)  # без выручки
@@ -599,6 +683,7 @@ def api_me(uid, data):
         res["shifts"] = {k: v["title"] for k, v in core.SHIFTS.items()}
         res["shifts"][core.OFF] = "Выходной"
         res["team"] = core.team()
+        res["team_leads"] = {str(k): v for k, v in core.team_leads().items()}
         bl = sellers.links()
         for e in res["team"]:
             e["ava_v"] = ava_version(e["id"])
@@ -747,7 +832,7 @@ def api_sellers(uid, data):
     if data.get("view") == "emp":  # связь без продаж: сотрудник → как записан в BILLZ
         return jsonify(ok=ok, msg=msg, emps=sellers.by_employee())
     return jsonify(ok=ok, msg=msg, items=sellers.overview(), diag=sellers.diagnose(),
-                   team=[{"id": e, "name": core.name(e)} for e in config.EMPLOYEES],
+                   team=[{"id": e, "name": core.name(e), "role": core.employee(e).get("role", "")} for e in config.EMPLOYEES],
                    mirror=(core.flag_json("billz_mirror") or {}).get("at", ""))
 
 
@@ -830,6 +915,16 @@ def api_task_done(uid, data):
 
 # ---------- ERP: учёт продаж ----------
 
+def ec_debt_left(uid) -> float:
+    """«⏳ Ожидается из долгов»: сколько клиенты ещё должны (видимые сотруднику продажи текущей компании)."""
+    import erp_clients
+    try:
+        return erp_clients.debts(uid, "open")["left"]
+    except Exception:  # noqa: BLE001 — главная не должна ломаться из-за этого блока
+        logging.exception("ERP: долги для главной")
+        return 0
+
+
 def _shop_guard(uid):
     if not shop.has_access(uid):
         return jsonify(ok=False, msg="Нет доступа к продажам — попросите руководителя выдать роль."), 403
@@ -848,23 +943,28 @@ def api_shop_state(uid, data):
     args = (data.get("from") or None, data.get("to") or None)
     erp_rows = shop.sales_list(uid, *args, q=data.get("q") or "", point_id=data.get("point_id") or None)
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
+    co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
                   "point_id": me.get("point_id")},
+           "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
            "settings": shop.settings(), "points": shop.points(), "pay_types": shop.pay_types(),
            "pay_kinds": shop.PAY_KINDS, "roles": shop.ROLES, "perm_titles": shop.PERMS,
            "sellers": [{"id": s["id"], "name": s["name"], "point_id": s["point_id"]} for s in shop.staff_list()
                        if s["role"] != "none"] + [{"id": a, "name": core.name(a) + " (руководитель)", "point_id": None}
                                                   for a in config.ADMINS],
-           "sales": rows, "summary": shop.summary(rows), "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
-           "billz_on": erp.enabled(), "source": source, "owner_view": owner_view}
-    if owner_view and erp.enabled():  # сверка: BILLZ и наш учёт за тот же период и точку
+           "sales": rows, "summary": shop.summary(rows), "debt_left": ec_debt_left(uid) if source == "erp" else 0, "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
+           "billz_on": erp.enabled() and co == shop.billz_company(), "source": source, "owner_view": owner_view}
+    if owner_view and erp.enabled() and co == shop.billz_company():  # сверка: BILLZ и наш учёт за тот же период и точку
         b = shop.summary(shop.billz_sales_list(*args, point_id=data.get("point_id") or None)) if source != "billz" else res["summary"]
         e = shop.summary(erp_rows)
-        res["recon"] = {"billz_count": b["count"], "billz_total": b["total"], "erp_count": e["count"], "erp_total": e["total"],
+        res["recon"] = {"billz_count": b["sales_n"], "billz_total": b["gross"], "erp_count": e["sales_n"], "erp_total": e["gross"],
                         "mirror": core.flag_json("billz_mirror") or {}}
     if me["role"] == "owner" or "settings" in me["perms"]:
         res["staff"] = shop.staff_list()
-    if "unfreeze" in me["perms"]:
+        if me["role"] == "owner":
+            res["all_companies"] = shop.companies()
+        res["promos"] = shop.promos()
+    if me["role"] == "owner":  # замороженные бонусы размораживает только владелец
         res["bonuses"] = shop.bonuses_due()
     return jsonify(res)
 
@@ -875,6 +975,8 @@ def api_shop_client(uid, data):
     bad = _shop_guard(uid)
     if bad:
         return bad
+    if data.get("recent"):  # список под поиском: последние покупатели
+        return jsonify(items=shop.recent_clients(uid))
     if data.get("q") is not None:  # гибкий поиск: часть номера или имя
         return jsonify(items=shop.search_clients(data.get("q")))
     return jsonify(shop.find_client(data.get("phone")))
@@ -887,7 +989,187 @@ def api_shop_sale(uid, data):
     if bad:
         return bad
     ok, msg, sid = shop.create_sale(uid, data)
-    return jsonify(ok=ok, msg=msg, id=sid)
+    return jsonify(ok=ok, msg=msg, id=sid, receipt=(request.host_url + "check/" + shop.sale_token(sid)) if ok else "")
+
+
+@app.get("/erptest")
+def erptest_page():
+    """Мини-приложение тестового бота «XUPING Bonus TEST» (данные RADI ERP)."""
+    import erp_testbot
+    return app.response_class(erp_testbot.PAGE, mimetype="text/html")
+
+
+@app.route("/slide/<token>.jpg")
+def slide_image(token):
+    import erp_slides
+    p = erp_slides.path(token)
+    if not p:
+        abort(404)
+    resp = send_file(p, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
+@app.post("/api/erptest/lang")
+def api_erptest_lang():
+    import erp_testbot
+    body = request.get_json(silent=True) or {}
+    uid = erp_testbot.check_init(body.get("initData") or "")
+    if not uid:
+        return jsonify(ok=False), 403
+    return jsonify(ok=erp_testbot.set_lang(uid, body.get("lang")))
+
+
+@app.post("/api/shop/slides")
+@need_user(staff=True)
+def api_shop_slides(uid, data):
+    """ERP: слайдер рекламы (Меню → Слайдер рекламы) — только владелец / «Настройки ERP»."""
+    import erp_slides
+    if not shop.can(uid, "settings"):
+        return jsonify(ok=False, msg="Только для владельца."), 403
+    a = data.get("action") or "list"
+    if a == "add":
+        raw = str(data.get("image", ""))
+        raw = raw.split(",", 1)[1] if "," in raw else raw
+        try:
+            img = base64.b64decode(raw, validate=True)
+        except Exception:  # noqa: BLE001
+            img = b""
+        ok, msg = erp_slides.add(img, data.get("link") or "")
+        return jsonify(ok=ok, msg=msg, items=erp_slides.slides())
+    if a == "update":
+        ok, msg = erp_slides.update(int(data.get("id") or 0), data)
+        return jsonify(ok=ok, msg=msg, items=erp_slides.slides())
+    return jsonify(ok=True, items=erp_slides.slides())
+
+
+@app.post("/api/erptest/me")
+def api_erptest_me():
+    import erp_testbot
+    uid = erp_testbot.check_init((request.get_json(silent=True) or {}).get("initData") or "")
+    if not uid:
+        return jsonify(ok=False, msg="Откройте через бот"), 403
+    return jsonify(erp_testbot.me_data(uid))
+
+
+@app.post("/api/shop/clients")
+@need_user(staff=True)
+def api_shop_clients(uid, data):
+    """ERP: клиенты, долги, погашения, отчёты (Меню → Клиенты / Долги клиентов / Отчёт)."""
+    import erp_clients as ec
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    a = data.get("action") or "list"
+    if a == "list":
+        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine"))))
+    if a == "get":
+        r = ec.client(uid, int(data.get("id") or 0))
+        return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
+    if a == "save":
+        ok, msg, cid = ec.save_client(uid, data)
+        return jsonify(ok=ok, msg=msg, id=cid)
+    if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
+        ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
+        return jsonify(ok=ok, msg=msg)
+    if a == "debts":
+        return jsonify(ec.debts(uid, data.get("filter") or "all", data.get("q") or ""))
+    if a == "repayments":
+        return jsonify(ec.repayments(uid, data.get("from") or None, data.get("to") or None))
+    if a == "repay":
+        ok, msg = ec.repay(uid, data)
+        return jsonify(ok=ok, msg=msg)
+    if a == "due":
+        ok, msg = ec.set_due(uid, int(data.get("sale_id") or 0), data.get("due") or "")
+        return jsonify(ok=ok, msg=msg)
+    if a == "report":
+        return jsonify(ec.report(uid, data.get("kind") or "svod", data.get("from") or None, data.get("to") or None,
+                                 data.get("point_id") or None))
+    return jsonify(ok=False, msg="Неизвестное действие"), 400
+
+
+@app.post("/api/shop/promo")
+@need_user(staff=True)
+def api_shop_promo(uid, data):
+    """Кассир проверяет промокод; владелец (права «settings») — создаёт / меняет / удаляет."""
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    if data.get("action") == "check":
+        p, why = shop.check_promo(data.get("code"))
+        return jsonify(ok=bool(p), msg=why or "", promo={"code": p["code"], "mode": p["mode"], "value": p["value"]} if p else None)
+    if not shop.can(uid, "settings"):
+        return jsonify(ok=False, msg="Промокоды создаёт владелец.")
+    if data.get("action") == "list":
+        return jsonify(ok=True, items=shop.promos())
+    ok, msg = shop.save_promo(data)
+    return jsonify(ok=ok, msg=msg, items=shop.promos())
+
+
+@app.route("/check/<token>")
+def sale_check(token):
+    """Чек продажи ERP для клиента (ссылка — в «Поделиться чеком»)."""
+    from html import escape as h
+    d = shop.receipt(token)
+    if not d:
+        return "Чек не найден", 404
+    m = lambda v: f"{(v or 0):,.0f}".replace(",", " ")
+    when = d["created_at"][8:10] + "." + d["created_at"][5:7] + "." + d["created_at"][:4] + " " + d["created_at"][11:16]
+    items = "".join(f"<tr><td>{h(i['name'])}<br><small>{h(i['sku'] or '')} {h(i['barcode'] or '')}</small></td>"
+                    f"<td class=r>{m(i['qty'])} × {m(i['price'])}</td></tr>" for i in d["items"])
+    free = d["amount"] - sum(i["price"] * i["qty"] for i in d["items"])
+    if free > 0.5:
+        items += f"<tr><td>{'Произвольная сумма' if d['items'] else 'Покупка'}</td><td class=r>{m(free)}</td></tr>"
+    rows = [("Сумма", m(d["amount"]))]
+    if d["discount"]:
+        rows.append(("Скидка" + (f" ({h(d['promo'])})" if d.get("promo") else ""), "−" + m(d["discount"])))
+    if d["points_spent"]:
+        rows.append(("Оплачено баллами", "−" + m(d["points_spent"])))
+    rows += [(h(p["title"] or "Оплата"), m(p["amount"])) for p in d["pays"]]
+    if d.get("contract"):
+        rows.append(("Договор", "№" + h(d["contract"])))
+    if shop.settings()["client_live"]:  # баллы ERP клиенту — только когда ERP основной (пока основной — BILLZ)
+        if d["loyalty_amount"]:
+            rows.append(("Начислено баллов", "+" + m(d["loyalty_amount"])))
+        if d["bonus_amount"]:
+            rows.append(("Бонус" + (" (с замороженным на 7 мес.)" if d["bonus_frozen"] else ""), "+" + m(d["bonus_amount"])))
+        rows.append(("Баланс баллов", m(d["balance"])))
+    tot = d["amount"] - (d["discount"] or 0)
+    page = f"""<!DOCTYPE html><html lang=ru><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Чек №{d['id']} · RADI &amp; CO.</title><style>
+body{{margin:0;background:#eee;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#111}}
+.c{{max-width:380px;margin:16px auto;background:#fff;padding:22px 20px;border-radius:14px;box-shadow:0 4px 20px rgba(0,0,0,.08)}}
+h1{{text-align:center;font-size:22px;letter-spacing:4px;margin:0}} .s{{text-align:center;color:#666;font-size:13px;margin:4px 0 14px}}
+table{{width:100%;border-collapse:collapse;font-size:14px}} td{{padding:7px 0;border-top:1px dashed #ccc;vertical-align:top}}
+.r{{text-align:right;white-space:nowrap;padding-left:10px}} small{{color:#888}} .t{{font-size:20px;font-weight:800}}
+.p{{text-align:center;margin-top:16px}} button{{padding:12px 22px;border:0;border-radius:12px;background:#8b5cf6;color:#fff;font-size:15px}}
+@media print{{.p{{display:none}} body{{background:#fff}} .c{{box-shadow:none}}}}</style></head><body><div class=c>
+<h1>RADI &amp; CO.</h1><div class=s>{h(d['point'] or '')}{(' · ' + h(d['address'])) if d.get('address') else ''}</div>
+<table><tr><td>Чек №{d['id']}</td><td class=r>{when}</td></tr>
+<tr><td>Клиент</td><td class=r>{h(d['client_name'] or '')} {h(d['client_phone'] or '')}</td></tr>
+{f"<tr><td>Продавец</td><td class=r>{h(d['seller'])}</td></tr>" if d['seller'] else ''}
+{items}
+<tr><td class=t>Итого</td><td class="r t">{m(tot)} UZS</td></tr>
+{''.join(f"<tr><td>{k}</td><td class=r>{v}</td></tr>" for k, v in rows)}
+</table><div class=s style="margin-top:14px">Спасибо за покупку! · Xaridingiz uchun rahmat!</div>
+<div class=p><button onclick="print()">🖨 Печать / Сохранить PDF</button></div></div></body></html>"""
+    return page
+
+
+@app.post("/api/shop/catalog")
+@need_user(staff=True)
+def api_shop_catalog(uid, data):
+    """ERP: каталог товаров (копия BILLZ) — поиск по названию, артикулу, штрихкоду."""
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    import catalog
+    try:
+        off = max(0, int(data.get("offset") or 0))
+    except (TypeError, ValueError):
+        off = 0
+    point = data.get("point_id") or shop.staff_row(uid).get("point_id")
+    return jsonify(catalog.search(data.get("q"), data.get("only") or "all", off, 30, point))
 
 
 @app.post("/api/shop/draft")
@@ -907,18 +1189,51 @@ def api_shop_unfreeze(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+def _company_action(uid, act, data):
+    """Страница компании (владелец): данные, сотрудники с доступами, филиалы — для компании company_id."""
+    if act == "company_get":
+        co = next((x for x in shop.companies() if x["id"] == shop.company()), None)
+        if not co:
+            return jsonify(ok=False, msg="Компания не найдена."), 404
+        staff = [x for x in shop.staff_list() if x["role"] != "none"]
+        return jsonify(ok=True, company=dict(co, billz=shop.billz_company() == co["id"]), points=shop.points(), staff=staff,
+                       team=[{"id": e, "name": core.name(e), "role": core.employee(e).get("role", "")} for e in config.EMPLOYEES], roles=shop.ROLES, perm_titles=shop.PERMS,
+                       billz_on=erp.enabled())
+    if act == "point":
+        ok, msg = shop.save_point(data.get("id"), data.get("title"), data.get("address"), data.get("active", True))
+    else:
+        ok, msg = shop.set_staff(uid, int(data.get("user_id") or 0), data.get("role"), data.get("point_id"), data.get("kpi_pct"),
+                                 data.get("senior_id"), data.get("senior_pct"), data.get("perms"))
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/shop/settings")
 @need_user(staff=True)
 def api_shop_settings(uid, data):
     if not shop.can(uid, "settings"):
         return jsonify(ok=False, msg="Нет права менять настройки ERP.")
     act = data.get("action")
+    owner = shop.staff_row(uid).get("role") == "owner"
+    if act in ("company", "company_get", "staff", "point", "billz_company") and not owner:  # доступы и компании — только владелец
+        return jsonify(ok=False, msg="Компании, филиалы и доступы сотрудников меняет только владелец.")
+    if act in ("company_get", "staff", "point") and data.get("company_id"):
+        with shop.company_ctx(int(data["company_id"])):
+            return _company_action(uid, act, data)
+    if act == "billz_company":
+        shop.set_billz_company(int(data.get("id") or 0))
+        return jsonify(ok=True, msg="BILLZ подключён к этой компании" if data.get("id") else "BILLZ отключён")
     if act == "settings":
         ok, msg = shop.save_settings(data)
     elif act == "point":
         ok, msg = shop.save_point(data.get("id"), data.get("title"), data.get("address"), data.get("active", True))
     elif act == "pay_type":
         ok, msg = shop.save_pay_type(data.get("id"), data.get("title"), data.get("icon"), data.get("kind"), data.get("active", True))
+    elif act == "company":
+        if not (shop.staff_row(uid).get("role") == "owner"):
+            return jsonify(ok=False, msg="Компании меняет только владелец.")
+        ok, msg = shop.save_company(data.get("id"), data.get("title"), data.get("active", True))
+    elif act in ("import_billz", "mirror_billz", "catalog_sync") and shop.company() != shop.billz_company():
+        ok, msg = False, "BILLZ подключён к другой компании."
     elif act == "import_billz":
         ok, msg = shop.import_from_billz()
     elif act == "mirror_billz":
@@ -928,6 +1243,16 @@ def api_shop_settings(uid, data):
             ok, msg = True, f"🅱️ Из BILLZ загружено транзакций: {n}"
         except erp.BillzError as e:
             ok, msg = False, f"Не удалось загрузить продажи из BILLZ: {e}"
+    elif act == "catalog_sync":
+        import catalog
+        if catalog.start_full():
+            ok, msg = True, "📦 Загрузка каталога из BILLZ началась — идёт в фоне (долго: товаров много). Прогресс — в «Каталоге»."
+        else:
+            ok, msg = False, "Загрузка уже идёт или BILLZ не подключён."
+    elif act == "login":
+        if not (shop.staff_row(uid).get("role") == "owner"):
+            return jsonify(ok=False, msg="Логины и пароли задаёт только владелец.")
+        ok, msg = shop.set_login(int(data.get("user_id") or 0), data.get("login"), data.get("password"))
     elif act == "staff":
         ok, msg = shop.set_staff(uid, int(data.get("user_id") or 0), data.get("role"), data.get("point_id"), data.get("kpi_pct"),
                                  data.get("senior_id"), data.get("senior_pct"), data.get("perms"))
@@ -1087,6 +1412,28 @@ def api_crm_templates(uid, data):
     return jsonify(ok=ok, msg=msg, items=crm.templates())
 
 
+@app.post("/api/crm/autoreplies")
+@need_user(admin=True)
+def api_crm_autoreplies(uid, data):
+    """Автоответы по словам: action = save / toggle / delete / onoff / test (иначе — список)."""
+    a, rid = data.get("action"), int(data.get("id") or 0)
+    ok, msg, extra = True, "", {}
+    if a == "save":
+        ok, msg = autoreply.save(rid, str(data.get("words") or ""), str(data.get("text") or ""),
+                                 list(data.get("accounts") or []), bool(data.get("enabled", True)))
+    elif a == "toggle":
+        ok, msg = autoreply.toggle(rid, bool(data.get("enabled")))
+    elif a == "delete":
+        ok, msg = autoreply.delete(rid)
+    elif a == "onoff":
+        autoreply.set_on(bool(data.get("on")))
+        msg = "Автоответы включены ✅" if data.get("on") else "Автоответы выключены"
+    elif a == "test":
+        extra = autoreply.test(str(data.get("text") or ""))
+    return jsonify(ok=ok, msg=msg, items=autoreply.rules(), accounts=autoreply.accounts(), on=autoreply.is_on(),
+                   error=autoreply.last_error(), **extra)
+
+
 @app.get("/crm/ava/<int:chat>")
 def crm_ava(chat):
     """Фото профиля клиента (ссылка подписана сервером)."""
@@ -1167,16 +1514,50 @@ def api_emp_role(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+@app.post("/api/team_set")
+@need_user(admin=True)
+def api_team_set(uid, data):
+    """CEO: состав команды лидера (отмеченные сотрудники)."""
+    ok, msg = core.set_team(int(data.get("leader") or 0), data.get("members") or [])
+    return jsonify(ok=ok, msg=msg)
+
+
+def _team_tree(uid: int) -> dict:
+    """Лидер и команда сотрудника — с аватарками и статусом «на месте» на сегодня."""
+    t = core.my_team(uid)
+    if t["members"]:
+        st_by = {e["id"]: e for e in core.team()}
+
+        def deco(n):
+            e = st_by.get(n["id"], {})
+            n.update(ava_v=ava_version(n["id"]), icon=e.get("icon", ""), status=e.get("status", ""))
+            for k in n["team"]:
+                deco(k)
+        for n in t["members"]:
+            deco(n)
+    if t["lead"]:
+        t["lead"]["ava_v"] = ava_version(t["lead"]["id"])
+    return t
+
+
 @app.post("/api/earning")
 @need_user(admin=True)
 def api_earning(uid, data):
     """Заработок сотрудника: добавить (action=add) или удалить (action=delete) запись."""
     if data.get("action") == "delete":
         ok, msg = core.delete_earning(int(data.get("id") or 0))
+    elif data.get("action") == "report":  # отчёт «ISH NATIJALARI»: предпросмотр с днями / отправка
+        u = int(data.get("user_id") or 0)
+        vals = {k: data.get(k) for k in ("days", "sales", "bonus", "prev_total", "prev_days") if k in data}
+        if not data.get("send"):
+            return jsonify(ok=True, report=core.report_form(u, str(data.get("key") or ""), vals))
+        ok, msg = core.send_report(u, str(data.get("key") or ""), vals)
+    elif data.get("action") == "slot":
+        ok, msg = core.set_earn_slot(int(data.get("user_id") or 0), data.get("slot"))
     else:
         ok, msg = core.add_earning(int(data.get("user_id") or 0), data.get("amount", ""), str(data.get("month") or ""),
                                    str(data.get("note") or ""), str(data.get("date_from") or ""),
-                                   str(data.get("date_to") or ""))
+                                   str(data.get("date_to") or ""), str(data.get("kind") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -1619,6 +2000,29 @@ PAGE = r"""<!doctype html>
   .cl-row:first-child { border-top: none; }
   .cl-row select { width: auto; margin: 0; padding: 7px 8px; font-size: 13px; }
   .soon-stat { position: relative; opacity: .7; }
+  .buy-card { text-align: left; padding: 16px 14px 14px; position: relative; color: inherit; font: inherit;
+    background: linear-gradient(150deg, rgba(124,92,255,.30), rgba(91,140,255,.12) 60%, rgba(52,211,153,.10)); border-color: rgba(124,92,255,.45); }
+  .buy-card .ic { position: absolute; top: 12px; right: 12px; font-size: 22px; }
+  .buy-card > span { display: block; font-size: 11.5px; color: var(--hint); text-transform: uppercase; letter-spacing: .05em; padding-right: 26px; min-height: 28px; }
+  .buy-card { min-width: 0; }
+  .buy-card > b { font-size: clamp(15px, 4.6vw, 19px); margin: 6px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .buy-card > i { display: block; font-style: normal; font-size: 12px; color: var(--hint); margin-top: 2px; }
+  .stat.month-card { background: linear-gradient(150deg, rgba(52,211,153,.26), rgba(91,140,255,.10) 65%); border-color: rgba(52,211,153,.45); cursor: pointer; }
+  .month-card .mc-more { font-size: 12px; color: #c4b5fd; margin-top: 6px; font-weight: 600; }
+  .month-card.open { box-shadow: 0 0 0 2px rgba(52,211,153,.6); }
+  .bm-nav { display: flex; align-items: center; gap: 8px; }
+  .bm-nav button { width: 36px; height: 36px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.05);
+    color: inherit; font-size: 18px; flex: none; }
+  .bm-nav button:disabled { opacity: .3; }
+  .bm-nav div { flex: 1; text-align: center; font-weight: 700; font-size: 15px; }
+  .bm-sum { text-align: center; margin: 10px 0 2px; }
+  .bm-sum b { font-size: 24px; display: block; font-variant-numeric: tabular-nums; }
+  .bm-sum span { font-size: 12.5px; color: var(--hint); }
+  .bm-list { margin-top: 8px; }
+  .bm-row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+  .bm-row b { display: inline; margin: 0; font-size: 13.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bm-row > span { display: inline; font-size: 13.5px; color: inherit; text-transform: none; letter-spacing: 0; }
+  .stat.buy-card { background: linear-gradient(150deg, rgba(124,92,255,.30), rgba(91,140,255,.12) 60%, rgba(52,211,153,.10)); }
   .soon-stat em { position: absolute; top: 8px; right: 10px; font-style: normal; font-size: 11px; color: var(--hint); }
   textarea { width: 100%; font: inherit; color: var(--text); background: var(--card2); border: 1px solid var(--line);
              border-radius: 12px; padding: 12px; margin-bottom: 10px; outline: none; resize: vertical; }
@@ -1753,6 +2157,46 @@ PAGE = r"""<!doctype html>
   .inv-tiles > div { background: var(--card2); border-radius: 14px; padding: 10px 6px; text-align: center; min-width: 0; }
   .inv-tiles b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .inv-tiles span { color: var(--hint); font-size: 11.5px; }
+  input[type=date] { min-width: 0; max-width: 100%; width: 100%; display: block; -webkit-appearance: none; appearance: none; box-sizing: border-box; }
+  .ava.ava-xs { width: 36px; height: 36px; padding: 2px; box-shadow: none; flex: none; }
+  .ava.ava-xs > div, .ava.ava-xs > img { font-size: 13px; border-width: 1.5px; }
+  .tm-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .tm-row:first-child { border-top: 0; }
+  .tm-pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; margin-bottom: 6px; border-radius: 14px;
+             border: 1px solid var(--line); background: var(--card2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .tm-pick.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.2); }
+  .tm-pick[disabled] { opacity: .4; cursor: default; }
+  .tm-pick .ck { width: 22px; height: 22px; border-radius: 7px; border: 1.5px solid var(--hint); flex: none; display: grid; place-items: center; font-size: 13px; }
+  .tm-pick.on .ck { background: #8b5cf6; border-color: #8b5cf6; }
+  .edates { display: flex; gap: 8px; width: 100%; }
+  .edates > label { flex: 1 1 0; min-width: 0; width: 0; overflow: hidden; }
+  .edates input { font-size: 14px; padding-left: 8px; padding-right: 8px; }
+  .estages { display: grid; gap: 8px; margin-bottom: 10px; }
+  .estage { min-width: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--card2); color: inherit; font: inherit;
+            padding: 10px 6px; text-align: center; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+  .estage b { font-size: 16px; color: var(--green); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .estage .es-d { font-size: 12.5px; font-weight: 600; }
+  .estage .es-t { font-size: 11px; color: var(--hint); }
+  .estage.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.2); box-shadow: 0 0 0 1px rgba(167,139,250,.35); }
+  .estage.future { opacity: .55; }
+  .estage-box { border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 6px; background: rgba(255,255,255,.03); }
+  .emode { border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px; margin-bottom: 10px; background: rgba(255,255,255,.03); }
+  .emode > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+  .emode > summary::-webkit-details-marker { display: none; }
+  .emode .es-arr { transition: transform .2s; color: var(--hint); }
+  .emode[open] .es-arr { transform: rotate(180deg); }
+  .emode-btn { border: 1px solid var(--line); border-radius: 14px; background: var(--card2); color: inherit; font: inherit; padding: 10px;
+               text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .emode-btn span { font-size: 12px; color: var(--hint); }
+  .per-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .per-row > span:first-child { width: 72px; flex: none; font-size: 13px; font-weight: 600; }
+  .per-row label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--hint); flex: none; }
+  .per-row input { width: 64px; margin: 0; text-align: center; font-size: 16px; padding: 8px 4px; }
+  .per-row .per-to { font-size: 13px; color: var(--hint); flex: 1; min-width: 0; }
+  .own-row { display: flex; gap: 8px; margin-top: 8px; }
+  .own-row label { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--hint); }
+  .own-row input { margin: 4px 0 0; text-align: center; font-size: 16px; padding: 8px 4px; }
+  .emode-btn.on { border-color: rgba(167,139,250,.9); background: rgba(139,92,246,.22); }
   .inv { padding: 11px 0; border-top: 1px solid var(--line); }
   .inv-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .inv-top b { font-variant-numeric: tabular-nums; }
@@ -2134,6 +2578,18 @@ PAGE = r"""<!doctype html>
   .kv:first-of-type { border-top: none; }
   .kv b { color: #b9a2ff; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .dot-c { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 8px; vertical-align: -1px; }
+  .cat-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .cat-row:first-child { border-top: 0; }
+  .cat-img { width: 58px; height: 58px; flex: 0 0 58px; border-radius: 16px; border: 1px solid var(--line); object-fit: cover;
+    display: flex; align-items: center; justify-content: center; font-size: 24px; background: rgba(255,255,255,.04); }
+  .cat-info { flex: 1; min-width: 0; } .cat-info b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cat-price { color: #b9a2ff; font-weight: 700; margin: 2px 0; }
+  .cat-add { width: 44px; height: 44px; border-radius: 14px; border: 0; background: #8b5cf6; color: #fff; font-size: 22px; }
+  .cat-cart { position: sticky; bottom: 96px; width: 100%; padding: 16px; border-radius: 20px; font-size: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+  .qty { display: flex; align-items: center; gap: 8px; } .qty span { min-width: 18px; text-align: center; font-weight: 700; }
+  .qty button { width: 34px; height: 34px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: inherit; font-size: 18px; }
+  .done-ok { width: 64px; height: 64px; margin: 0 auto; border-radius: 50%; background: #22c55e; color: #fff; font-size: 34px;
+    font-weight: 800; display: flex; align-items: center; justify-content: center; }
   .pad-sum { text-align: center; font-size: 46px; font-weight: 800; padding: 22px 0 6px; font-variant-numeric: tabular-nums; }
   .pad-sum small { font-size: 22px; color: var(--hint); }
   .pad-parts { text-align: center; color: var(--hint); font-size: 13px; min-height: 18px; margin-bottom: 12px; }
@@ -2168,6 +2624,29 @@ PAGE = r"""<!doctype html>
   .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .menu-grid button { padding: 22px 10px !important; text-align: center; font-weight: 700; font-size: 15px; }
   .menu-grid button span { display: block; font-size: 26px; margin-bottom: 6px; }
+  .mod-h { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .mod-h span { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; background: rgba(139,92,246,.18); }
+  .mod-h b { font-size: 20px; }
+  .mod-grid button { padding: 18px 8px !important; font-size: 14.5px; }
+  .mod-grid button small { display: block; font-size: 11px; color: var(--hint); font-weight: 600; margin-top: 3px; }
+  .mod-off { opacity: .45; }
+  .bd-btn { width: 100%; text-align: left; padding: 14px 16px; font-weight: 700; }
+  .wheel { position: relative; display: grid; grid-template-columns: .8fr 1.6fr 1fr; height: 220px; overflow: hidden; margin: 4px 0;
+    -webkit-mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); }
+  .wcol { height: 220px; overflow-y: auto; scroll-snap-type: y mandatory; scrollbar-width: none; position: relative; z-index: 1; overscroll-behavior: contain; }
+  .wcol::-webkit-scrollbar { display: none; }
+  .wpad { height: 88px; }
+  .wit { height: 44px; line-height: 44px; text-align: center; scroll-snap-align: center; font-size: 19px; color: var(--hint); transition: color .15s, transform .15s; }
+  .wit.on { color: var(--text, #fff); font-weight: 700; transform: scale(1.06); }
+  .wsel { position: absolute; left: 0; right: 0; top: 88px; height: 44px; border-radius: 12px; background: rgba(139,92,246,.18); pointer-events: none; }
+  .cl-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .cl-stats .card { padding: 14px !important; margin-bottom: 0; }
+  .cl-stats .card b { font-size: 19px; display: block; margin-top: 4px; }
+  .cl-stats + .card, .cl-stats + .chips { margin-top: 10px; }
+  .cl-ava { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 8px; display: grid; place-items: center; font-size: 28px; font-weight: 800;
+    background: linear-gradient(135deg, #8b5cf6, #6366f1); color: #fff; }
+  .rp-bar { margin-top: 10px; font-size: 13.5px; }
+  .rp-bar i { display: block; height: 6px; border-radius: 6px; margin-top: 5px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); }
   /* ERP: продажи */
   .sw { position: relative; width: 50px; height: 30px; flex: none; display: inline-block; }
   .sw input { opacity: 0; width: 0; height: 0; position: absolute; }
@@ -2209,6 +2688,173 @@ PAGE = r"""<!doctype html>
   .tabbar button.on svg { filter: drop-shadow(0 0 8px rgba(167,139,250,.8)); }
   body.has-tabs .wrap { padding-bottom: 110px; }
   body.has-tabs .toast { bottom: 96px; }
+
+  /* ===== RADI ERP — стиль Apple (цвета прежние, фиолетовые). Только в разделе ERP: body.erp-ui ===== */
+  body.erp-ui { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Inter, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; letter-spacing: -.012em; font-variant-numeric: tabular-nums; background: #07060e; }
+  body.erp-ui::before { background: radial-gradient(520px 380px at 100% -8%, rgba(124,58,237,.34), transparent 70%),
+    radial-gradient(480px 420px at -12% 108%, rgba(91,33,182,.26), transparent 70%), #07060e !important; }
+  body.erp-ui .sh-head { margin: 6px 4px 16px; }
+  body.erp-ui .sh-title { font-size: 34px; font-weight: 700; letter-spacing: -.035em; }
+  body.erp-ui #shop-sub { font-size: 13px !important; color: rgba(235,235,245,.6); font-weight: 500; }
+  body.erp-ui .sh-icon { width: 40px; height: 40px; background: rgba(118,118,128,.24) !important; border: 0; font-size: 20px; color: #c4b5fd;
+    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
+  body.erp-ui #view-shop .card, body.erp-ui .sheet .card { background: rgba(30,26,52,.55); border: .5px solid rgba(255,255,255,.09); border-radius: 22px;
+    box-shadow: inset 0 .5px 0 rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.28); }
+  body.erp-ui .sheet .card { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(255,255,255,.06); box-shadow: none; }
+  body.erp-ui #view-shop button.card, body.erp-ui .sheet button.card { transition: transform .18s cubic-bezier(.2,.8,.2,1), background .2s; }
+  body.erp-ui #view-shop button.card:active, body.erp-ui .sheet button.card:active, body.erp-ui .btn:active { transform: scale(.97); }
+  body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { letter-spacing: -.02em; }
+  body.erp-ui .hint { color: rgba(235,235,245,.58); }
+  body.erp-ui .kv { border-top: .5px solid rgba(255,255,255,.08); padding: 12px 0; }
+  body.erp-ui .kv span { color: rgba(235,235,245,.72); }
+  body.erp-ui .big-sum { font-weight: 700; letter-spacing: -.03em; color: #fff; }
+  body.erp-ui .big-sum small { font-weight: 600; font-size: 16px; }
+  body.erp-ui .tx-a { color: #c4b5fd; font-weight: 600; }
+  body.erp-ui .tx, body.erp-ui .sale { border-top: .5px solid rgba(255,255,255,.08); }
+  body.erp-ui .tx-date { font-size: 20px; font-weight: 700; letter-spacing: -.02em; margin: 20px 6px 8px; }
+  body.erp-ui .pill { background: rgba(118,118,128,.22); font-weight: 500; }
+  .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
+  body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
+  body.erp-ui .btn-main { background: linear-gradient(180deg, #9b74ff, #7c3aed); box-shadow: 0 6px 18px rgba(124,58,237,.35), inset 0 .5px 0 rgba(255,255,255,.35); }
+  body.erp-ui .btn-soft { background: rgba(118,118,128,.24); border: 0; }
+  body.erp-ui .bottom-bar { background: linear-gradient(to top, #07060e 72%, rgba(7,6,14,0)); }
+  body.erp-ui .bottom-bar .btn-soft { background: rgba(118,118,128,.28) !important; }
+  body.erp-ui #view-shop input, body.erp-ui #view-shop select, body.erp-ui #view-shop textarea,
+  body.erp-ui .sheet input, body.erp-ui .sheet select, body.erp-ui .sheet textarea { background: rgba(118,118,128,.2); border: 0; border-radius: 12px; }
+  body.erp-ui #view-shop input:focus, body.erp-ui .sheet input:focus, body.erp-ui .sheet textarea:focus { box-shadow: 0 0 0 2px rgba(155,116,255,.7); outline: none; }
+  body.erp-ui .seg { background: rgba(118,118,128,.24); border: 0; border-radius: 10px; padding: 2px; }
+  body.erp-ui .seg button { border-radius: 8px; padding: 8px 6px; font-weight: 600; font-size: 13.5px; color: rgba(235,235,245,.85); transition: background .25s, color .25s; }
+  body.erp-ui .seg button.on { background: #7c3aed; color: #fff; box-shadow: 0 3px 8px rgba(0,0,0,.3), inset 0 .5px 0 rgba(255,255,255,.25); }
+  body.erp-ui .chips button { border: 0; background: rgba(118,118,128,.22); font-weight: 600; padding: 8px 14px; }
+  body.erp-ui .chips button.on { background: #7c3aed; color: #fff; }
+  /* строки как в «Настройках» iPhone: цветной квадрат-иконка, название, серое значение и › */
+  body.erp-ui .row-btn { padding: 14px 16px !important; gap: 14px; margin-bottom: 8px; }
+  body.erp-ui .ri, body.erp-ui .mod-h span { width: 32px !important; height: 32px !important; border-radius: 9px; display: grid !important; place-items: center;
+    background: linear-gradient(180deg, #9b74ff, #6d28d9); color: #fff; font-size: 17px; flex: none; box-shadow: inset 0 .5px 0 rgba(255,255,255,.35); }
+  body.erp-ui .ri svg, body.erp-ui .mod-h span svg { width: 19px; height: 19px; }
+  body.erp-ui .row-btn .rt b { font-size: 16px; font-weight: 600; }
+  body.erp-ui .row-btn .rt span { color: rgba(235,235,245,.6); font-weight: 500; }
+  body.erp-ui .row-btn .ra { color: rgba(235,235,245,.45); font-weight: 500; }
+  body.erp-ui .mod-h { border-bottom: .5px solid rgba(255,255,255,.08); }
+  body.erp-ui .mod-h span { width: 38px !important; height: 38px !important; border-radius: 11px; }
+  body.erp-ui .mod-h span svg { width: 22px; height: 22px; }
+  body.erp-ui .mod-h b { font-size: 21px; font-weight: 700; }
+  body.erp-ui .mod-grid button { background: rgba(118,118,128,.16) !important; border: 0 !important; border-radius: 16px !important; box-shadow: none !important;
+    font-weight: 600; font-size: 14.5px; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  body.erp-ui #view-shop .f-ic { width: 44px !important; height: 44px !important; border-radius: 12px !important; color: #fff;
+    box-shadow: inset 0 .5px 0 rgba(255,255,255,.4), 0 6px 16px rgba(124,58,237,.35) !important; }
+  body.erp-ui #view-shop .f-ic svg { width: 24px; height: 24px; }
+  body.erp-ui .pay-tile { border-radius: 18px; border: 1px solid rgba(255,255,255,.08) !important; background: rgba(118,118,128,.14) !important; }
+  body.erp-ui .pay-tile .pi { width: 40px; height: 40px; margin: 0 auto 8px; border-radius: 11px; display: grid; place-items: center;
+    background: rgba(155,116,255,.2); color: #c4b5fd; font-size: 22px; }
+  body.erp-ui .pay-tile .pi svg { width: 23px; height: 23px; }
+  body.erp-ui .pay-tile.on { border-color: #9b74ff !important; background: rgba(124,58,237,.22) !important; box-shadow: 0 0 0 3px rgba(124,58,237,.18); }
+  body.erp-ui .pay-tile.on .pi { background: linear-gradient(180deg, #9b74ff, #6d28d9); color: #fff; }
+  /* нижняя панель — стекло, как на iPhone */
+  body.erp-ui #shop-nav { background: rgba(22,18,40,.62); border: .5px solid rgba(255,255,255,.1); border-radius: 28px;
+    -webkit-backdrop-filter: saturate(180%) blur(30px); backdrop-filter: saturate(180%) blur(30px); box-shadow: 0 10px 30px rgba(0,0,0,.45); padding: 6px; }
+  body.erp-ui #shop-nav button { color: rgba(235,235,245,.55); font-size: 10.5px; font-weight: 600; border-radius: 22px; padding: 7px 2px 6px; transition: color .2s, background .2s; }
+  body.erp-ui #shop-nav button.on { color: #fff; background: rgba(124,58,237,.32); }
+  body.erp-ui #shop-nav button.on svg { filter: none; }
+  body.erp-ui #shop-nav svg { width: 25px; height: 25px; }
+  /* окна снизу — как на iPhone: «ручка» сверху, стекло, плавный выезд */
+  body.erp-ui .sheet-bg { background: rgba(0,0,0,.45); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+  body.erp-ui .sheet { background: rgba(28,24,46,.86); border-top: .5px solid rgba(255,255,255,.14); border-radius: 30px 30px 0 0; padding-top: 26px;
+    -webkit-backdrop-filter: saturate(180%) blur(30px); backdrop-filter: saturate(180%) blur(30px); position: relative; animation: erpSheet .38s cubic-bezier(.2,.9,.25,1); }
+  body.erp-ui .sheet::before { content: ""; position: absolute; top: 9px; left: 50%; width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: rgba(235,235,245,.3); }
+  body.erp-ui .sheet h3 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+  @keyframes erpSheet { from { transform: translateY(40%); opacity: .4; } to { transform: none; opacity: 1; } }
+  body.erp-ui .wsel { background: rgba(118,118,128,.24); }
+  body.erp-ui .cl-ava { background: linear-gradient(180deg, #9b74ff, #6d28d9); box-shadow: 0 10px 26px rgba(124,58,237,.4); }
+  /* экран выбора клиента и «Новый клиент» (как в iPhone) */
+  .cs-search { display: flex; align-items: center; gap: 10px; background: var(--card2); border: 1.5px solid var(--accent, #8b5cf6); border-radius: 16px; padding: 0 14px; margin-bottom: 12px; }
+  .cs-search svg { width: 20px; height: 20px; color: var(--hint); flex: none; }
+  .cs-search input { border: 0 !important; background: none !important; padding: 14px 0 !important; margin: 0 !important; box-shadow: none !important; font-size: 16px; }
+  .cs-add, .nc-more { display: flex; align-items: center; gap: 12px; width: 100%; background: none; color: #a78bfa; font-weight: 600; font-size: 16px; padding: 14px 4px; text-align: left; }
+  .cs-add span, .nc-more span { font-size: 24px; line-height: 1; font-weight: 400; }
+  .cs-cap, .nc-cap { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 6px 4px 8px; }
+  .cs-list { padding: 0 !important; overflow: hidden; }
+  .cs-row { display: flex; align-items: center; gap: 12px; width: 100%; background: none; padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--line); color: var(--text); }
+  .cs-row:last-child { border-bottom: 0; }
+  .cs-row:active { background: rgba(255,255,255,.05); }
+  .cs-row .cl-ava { width: 40px; height: 40px; font-size: 17px; margin: 0; flex: none; }
+  .cs-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .cs-t b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cs-t span { font-size: 14px; color: var(--hint); }
+  .cs-p { color: var(--green); font-weight: 600; font-size: 14px; }
+  .cs-chev { color: var(--hint); font-size: 20px; }
+  .nc-sec { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+  .nc-sec input, .nc-sec textarea { margin: 0 !important; }
+  .nc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nc-phone { display: flex; align-items: stretch; background: var(--card2); border-radius: 14px; overflow: hidden; flex: 1; }
+  .nc-cc { display: flex; align-items: center; padding: 0 12px; font-weight: 600; white-space: nowrap; border-right: 1px solid var(--line); }
+  .nc-phone input { border: 0 !important; background: none !important; box-shadow: none !important; font-size: 16px; }
+  .nc-two { display: flex; gap: 8px; }
+  .nc-x { background: var(--card2); color: var(--hint); border-radius: 14px; width: 48px; flex: none; }
+  .nc-more { background: var(--card2); border-radius: 14px; justify-content: center; color: var(--text); }
+  .nc-more span { color: #a78bfa; }
+  .nc-field { display: flex; align-items: center; justify-content: space-between; width: 100%; background: var(--card2); border-radius: 14px; padding: 14px 16px; color: var(--text); font-size: 16px; text-align: left; }
+  .nc-field .nc-ph { color: var(--hint); }
+  .nc-field i { color: var(--red); font-style: normal; }
+  .nc-cal { width: 26px; height: 26px; color: #a78bfa; display: flex; }
+  .nc-cal svg { width: 26px; height: 26px; }
+  .nc-seg { margin: 0 !important; }
+  /* экран «Готово» после оплаты (как в Apple Store) */
+  .ok-wrap { position: relative; width: 120px; height: 120px; margin: 8px auto 14px; }
+  .ok-halo { position: absolute; inset: -14px; border-radius: 50%; background: radial-gradient(circle, rgba(139,92,246,.45), transparent 68%); animation: okHalo 1.6s ease-out .5s both; }
+  .ok-anim { position: relative; width: 120px; height: 120px; filter: drop-shadow(0 12px 28px rgba(124,58,237,.55)); }
+  .ok-anim .okr { stroke-dasharray: 352; stroke-dashoffset: 352; transform: rotate(-90deg); transform-origin: 60px 60px; animation: okDraw .55s cubic-bezier(.65,0,.35,1) forwards; }
+  .ok-anim .okc { transform: scale(0); transform-origin: 60px 60px; animation: okPop .45s cubic-bezier(.2,1.4,.4,1) .35s forwards; }
+  .ok-anim .okp { stroke-dasharray: 70; stroke-dashoffset: 70; animation: okDraw .4s cubic-bezier(.65,0,.35,1) .62s forwards; }
+  @keyframes okDraw { to { stroke-dashoffset: 0; } }
+  @keyframes okPop { to { transform: scale(1); } }
+  @keyframes okHalo { from { opacity: 0; transform: scale(.6); } 40% { opacity: 1; } to { opacity: .55; transform: scale(1); } }
+  .ok-title { text-align: center; font-size: 22px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; }
+  .ok-sum { text-align: center; font-size: 30px; font-weight: 800; margin-top: 10px; letter-spacing: -.02em; }
+  .ok-sum small { font-size: 16px; color: var(--hint); font-weight: 600; }
+  .ok-cl { text-align: center; color: var(--hint); font-size: 15px; margin-top: 2px; }
+  .ok-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 22px 0 12px; }
+  .ok-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 8px; border-radius: 18px; background: rgba(118,118,128,.18); color: var(--text); font-weight: 600; font-size: 15px; }
+  .ok-tile svg { width: 26px; height: 26px; color: #a78bfa; }
+  .ok-tile:active { transform: scale(.97); }
+  /* окно «Выбрать дату» (период от — до) */
+  .rg-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: -4px 0 12px; }
+  .rg-head button { background: none; color: #a78bfa; font-size: 16px; font-weight: 500; justify-self: start; padding: 4px 0; }
+  .rg-head b { font-size: 17px; }
+  .rg-chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 10px; padding: 0 16px 4px; scrollbar-width: none; }
+  .rg-chips::-webkit-scrollbar { display: none; }
+  .rg-chips button { flex: none; padding: 9px 15px; border-radius: 20px; background: rgba(118,118,128,.2); color: #c4b5fd; font-weight: 600; font-size: 14.5px; }
+  .rg-chips button.on { background: linear-gradient(135deg, #8b5cf6, #6d28d9); color: #fff; }
+  .rg-wd { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; color: var(--hint); font-size: 13px; font-weight: 600; padding: 6px 0; border-bottom: .5px solid var(--line); }
+  .rg-scroll { height: 46vh; overflow-y: auto; -webkit-overflow-scrolling: touch; position: relative; }
+  .rg-mt { font-weight: 700; font-size: 17px; padding: 14px 4px 8px; }
+  .rg-grid { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 4px; }
+  .rg-grid button { height: 44px; background: none; color: var(--text); font-size: 16.5px; font-weight: 500; border-radius: 0; }
+  .rg-grid button:disabled { color: rgba(235,235,245,.22); }
+  .rg-grid button.rt-today { color: #a78bfa; font-weight: 800; }
+  .rg-grid button.rin { background: rgba(139,92,246,.28); }
+  .rg-grid button.rs, .rg-grid button.re { background: linear-gradient(135deg, #8b5cf6, #6d28d9); color: #fff; font-weight: 700; }
+  .rg-grid button.rs { border-radius: 22px 0 0 22px; } .rg-grid button.re { border-radius: 0 22px 22px 0; }
+  .rg-grid button.rs.re { border-radius: 22px; }
+  .rg-sel { text-align: center; color: var(--hint); font-size: 14px; font-weight: 600; margin: 10px 0 8px; }
+  /* выбор компании (RADI / XUPING) */
+  #co-pick { position: fixed; inset: 0; z-index: 9000; background: radial-gradient(520px 380px at 100% -8%, rgba(124,58,237,.34), transparent 70%), #07060e;
+    display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #co-pick.hidden { display: none; }
+  .co-in { width: 100%; max-width: 420px; }
+  .co-h { font-size: 30px; font-weight: 700; letter-spacing: -.03em; color: #fff; }
+  .co-s { color: rgba(235,235,245,.6); margin: 4px 0 22px; font-size: 15px; }
+  .co-card { display: flex; align-items: center; gap: 14px; width: 100%; padding: 16px; margin-bottom: 12px; border-radius: 22px; text-align: left; color: #fff;
+    background: rgba(30,26,52,.7); border: .5px solid rgba(255,255,255,.1); box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+  .co-card.on { border-color: rgba(167,139,250,.7); }
+  .co-card:active { transform: scale(.98); }
+  .co-logo { width: 54px; height: 54px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 800;
+    background: linear-gradient(160deg, #a78bfa, #6d28d9); box-shadow: 0 8px 22px rgba(124,58,237,.45); flex: none; }
+  .co-t { flex: 1; display: flex; flex-direction: column; }
+  .co-t b { font-size: 19px; } .co-t span { color: rgba(235,235,245,.55); font-size: 14px; }
+  .co-chev { color: rgba(235,235,245,.4); font-size: 24px; }
+  .co-sw { color: #c4b5fd; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -2255,6 +2901,7 @@ PAGE = r"""<!doctype html>
     <div class="hint" id="g-to"></div>
     <div class="bar-row"><div class="bar"><div id="g-bar" style="width:0"></div></div><div class="pct" id="g-pct"></div></div>
 
+    <div class="card hidden" id="my-team"></div>
     <div class="stats">
       <div class="stat s1"><div class="ic">📅</div><b id="s-month"></b><span data-sx="per_month"></span></div>
       <div class="stat s2"><div class="ic">🔥</div><b id="s-streak"></b><span data-sx="in_row"></span></div>
@@ -2389,7 +3036,8 @@ PAGE = r"""<!doctype html>
   <div id="view-earn" class="hidden">
     <div class="page-title" data-sx="earn_page"></div>
     <div class="page-sub" data-sx="earn_sub"></div>
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr" id="earn-tiles"></div>
+    <div class="card" id="earn-stages"></div>
+    <div class="inv-tiles" id="earn-tiles"></div>
     <div class="card"><div id="earn-list"></div></div>
   </div>
 
@@ -2407,6 +3055,7 @@ PAGE = r"""<!doctype html>
   <div id="view-crm" class="hidden">
     <div class="page-title">💬 Чаты · CRM</div>
     <div class="page-sub">Переписки рабочих Telegram-аккаунтов: удалённые и изменённые сообщения сохраняются.</div>
+    <button class="btn btn-soft" id="crm-auto" style="width:100%;margin-bottom:10px">🤖 Автоответы</button>
     <select id="crm-acc" class="hidden" style="margin-bottom:10px"></select>
     <input id="crm-q" placeholder="🔎 Поиск: имя, @username или текст" style="margin-bottom:10px">
     <div class="quick" id="crm-only" style="margin:0 0 12px"><button data-o="" class="on">Все</button><button data-o="waiting">⏳ Ждут ответа</button>
@@ -2662,9 +3311,16 @@ PAGE = r"""<!doctype html>
         <div style="flex:1;min-width:0"><div class="su-kicker" data-t="su_kicker"></div><b class="su-title" data-t="su_title"></b></div></div>
       <div class="su-perks"><span data-t="su_p1"></span><span data-t="su_p2"></span><span data-t="su_p3"></span></div>
       <div class="su-cta" data-t="su_cta"></div></button>
-    <div class="stats" style="grid-template-columns:1fr 1fr">
-      <div class="stat s1 soon-stat" id="cl-st-buy"><div class="ic">🛍</div><b id="cl-buy">—</b><span data-t="purchases"></span><em data-t="soon"></em></div>
-      <div class="stat s3 soon-stat" id="cl-st-bonus"><div class="ic">🎁</div><b id="cl-bonus">—</b><div class="hint hidden" style="font-size:11.5px" id="cl-frozen"></div><span data-t="bonuses"></span><em data-t="soon"></em></div>
+    <div class="stats" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
+      <div class="stat s1 soon-stat buy-card" id="cl-st-buy"><div class="ic">🛍</div><span data-t="total_buy"></span><b id="cl-buy">—</b><em data-t="soon"></em></div>
+      <button class="stat s2 buy-card month-card hidden" id="cl-st-month"><div class="ic">📅</div><span data-t="this_month"></span><b id="cl-month">—</b>
+        <i id="cl-month-cnt"></i><div class="mc-more" data-t="other_months"></div></button>
+      <div class="card bm hidden" id="cl-bm" style="grid-column:1/-1;margin:0">
+        <div class="bm-nav"><button id="bm-prev">‹</button><div id="bm-title"></div><button id="bm-next">›</button></div>
+        <div class="bm-sum"><b id="bm-sum">—</b><span id="bm-cnt"></span></div>
+        <div class="bm-list" id="bm-list"></div>
+      </div>
+      <div class="stat s3 soon-stat" id="cl-st-bonus" style="grid-column:1/-1"><div class="ic">🎁</div><b id="cl-bonus">—</b><div class="hint hidden" style="font-size:11.5px" id="cl-frozen"></div><span data-t="bonuses"></span><em data-t="soon"></em></div>
     </div>
     <div class="card hidden" id="cl-debt" style="border-color:rgba(248,113,113,.45);cursor:pointer">
       <div style="display:flex;align-items:center;gap:14px">
@@ -2841,6 +3497,7 @@ PAGE = r"""<!doctype html>
 </nav>
 <nav class="tabbar hidden" id="shop-nav" style="grid-template-columns:repeat(4,1fr)">
   <button data-snav="home"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 2.5 11h2.7v9h5.3v-6h3v6h5.3v-9h2.7z"/></svg>Главная</button>
+  <button data-snav="catalog"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 4h2.6l2.3 10.2a1.6 1.6 0 0 0 1.6 1.3h8.8a1.6 1.6 0 0 0 1.6-1.2L21 7H6.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="19.5" r="1.7"/><circle cx="17" cy="19.5" r="1.7"/></svg>Каталог</button>
   <button data-snav="sell"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><rect x="6" y="9" width="12" height="7" rx="2" fill="currentColor" stroke="none"/></svg>Продажа</button>
   <button data-snav="list"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 9h8M8 13h8M8 17h5" stroke="#15112a" stroke-width="2"/></svg>Транзакции</button>
   <button data-snav="menu"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2.5"/><rect x="13" y="3" width="8" height="8" rx="2.5" opacity=".55"/><rect x="3" y="13" width="8" height="8" rx="2.5"/><rect x="13" y="13" width="8" height="8" rx="2.5"/></svg>Меню</button>
@@ -2866,6 +3523,7 @@ PAGE = r"""<!doctype html>
 const APP = new URLSearchParams(location.search).get("app") || (window.RadiApp ? "android" : "");
 const realTg = window.Telegram && window.Telegram.WebApp;
 const IS_APP = !!APP && !(realTg && realTg.initData);
+const ERP_APP = IS_APP && APP === "erp";  // приложение RADI ERP — только раздел «Продажи» (ERP)
 const appToken = { get: () => { try { return localStorage.getItem("radi_app_token") || ""; } catch (e) { return ""; } },
   set: v => { try { v ? localStorage.setItem("radi_app_token", v) : localStorage.removeItem("radi_app_token"); } catch (e) {} } };
 const appBackState = {on: false, cb: null};
@@ -2888,8 +3546,9 @@ function radiBack() {
     if (sb && !sb.classList.contains("hidden")) { sb.classList.add("hidden"); return true; }
     if (view === "shop") {
       if (shopTab === "sell" && cart.step !== "amount") { cart.step = cart.step === "pay" ? "details" : "amount"; shopSell(); return true; }
-      if (shopTab === "menu" && shopSub) { shopSub = null; renderShop(); return true; }
-      if (shopTab !== "home" && data && data.is_admin) { shopTab = "home"; shopSub = null; loadShop(); return true; }
+      if (shopTab === "menu" && shopSub) { shopSub = shopSub === "client" && shopSubPrev ? shopSubPrev : null; shopSubPrev = null; renderShop(); return true; }
+      if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
+      if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
     if (view in SUBPAGES) { show(SUBPAGES[view] || "me"); return true; }
   } catch (e) {}
@@ -3052,7 +3711,7 @@ function toast(t) { const el = $("toast"); el.textContent = t; el.style.display 
   clearTimeout(el._h); el._h = setTimeout(() => el.style.display = "none", 3000); }
 
 async function api(path, body = {}) {
-  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"},
+  const r = await fetch(path, {method: "POST", headers: Object.assign({"Content-Type": "application/json"}, typeof shopCo !== "undefined" && shopCo ? {"X-Co": String(shopCo)} : {}),
     body: JSON.stringify(Object.assign({initData: tg.initData}, IS_APP ? {appToken: appToken.get()} : {}, body))});
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Ошибка");
@@ -3109,6 +3768,7 @@ function applyAppSections() {
   Object.entries(APP_SEC_BTN).forEach(([id, sec]) => { const el = $(id); if (el) el.classList.toggle("app-hide", appHiddenSec(sec)); });
 }
 function show(v, refresh = false) {
+  if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
@@ -3117,11 +3777,12 @@ function show(v, refresh = false) {
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
-  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data);
+  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
   document.body.classList.toggle("crm-open", v === "crmchat");
   const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
   $("tabbar").classList.toggle("hidden", !tabs);
   $("shop-nav").classList.toggle("hidden", v !== "shop");
+  document.body.classList.toggle("erp-ui", v === "shop");  // стиль Apple — только в разделе ERP
   document.body.classList.toggle("has-tabs", tabs || v === "shop");
   document.querySelectorAll("#tabbar [data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === v));
   if (!same) {
@@ -3154,6 +3815,7 @@ const SX = {
        goal_done: "Цель {h} часов достигнута", soon: "Раздел скоро появится", soon_pill: "Скоро ⏳",
        invest_soon: "💰 Раздел «Инвестиции» скоро появится ⏳", lang_btn: "🌐 O'zbekchaga o'tish", photo: "Загружаю фото…",
        earn_title: "Foydam", earn_page: "Foydam", earn_sub: "Ваша прибыль в компании",
+       team_my: "👥 Моя команда", team_lead: "Мой лидер", team_ppl: "чел.", team_in: "в команде",
        earn_by_month: "По месяцам", earn_total: "за всё время", earn_year: "в этом году", earn_empty: "Пока нет записей",
        earn_folder: "За всё время: {s}", cur: "сум"},
   uz: {h: "soat", rc_title: "Yetkazib berish kvitansiyalari", rc_sub: "Kvitansiya rasmi → mijozga XUPING Bonus botida", rc_add: "📦 Kvitansiya qo'shish", rc_q: "🔍 Mijoz: raqam yoki ism", rc_photo: "📷 Kvitansiya rasmi", rc_note: "Izoh (ixtiyoriy): trek-raqam, yetkazib berish xizmati…", rc_send: "Mijozga yuborish", rc_recent: "Oxirgi kvitansiyalar", rc_pick: "Mijozni tanlang", rc_need_photo: "Kvitansiya rasmini biriktiring", rc_bot: "botda", rc_nobot: "botda yo'q — ro'yxatdan o'tgach ko'radi", rc_del: "🗑 O'chirish", rc_del_q: "Kvitansiyani o'chirasizmi?", rc_none: "Hozircha kvitansiyalar yo'q", rc_nf: "Hech kim topilmadi", rc_change: "o'zgartirish", rc_close: "Yopish uchun bosing", rc_staff_only: "Xodimlar uchun · mijozlar bu tugmani ko'rmaydi", per_month: "shu oyda", in_row: "ketma-ket", cur_rank: "joriy unvon", invest: "Investitsiyalar",
@@ -3173,6 +3835,7 @@ const SX = {
        goal_done: "{h} soatlik maqsadga erishildi", soon: "Bo'lim tez orada ochiladi", soon_pill: "Tez orada ⏳",
        invest_soon: "💰 «Investitsiyalar» bo'limi tez orada ochiladi ⏳", lang_btn: "🌐 Перейти на русский", photo: "Rasm yuklanmoqda…",
        earn_title: "Foydam", earn_page: "Foydam", earn_sub: "Kompaniyada olgan foydangiz",
+       team_my: "👥 Mening jamoam", team_lead: "Mening liderim", team_ppl: "kishi", team_in: "jamoada",
        earn_by_month: "Oylar bo'yicha", earn_total: "butun vaqt davomida", earn_year: "shu yili", earn_empty: "Hozircha yozuvlar yo'q",
        earn_folder: "Jami: {s}", cur: "so'm"},
 };
@@ -3193,8 +3856,26 @@ function visitRow(h, full) {
     <div class="dur">${h.worked}</div></div>`;
 }
 
+/* Команды: лидер → старшие → менеджеры (распределяет CEO в карточке сотрудника) */
+function teamRows(list, depth = 0) {
+  return list.map(n => `<div class="tm-row" style="margin-left:${depth * 16}px">
+      <div class="ava ava-xs">${avatar(n.id, n.name, n.ava_v)}</div>
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${esc(n.name)}</b>
+        <div class="hint" style="font-size:12px">${esc(n.role)}${n.size ? ` · ${sx("team_in")}: ${n.size}` : ""}</div></div>
+      ${n.icon ? `<span title="${esc(n.status || "")}">${n.icon}</span>` : ""}</div>${n.team && n.team.length ? teamRows(n.team, depth + 1) : ""}`).join("");
+}
+function renderMyTeam() {
+  const t = data.my_team, el = $("my-team"); if (!el) return;
+  if (!t || (!t.lead && !t.members.length)) { el.classList.add("hidden"); return; }
+  const total = t.members.reduce((a, n) => a + 1 + n.size, 0);
+  el.classList.remove("hidden");
+  el.innerHTML = (t.lead ? `<div class="tm-row" style="padding-top:0"><div class="ava ava-xs">${avatar(t.lead.id, t.lead.name, t.lead.ava_v)}</div>
+      <div style="flex:1;min-width:0"><div class="hint" style="font-size:12px">⭐ ${sx("team_lead")}</div><b style="font-size:14px">${esc(t.lead.name)}</b></div></div>` : "")
+    + (t.members.length ? `<div class="head" style="margin-top:${t.lead ? 8 : 0}px"><h3>${sx("team_my")}</h3><span class="hint" style="font-size:13px">${total} ${sx("team_ppl")}</span></div>${teamRows(t.members)}` : "");
+}
 function renderMe() {
   const p = data.profile;
+  renderMyTeam();
   document.querySelectorAll("[data-sx]").forEach(el => el.textContent = sx(el.dataset.sx));
   langSwitch("me-langsw", [["uz", "🇺🇿 UZ"], ["ru", "🇷🇺 RU"]], meLang(), l => action("/api/staff_lang", {lang: l}));
   const [lvl, idx, L] = levelOf(p.total_hours, p.goal);
@@ -3420,7 +4101,7 @@ function kpiSettings(e) {
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
 }
 /* Должность сотрудника */
-const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
+const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Лидер менеджер": "👑", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
 const roleIc = r => ROLE_IC[r] || "👤";
 function roleSheet(e) {
   const ch = data.role_choices || [], cnt = r => data.team.filter(x => x.role === r).length;
@@ -3442,6 +4123,41 @@ function roleSheet(e) {
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = () => { const role = $("role-in").value.trim() || pick; if (!role) return toast("Выберите должность");
     invSheetClose(); action("/api/emp_role", {user_id: e.id, role}); };
+}
+/* 👥 Команда в карточке сотрудника (CEO): его лидер, его команда, «Изменить состав» */
+function teamTreeAdmin(uid, depth = 0) {
+  const leads = data.team_leads || {}, byId = Object.fromEntries(data.team.map(x => [x.id, x]));
+  return data.team.filter(x => leads[x.id] === uid).map(x => `<div class="tm-row" style="margin-left:${depth * 16}px;cursor:pointer" data-emp="${x.id}">
+      <div class="ava ava-xs">${avatar(x.id, x.name, x.ava_v)}</div>
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${esc(x.name)}</b><div class="hint" style="font-size:12px">${roleIc(x.role)} ${esc(x.role)}</div></div>
+      <span>${x.icon || ""}</span></div>${depth < 3 ? teamTreeAdmin(x.id, depth + 1) : ""}`).join("");
+}
+function teamCardAdmin(e) {
+  const leads = data.team_leads || {}, lead = data.team.find(x => x.id === leads[e.id]);
+  const n = data.team.filter(x => leads[x.id] === e.id).length;
+  return `<div class="card"><div class="head"><h3>👥 Команда${n ? ` <span class="hint" style="font-size:13px">· ${n}</span>` : ""}</h3>
+      <button class="link" id="ec-team">✏️ Состав</button></div>
+    <div class="hint" style="font-size:13px;margin:-4px 0 6px">⭐ Лидер: ${lead ? `<button class="link" style="font-size:13px;padding:0" data-emp="${lead.id}">${esc(lead.name)}</button>` : "нет"}</div>
+    ${teamTreeAdmin(e.id) || '<div class="hint" style="font-size:13px">В команде пока никого — нажмите «✏️ Состав»</div>'}</div>`;
+}
+function teamSheet(e) {
+  const leads = data.team_leads || {};
+  const up = new Set(); let u = e.id; while (u && !up.has(u)) { up.add(u); u = leads[u]; }  // свой лидер и выше — нельзя
+  const pick = new Set(data.team.filter(x => leads[x.id] === e.id).map(x => x.id));
+  const others = data.team.filter(x => x.id !== e.id).sort((a, b) => (pick.has(b.id) - pick.has(a.id)) || a.name.localeCompare(b.name));
+  const rows = () => others.map(x => { const cur = data.team.find(y => y.id === leads[x.id]); const dis = up.has(x.id);
+    return `<button class="tm-pick ${pick.has(x.id) ? "on" : ""}" data-tp="${x.id}" ${dis ? "disabled" : ""}><span class="ck">${pick.has(x.id) ? "✓" : ""}</span>
+      <div class="ava ava-xs">${avatar(x.id, x.name, x.ava_v)}</div>
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${esc(x.name)}</b><div class="hint" style="font-size:12px">${roleIc(x.role)} ${esc(x.role)}${
+        dis ? " · лидер выше" : cur && cur.id !== e.id ? ` · сейчас у ${esc(cur.name)}` : ""}</div></div></button>`; }).join("");
+  invSheet(`<h3>👥 Команда — ${esc(e.name)}</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Отметьте, кто в его команде. Если человек был у другого лидера — перейдёт сюда.</div>
+    <div id="tp-list">${rows()}</div>${sheetBtns("Сохранить")}`);
+  const bind = () => document.querySelectorAll("#tp-list [data-tp]").forEach(b => b.onclick = () => {
+    const id = +b.dataset.tp; pick.has(id) ? pick.delete(id) : pick.add(id); $("tp-list").innerHTML = rows(); bind(); });
+  bind();
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { invSheetClose(); action("/api/team_set", {leader: e.id, members: [...pick]}); };
 }
 /* Упаковка (ТЗ): выдал (по 150 / по 75) → доставлено → упаковал + брак с фото → отдал доставщику → проверка → оплата */
 const PACK_ST = {given: "🚚 в пути к сотруднику", couriered: "📬 доставлено — ждём «Получено»", delivered: "⏳ упаковывает", reported: "📥 сдано — проверьте", diff: "⚠️ есть разница", ok: "✅ проверено, начислено"};
@@ -3639,6 +4355,7 @@ function renderEmp() {
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button></div>
     <div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>
+    ${teamCardAdmin(e)}
     ${packCardAdmin(e)}
     ${kpiCardAdmin(e)}
     ${dmCard("staff", e.id, "")}
@@ -3669,6 +4386,8 @@ function renderEmp() {
   bindKpiAdmin(e);
   bindPackAdmin(e);
   $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
+  $("ec-team").onclick = () => teamSheet(e);
+  document.querySelectorAll("#emp-body [data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; renderEmp(); window.scrollTo(0, 0); });
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
   bindDm("staff");
   if ($("ec-out")) $("ec-out").onclick = () => {
@@ -3801,8 +4520,19 @@ function bindInvest() {
 }
 
 /* ---------- формы досрочного выхода ---------- */
+/* Фоновое обновление (раз в 30 с) — только когда человек ничего не делает: не открыто окно, не печатает,
+   и последнюю минуту не было нажатий — иначе формы сбрасывались и кабинет «перескакивал». */
+let lastTouch = Date.now();
+["pointerdown", "keydown", "input", "touchstart", "scroll"].forEach(ev => document.addEventListener(ev, () => { lastTouch = Date.now(); }, true));
+function bgLoad() {
+  const a = document.activeElement, typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  const sheet = !$("inv-sheet-bg").classList.contains("hidden");
+  const unsaved = [...document.querySelectorAll("textarea, input[type=text], input:not([type])")].some(el => el.offsetParent && el.value && !el.readOnly && el.defaultValue !== el.value);
+  if (typing || sheet || unsaved || Date.now() - lastTouch < 60000 || document.hidden) return;
+  load();
+}
 function invSheet(html) { $("inv-sheet").innerHTML = html; $("inv-sheet-bg").classList.remove("hidden"); }
-function invSheetClose() { $("inv-sheet-bg").classList.add("hidden"); $("inv-sheet").innerHTML = ""; }
+function invSheetClose() { $("inv-sheet-bg").classList.add("hidden"); $("inv-sheet").innerHTML = ""; if (typeof earnOpen !== "undefined") earnOpen = null; }
 $("inv-sheet-bg").onclick = ev => { if (ev.target.id === "inv-sheet-bg") invSheetClose(); };
 const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px">
   <button class="btn btn-soft" id="is-cancel">Отмена</button><button class="btn btn-main" id="is-ok">${ok}</button></div>`;
@@ -4264,93 +4994,192 @@ poCount();
 
 /* ---------- заработок ---------- */
 const money0 = (n, cur) => Math.round(n || 0).toLocaleString("ru-RU") + " " + cur;
-function earnRows(items, cur, admin) {
-  return items.length ? items.map(i => `<div class="pen"><div class="tt"><b>${esc(i.title)}</b>${i.note ? `<div class="hint" style="font-size:12.5px">${esc(i.note)}</div>` : ""}</div>
-      <b style="color:var(--green);white-space:nowrap">+${money0(i.amount, cur)}</b>
-      ${admin ? `<button class="btn btn-soft btn-sm" data-delearn="${i.id}">✕</button>` : ""}</div>`).join("") : "";
+/* Foyda по периодам сотрудника (с N по N−1): общий заработок = прибыль от продаж + бонусы этого периода */
+function earnParts(m, cur, t, admin) {
+  return `<div class="pmeta" style="justify-content:space-between;margin:4px 0"><span>• 💰 ${t.sales}</span><b>${money0(m.sales, cur)}</b></div>
+    <div class="pmeta" style="justify-content:space-between;margin:4px 0 8px"><span>• 🎁 ${t.bonus}</span><b>${money0(m.bonus, cur)}</b></div>
+    ${m.parts.map(p => `<div class="pmeta" style="justify-content:space-between;align-items:center;gap:6px;margin:4px 0;font-size:12.5px">
+      <span style="flex:1;min-width:0">${p.bonus ? "🎁" : "💰"} ${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}</span>
+      <span style="white-space:nowrap">+${money0(p.amount, cur)}</span>
+      ${admin ? `<button class="btn btn-soft btn-sm" style="padding:2px 8px" data-delearn="${p.id}">✕</button>` : ""}</div>`).join("")}`;
 }
-/* вид списка: по месяцам (суммы за месяц, внутри — периоды) или по периодам (каждая запись) */
-let earnView = "months";
-function earnSwitch(id, t) {
-  return `<div class="seg" style="margin:0 0 10px" id="${id}"><button data-ev="months" class="${earnView === "months" ? "on" : ""}">${t.months}</button>
-    <button data-ev="periods" class="${earnView === "periods" ? "on" : ""}">${t.periods}</button></div>`;
-}
-function bindEarnSwitch(id, redraw) {
-  document.querySelectorAll(`#${id} [data-ev]`).forEach(b => b.onclick = () => { earnView = b.dataset.ev; redraw(); });
-}
-function earnMonths(months, cur, t) {
+function earnSlots(months, cur, t, admin) {
   return months.length ? months.map(m => `<details class="emonth"><summary class="pen" style="cursor:pointer;list-style:none">
-      <div class="tt"><b>${esc(m.title)}</b><div class="hint" style="font-size:12.5px">${t.records(m.parts.length)}</div></div>
+      <div class="tt"><b>${esc(m.title)}</b><div class="hint" style="font-size:12.5px">${t.total}</div></div>
       <b style="color:var(--green);white-space:nowrap">${money0(m.amount, cur)}</b></summary>
-      <div style="padding:0 0 6px 12px;border-left:2px solid var(--line);margin-left:4px">${m.parts.map(p => `<div class="pmeta" style="justify-content:space-between;margin:4px 0">
-        <span>${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}${p.split ? ` <i>(${t.part} ${money0(p.full, cur)})</i>` : ""}</span>
-        <span>+${money0(p.amount, cur)}</span></div>`).join("")}</div></details>`).join("") : "";
+      <div style="padding:0 0 8px 12px;border-left:2px solid var(--line);margin-left:4px">${earnParts(m, cur, t, admin)}</div></details>`).join("") : "";
+}
+/* Этапы текущего месяца сотрудника: 1 ячейка — сплошной месяц, 2 — два этапа, 3 — три. Нажатие — подробности этапа. */
+const earnStageSel = {};
+function earnStages(e, cur, t, key, admin) {
+  const c = e.cycle || [];
+  if (!c.length) return "";
+  const sel = c.find(x => x.month === earnStageSel[key]) || c.find(x => x.current) || c[0];
+  return `<div class="estages" style="grid-template-columns:repeat(${c.length},minmax(0,1fr))">${c.map(x => `
+      <button class="estage ${x === sel ? "on" : ""} ${x.future ? "future" : ""}" data-stage="${x.month}" data-skey="${key}">
+        <span class="es-d">${esc(x.short)}</span>
+        <b>${money0(x.amount, "")}</b>
+        <span class="es-t">${x.current ? "● " + t.now : x.future ? t.soon : "&nbsp;"}</span></button>`).join("")}</div>
+    <div class="estage-box"><div class="pen" style="border:0;padding-top:0"><div class="tt"><b>${esc(sel.title)}</b>
+      <div class="hint" style="font-size:12.5px">${t.total}</div></div>
+      <b style="color:var(--green);white-space:nowrap">${money0(sel.amount, cur)}</b></div>${earnParts(sel, cur, t, admin)}</div>`;
+}
+function bindStages(redraw) {
+  document.querySelectorAll("[data-stage]").forEach(b => b.onclick = () => { earnStageSel[b.dataset.skey] = b.dataset.stage; redraw(); });
 }
 const EARN_T = {
-  ru: {months: "По месяцам", periods: "По периодам", part: "часть от", records: n => `${n} ${plural(n, "запись", "записи", "записей")}`},
-  uz: {months: "Oylar bo'yicha", periods: "Davrlar bo'yicha", part: "qismi:", records: n => `${n} ta yozuv`},
+  ru: {total: "Общий заработок", sales: "прибыль от продаж", bonus: "бонусы", now: "сейчас", soon: "впереди", history: "История периодов", month: "этот месяц", prev: "прошлый месяц"},
+  uz: {total: "Umumiy daromad", sales: "savdodan foyda", bonus: "bonuslar", now: "hozir", soon: "oldinda", history: "Davrlar tarixi", month: "shu oy", prev: "o'tgan oy"},
 };
 function renderEarn() {
   const e = data.earnings, cur = sx("cur"), T = EARN_T[meLang()];
   $("earn-folder-sub").textContent = sx("earn_folder", {s: money0(e.total, cur)});
-  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.total, cur)}</b><span>${sx("earn_total")}</span></div>
-    <div><b>${money0(e.year, cur)}</b><span>${sx("earn_year")}</span></div>`;
-  $("earn-list").innerHTML = earnSwitch("earn-sw", T) +
-    ((earnView === "months" ? earnMonths(e.months, cur, T) : earnRows(e.items, cur, false)) || `<div class="empty">${sx("earn_empty")}</div>`);
-  bindEarnSwitch("earn-sw", renderEarn);
+  $("earn-stages").innerHTML = earnStages(e, cur, T, "me", false);
+  $("earn-tiles").innerHTML = `<div><b style="color:var(--green)">${money0(e.month_sum, "")}</b><span>${T.month}<br>${esc(e.month_title)}</span></div>
+    <div><b>${money0(e.prev_sum, "")}</b><span>${T.prev}<br>${esc(e.prev_title)}</span></div>
+    <div><b>${money0(e.total, "")}</b><span>${sx("earn_total")}</span></div>`;
+  $("earn-list").innerHTML = e.months.length ? `<div class="f-lbl" style="margin-top:0">${T.history}</div>` + earnSlots(e.months, cur, T, false)
+    : `<div class="empty">${sx("earn_empty")}</div>`;
+  bindStages(renderEarn);
 }
 function renderEarnAdmin() {
   const t = data.earnings_team, total = t.reduce((a, x) => a + x.total, 0);
   $("earn-admin-sub").textContent = `всего выплачено: ${money0(total, "сум")}`;
   $("earn-team").innerHTML = t.map(x => `<div class="prow" data-earnemp="${x.id}">
       <div class="f-ic" style="background:rgba(52,211,153,.14)">💵</div>
-      <div style="flex:1;min-width:0"><b>${esc(x.name)}</b><div class="pmeta"><span>записей: ${x.items.length}</span>
-        ${x.items.length ? `<span>посл.: ${esc(x.items[0].title)}</span>` : ""}</div></div>
+      <div style="flex:1;min-width:0"><b>${esc(x.name)}</b><div class="pmeta"><span>${esc(x.slot_words)}</span>
+        <span>сейчас: ${money0(x.cur, "сум")}</span></div></div>
       <b style="color:var(--green);white-space:nowrap">${money0(x.total, "сум")}</b></div>`).join("");
   document.querySelectorAll("[data-earnemp]").forEach(r => r.onclick = () => earnSheet(+r.dataset.earnemp));
-  if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden")) earnSheet(earnOpen, true);
+  if (earnOpen && !$("inv-sheet-bg").classList.contains("hidden") && $("ea-add")) earnSheet(earnOpen, true);  // только если открыто именно окно Foyda
 }
-let earnOpen = null;
+let earnOpen = null, earnKind = "", earnModeOpen = false, earnPerN = 1, earnPerDays = [1], earnPerUid = null;
+const PER_DEF = {1: [1], 2: [10, 26], 3: [1, 11, 21]};  // что подставить, когда выбрали число этапов
+const perWords = d => d.length === 1 ? (d[0] === 1 ? "с 1 по конец месяца" : `с ${d[0]} по ${d[0] - 1} число след. месяца · 30–31 дн.`) : d.map((a, i) => {
+  const n = d[(i + 1) % d.length]; return `${a}–${n === 1 ? "конец" : n - 1}`; }).join(" · ");
+/* Отчёт «ISH NATIJALARI» в конце каждого этапа (и всего месяца у 2- и 3-этапных): руководитель вписывает дни и прибыль,
+   бот считает средний в день и сравнение по шаблону и отправляет в личку + группу Atchet */
+const tgHtml = t => esc(t).replace(/&lt;(\/?b)&gt;/g, "<$1>");
+const RP_FIELDS = [["days", "📆 Ish kunlari — дни периода (сразу стоят все дни, можно поправить)", "дней"], ["sales", "💎 Asosiy daromad (прибыль от продаж)", "сум"],
+                   ["bonus", "🎁 Bonus", "сум"], ["prev_total", "Прошлый период: общая прибыль", "сум"],
+                   ["prev_days", "Прошлый период: рабочие дни", "дней"]];
+function reportSheet(uid, key) {
+  const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
+  api("/api/earning", {action: "report", user_id: uid, key: key || ""}).then(res => {
+    const r = res.report; if (!r) return toast(res.error || "Ошибка");
+    const fmt = v => { const n = +String(v || "").replace(/\D/g, ""); return n ? n.toLocaleString("ru-RU") : ""; };
+    invSheet(`<h3>📊 Отчёт · ${esc(x.name)}</h3>
+      <div class="f-lbl" style="margin-top:0">Период</div>
+      <select id="rp-key" style="margin-bottom:10px">${r.periods.map(p =>
+        `<option value="${p.key}" ${p.key === r.key ? "selected" : ""}>${p.sent ? "✅ " : ""}${esc(p.title)}</option>`).join("")}</select>
+      ${r.sent ? `<div class="hint" style="font-size:12.5px;margin:-4px 0 8px">✅ Уже отправлен ${esc(r.sent)} — можно отправить ещё раз</div>` : ""}
+      ${RP_FIELDS.map(([k, t, u]) => `${k === "prev_total" ? `<div class="f-lbl">📊 Сравнение — ${esc(r.prev_title)}</div>` : ""}
+        <label class="hint" style="font-size:12.5px;display:block;margin-bottom:6px">${t}
+          <input id="rp-${k}" inputmode="numeric" maxlength="15" style="margin:4px 0 0" value="${k.endsWith("days") ? (r.fields[k] || "") : fmt(r.fields[k])}" placeholder="0 ${u}"></label>`).join("")}
+      <div class="f-lbl">Так увидят сотрудник и группа</div>
+      <div id="rp-text" style="white-space:pre-wrap;font-size:13.5px;line-height:1.45;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 10px">${tgHtml(r.text)}</div>
+      <button class="btn btn-main" style="width:100%" id="rp-send">📤 Отправить — в личку${r.group ? " + группа Atchet" : ""}</button>
+      <button class="btn btn-soft" style="width:100%;margin-top:8px" id="is-cancel">← Назад</button>`);
+    const vals = () => Object.fromEntries(RP_FIELDS.map(([k]) => [k, $("rp-" + k).value.replace(/\D/g, "")]));
+    let tm;
+    RP_FIELDS.forEach(([k]) => $("rp-" + k).oninput = () => {
+      if (!k.endsWith("days")) $("rp-" + k).value = fmt($("rp-" + k).value);
+      clearTimeout(tm); tm = setTimeout(() => api("/api/earning", Object.assign({action: "report", user_id: uid, key: r.key}, vals()))
+        .then(q => { if (q.report) $("rp-text").innerHTML = tgHtml(q.report.text); }), 350);
+    });
+    $("rp-key").onchange = () => reportSheet(uid, $("rp-key").value);
+    $("is-cancel").onclick = () => earnSheet(uid);
+    $("rp-send").onclick = () => tg.showConfirm("Отправить отчёт сотруднику и в группу?", ok => ok &&
+      action("/api/earning", Object.assign({action: "report", send: 1, user_id: uid, key: r.key}, vals()))
+        .then(() => reportSheet(uid, r.key)));
+  }).catch(e => toast(e.message));
+}
 function earnSheet(uid, keep) {
   const x = data.earnings_team.find(e => e.id === uid); if (!x) return;
   earnOpen = uid;
+  if (!keep || earnPerUid !== uid) { earnPerUid = uid; earnPerN = x.slot.length; earnPerDays = [...x.slot]; }
   const prev = keep ? {a: $("ea-amount") && $("ea-amount").value, f: $("ea-from") && $("ea-from").value,
-                       t: $("ea-to") && $("ea-to").value, n: $("ea-note") && $("ea-note").value} : {};
-  const d = new Date(), p2 = n => String(n).padStart(2, "0");
-  const today = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, first = today.slice(0, 8) + "01";
+                       t: $("ea-to") && $("ea-to").value, d: $("ea-day") && $("ea-day").value,
+                       n: $("ea-note") && $("ea-note").value} : {};
+  if (!keep) earnKind = "";
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const bonus = earnKind === "bonus";
   invSheet(`<h3>💵 ${esc(x.name)}</h3>
-    <div class="inv-tiles" style="grid-template-columns:1fr 1fr"><div><b style="color:var(--green)">${money0(x.total, "сум")}</b><span>за всё время</span></div>
-      <div><b>${money0(x.year, "сум")}</b><span>в этом году</span></div></div>
-    <input id="ea-amount" inputmode="numeric" placeholder="Сумма, сум" maxlength="15">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${first}"></label>
-      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${today}"></label></div>
-    <input id="ea-note" maxlength="200" placeholder="Комментарий: Foyda, Bonus…">
-    <div class="quick" id="ea-quick" style="margin:-4px 0 10px">${["Foyda", "Bonus", "Premiya"].map(w =>
-      `<button data-note="${w}">${w}</button>`).join("")}</div>
+    <details class="emode" ${earnModeOpen ? "open" : ""}><summary>
+      <span class="es-ic">📅</span><span style="flex:1;min-width:0">Период: <b>${x.slot.length === 1 ? "1 этап" : x.slot.length + " этапа"}</b>
+        <div class="hint" style="font-size:12px">${esc(perWords(x.slot))}</div></span><span class="es-arr">▾</span></summary>
+      <div style="padding-top:10px">
+        <div class="f-lbl" style="margin-top:0">1. Сколько этапов в месяце</div>
+        <div class="seg" style="margin:0 0 10px" id="ea-pn">${[1, 2, 3].map(n => `<button data-pn="${n}" class="${earnPerN === n ? "on" : ""}">${n === 1 ? "1 этап" : n + " этапа"}</button>`).join("")}</div>
+        <div class="f-lbl">2. С какого числа начинается ${earnPerN === 1 ? "период" : "каждый этап"}</div>
+        <div id="ea-prows">${Array.from({length: earnPerN}, (_, i) => `<div class="per-row"><span>${earnPerN === 1 ? "Период" : i + 1 + "-й этап"}</span>
+          <label>с<input id="ea-p${i}" inputmode="numeric" maxlength="2" value="${earnPerDays[i] || ""}"></label>
+          <span class="per-to" id="ea-pto${i}"></span></div>`).join("")}</div>
+        <div class="hint" id="ea-pwarn" style="font-size:12.5px;margin:4px 0 8px"></div>
+        <button class="btn btn-main" style="width:100%" id="ea-psave">Сохранить период</button>
+        <div class="hint" style="font-size:12px;margin-top:6px">Число — от 1 до 28. «По» считается само: до дня перед началом следующего этапа.</div>
+      </div></details>
+    ${earnStages(x, "сум", EARN_T.ru, "a" + uid, true)}
+    <div class="inv-tiles" style="margin-top:10px">
+      <div><b style="color:var(--green)">${money0(x.month_sum, "")}</b><span>этот месяц<br>${esc(x.month_title)}</span></div>
+      <div><b>${money0(x.prev_sum, "")}</b><span>прошлый месяц<br>${esc(x.prev_title)}</span></div>
+      <div><b>${money0(x.total, "")}</b><span>за всё время</span></div></div>
+    <div class="seg" style="margin:0 0 10px" id="ea-kind"><button data-kind="" class="${bonus ? "" : "on"}">💰 Прибыль от продаж</button>
+      <button data-kind="bonus" class="${bonus ? "on" : ""}">🎁 Бонус</button></div>
+    <input id="ea-amount" inputmode="numeric" placeholder="${bonus ? "Сумма бонуса, сум" : "Прибыль за период, сум"}" maxlength="15">
+    ${bonus ? `<label class="hint" style="font-size:12.5px">дата бонуса<input type="date" id="ea-day" value="${today}"></label>`
+      : `<div class="edates">
+      <label class="hint" style="font-size:12.5px">с<input type="date" id="ea-from" value="${x.cur_from}"></label>
+      <label class="hint" style="font-size:12.5px">по<input type="date" id="ea-to" value="${x.cur_to}"></label></div>`}
+    <input id="ea-note" maxlength="200" placeholder="${bonus ? "За что бонус (необязательно)" : "Комментарий (необязательно)"}">
     <button class="btn btn-main" style="width:100%" id="ea-add">Добавить</button>
-    <div style="margin-top:12px">${earnSwitch("earn-sw-a", EARN_T.ru)}
-      ${(earnView === "months" ? earnMonths(x.months, "сум", EARN_T.ru) : earnRows(x.items, "сум", true)) || '<div class="empty">Записей пока нет</div>'}
-      ${earnView === "months" && x.items.length ? '<div class="hint" style="font-size:12px;margin-top:6px">Удалить запись — во вкладке «По периодам».</div>' : ""}</div>
+    ${(x.outside || []).length ? `<details class="emode" style="margin-top:12px;border-color:rgba(251,191,36,.5)" open><summary><span class="es-ic">⚠️</span>
+      <span style="flex:1;min-width:0">Не входят в периоды: ${x.outside.length}<div class="hint" style="font-size:12px">Даты выходят за границы периода — в прибыль месяца не считаются, сотрудник их не видит. Удалите и внесите заново по периодам.</div></span>
+      <span class="es-arr">▾</span></summary><div style="padding-top:6px">${x.outside.map(p => `<div class="pmeta" style="justify-content:space-between;align-items:center;gap:6px;margin:4px 0;font-size:12.5px">
+        <span style="flex:1;min-width:0">${p.bonus ? "🎁" : "💰"} ${esc(p.title)}${p.note ? " · " + esc(p.note) : ""}</span>
+        <span style="white-space:nowrap">+${money0(p.amount, "сум")}</span>
+        <button class="btn btn-soft btn-sm" style="padding:2px 8px" data-delearn="${p.id}">✕</button></div>`).join("")}</div></details>` : ""}
+    <button class="btn btn-main" style="width:100%;margin-top:12px" id="ea-report">📊 Отчёт «ISH NATIJALARI» — пост в группу и личку</button>
+    <details class="emode" style="margin-top:12px"><summary><span class="es-ic">🗂</span><span style="flex:1">История периодов</span><span class="es-arr">▾</span></summary>
+      <div style="padding-top:6px">${earnSlots(x.months, "сум", EARN_T.ru, true) || '<div class="empty">Записей пока нет</div>'}</div></details>
     <button class="btn btn-soft" style="width:100%;margin-top:10px" id="is-cancel">Закрыть</button>`);
-  if (keep) { $("ea-amount").value = prev.a || ""; if (prev.f) $("ea-from").value = prev.f; if (prev.t) $("ea-to").value = prev.t;
-              $("ea-note").value = prev.n || ""; }
-  document.querySelectorAll("#ea-quick [data-note]").forEach(b => b.onclick = () => {
-    $("ea-note").value = b.dataset.note;
-    document.querySelectorAll("#ea-quick [data-note]").forEach(x => x.classList.toggle("on", x === b));
+  if (keep) { $("ea-amount").value = prev.a || ""; $("ea-note").value = prev.n || "";
+              if (prev.f && $("ea-from")) $("ea-from").value = prev.f; if (prev.t && $("ea-to")) $("ea-to").value = prev.t;
+              if (prev.d && $("ea-day")) $("ea-day").value = prev.d; }
+  document.querySelectorAll("#ea-kind [data-kind]").forEach(b => b.onclick = () => {
+    if (b.dataset.kind === earnKind) return;
+    earnKind = b.dataset.kind; earnSheet(uid, true);
   });
   $("ea-amount").oninput = () => { const v = +$("ea-amount").value.replace(/\D/g, "") || 0; $("ea-amount").value = v ? v.toLocaleString("ru-RU") : ""; };
   $("is-cancel").onclick = () => { earnOpen = null; invSheetClose(); };
+  document.querySelector("#inv-sheet .emode").ontoggle = ev => { earnModeOpen = ev.target.open; };
+  document.querySelectorAll("#ea-pn [data-pn]").forEach(b => b.onclick = () => {
+    const n = +b.dataset.pn; if (n === earnPerN) return;
+    earnPerN = n; earnPerDays = x.slot.length === n ? [...x.slot] : PER_DEF[n].slice(); earnSheet(uid, true); });
+  const perRead = () => Array.from({length: earnPerN}, (_, i) => $("ea-p" + i).value.replace(/\D/g, ""));
+  const perShow = () => {
+    earnPerDays = perRead().map(v => v ? +v : "");
+    const d = earnPerDays, ok = d.every(v => v >= 1 && v <= 28), uniq = new Set(d).size === d.length;
+    const srt = [...d].sort((a, b) => a - b);
+    d.forEach((v, i) => { const j = srt.indexOf(v), nx = srt[(j + 1) % srt.length];
+      $("ea-pto" + i).textContent = !(v >= 1 && v <= 28) || !uniq ? "" : nx === 1 ? "по конец месяца" : nx <= v ? `по ${nx - 1} число след. месяца` : `по ${nx - 1} число`; });
+    $("ea-pwarn").textContent = !ok ? "⚠️ Впишите числа от 1 до 28" : !uniq ? "⚠️ Числа этапов не должны повторяться" : "";
+    return ok && uniq ? srt : null; };
+  for (let i = 0; i < earnPerN; i++) $("ea-p" + i).oninput = perShow;
+  perShow();
+  $("ea-psave").onclick = () => { const d = perShow(); if (!d) return toast("Проверьте числа");
+    earnModeOpen = false; action("/api/earning", {action: "slot", user_id: uid, slot: d.join(",")}).then(() => earnSheet(uid)); };
+  bindStages(() => earnSheet(uid, true));
+  $("ea-report").onclick = () => reportSheet(uid);
   $("ea-add").onclick = () => {
     const amount = $("ea-amount").value.replace(/\D/g, "");
     if (!amount) return toast("Введите сумму");
-    const date_from = $("ea-from").value, date_to = $("ea-to").value;
-    if (!date_from || !date_to) return toast("Выберите период: с … по …");
+    const date_from = bonus ? $("ea-day").value : $("ea-from").value, date_to = bonus ? $("ea-day").value : $("ea-to").value;
+    if (!date_from || !date_to) return toast(bonus ? "Выберите дату бонуса" : "Выберите период: с … по …");
     if (date_from > date_to) return toast("Дата «с» позже даты «по»");
-    action("/api/earning", {user_id: uid, amount, date_from, date_to, note: $("ea-note").value.trim()})
-      .then(() => { $("ea-amount").value = ""; $("ea-note").value = ""; earnSheet(uid, true); });
+    action("/api/earning", {user_id: uid, amount, date_from, date_to, kind: earnKind, note: $("ea-note").value.trim()})
+      .then(() => { earnSheet(uid, true); $("ea-amount").value = ""; $("ea-note").value = ""; });
   };
-  bindEarnSwitch("earn-sw-a", () => earnSheet(uid, true));
   document.querySelectorAll("#inv-sheet [data-delearn]").forEach(b => b.onclick = () =>
     tg.showConfirm("Удалить запись?", ok => ok && action("/api/earning", {action: "delete", id: +b.dataset.delearn})
       .then(() => earnSheet(uid, true))));
@@ -4393,7 +5222,12 @@ async function load(fresh = false) {
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
-    applyBranding(); hideSplash();
+    applyBranding(); hideSplash(ERP_APP);
+    if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
+      if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
+      else if (view !== "shop") { view = "shop"; show(view); }
+      return;
+    }
     if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); }
     $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
     $("go-shop").classList.toggle("hidden", !data.is_admin);
@@ -4410,7 +5244,11 @@ async function load(fresh = false) {
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
-    if (!openedShop && new URLSearchParams(location.search).get("open") === "shop" && data.shop_access) {
+    if (ERP_APP && !data.shop_access) { show("shop"); $("view-shop").classList.add("hidden"); $("shop-nav").classList.add("hidden");
+      $("error").classList.remove("hidden");
+      $("error").innerHTML = `🔒 Доступ к ERP закрыт · ERP ga kirish yopiq<br><br><button class="btn btn-soft" onclick="appLogout()">Выйти · Chiqish</button>`; return; }
+    if (ERP_APP && openedShop) { if (view !== "shop") { view = "shop"; show(view); } return; }
+    if (!openedShop && (ERP_APP || new URLSearchParams(location.search).get("open") === "shop") && data.shop_access) {
       openedShop = true; view = "shop"; shopTab = data.is_admin ? "home" : "sell"; show(view); loadShop(); return;
     }
     openedShop = true;
@@ -4420,7 +5258,7 @@ async function load(fresh = false) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
-    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); return appLogin(); }  // сессия кончилась
+    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
     $("error").textContent = e.message;
@@ -4436,6 +5274,25 @@ async function appLogin() {
     <div class="hint" style="margin:6px 0 22px">Kirish / Вход</div>
     <button class="btn btn-main" style="width:100%;padding:16px;font-size:16px" id="al-go">✈️ Telegram orqali kirish / Войти через Telegram</button>
     <div class="hint" id="al-st" style="font-size:13px;margin-top:14px;line-height:1.5">Bot ochiladi — «Start»ni bosing va ilovaga qayting.<br>Откроется бот — нажмите «Start» и вернитесь в приложение.</div></div>`;
+  if (ERP_APP) {  // RADI ERP: ещё вход по логину и паролю (их задаёт владелец)
+    $("al-go").insertAdjacentHTML("beforebegin", `<div class="card" style="text-align:left;margin-bottom:14px">
+      <input id="al-login" placeholder="Login / Логин" autocomplete="username" autocapitalize="none" style="margin-bottom:8px">
+      <input id="al-pass" type="password" placeholder="Parol / Пароль" autocomplete="current-password" style="margin-bottom:10px">
+      <button class="btn btn-main" style="width:100%;padding:14px;font-size:16px" id="al-pw">🔑 Kirish / Войти</button></div>
+      <div class="hint" style="margin:0 0 14px">— yoki / или —</div>`);
+    $("al-go").classList.replace("btn-main", "btn-soft");
+    $("al-go").style.cssText += ";white-space:normal;font-size:14px";
+    $("al-go").textContent = "✈️ Telegram orqali · Через Telegram-бот";
+    const pw = async () => {
+      let s; try { s = await (await fetch("/api/app/login_password", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({login: $("al-login").value, password: $("al-pass").value})})).json(); }
+      catch (e) { return toast("Нет связи с сервером"); }
+      if (s.status !== "ok") return toast(s.msg || "Ошибка");
+      appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(bgLoad, 30000);
+    };
+    $("al-pw").onclick = pw;
+    $("al-pass").onkeydown = e => { if (e.key === "Enter") pw(); };
+  }
   $("al-go").onclick = async () => {
     let r; try { r = await (await fetch("/api/app/login_start", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"})).json(); }
     catch (e) { return toast("Нет связи с сервером"); }
@@ -4446,7 +5303,8 @@ async function appLogin() {
     const poll = async () => {
       let s; try { s = await (await fetch("/api/app/login_check", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({code: r.code, platform: APP})})).json(); } catch (e) { s = {status: "wait"}; }
-      if (s.status === "ok") { appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(() => load(), 30000); return; }
+      if (s.status === "ok") { appToken.set(s.token); $("loading").innerHTML = "Загрузка…"; load(true); setInterval(bgLoad, 30000); return; }
+      if (s.status === "denied") { $("al-st").textContent = s.msg; return; }
       if (s.status === "expired" || Date.now() - started > 9 * 60000) { $("al-st").textContent = "Kod eskirdi — qayta bosing / Код устарел — нажмите ещё раз"; return; }
       setTimeout(poll, 2000);
     };
@@ -4456,7 +5314,7 @@ async function appLogin() {
 function appLogout() {
   tg.showConfirm("Ilovadan chiqish? / Выйти из приложения?", ok => { if (!ok) return;
     fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: appToken.get()})});
-    appToken.set(""); location.reload(); });
+    appToken.set(""); erpCacheClear(); location.reload(); });
 }
 
 function newsHtml(items, admin) {
@@ -4466,7 +5324,7 @@ function newsHtml(items, admin) {
 }
 const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
 const CL_T = {
-  uz: {hello: "Salom, {n}! 👋", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
+  uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
        invest_soon: "Bo'lim tez orada paydo bo'ladi", soon_pill: "Tez orada ⏳", news: "📰 Yangiliklar",
        no_news: "Hozircha yangiliklar yo'q", no_phone: "raqam ko'rsatilmagan", client: "Mijoz",
@@ -4479,7 +5337,7 @@ const CL_T = {
        su_cta: "🥈 Silver bo'lish →",
        channel_open: "Kanal ochiladi — «Qo'shilish so'rovi»ni bosing, bot darhol tasdiqlaydi ✅",
        channel_sub: "Xaridorlar uchun yopiq kanal — shaxsiy havola"},
-  ru: {hello: "Здравствуйте, {n}! 👋", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
+  ru: {hello: "Здравствуйте, {n}! 👋", this_month: "Этот месяц", other_months: "Другие месяцы ›", bm_close: "Свернуть ˄", total_buy: "Всего покупок", bm_cnt: "покупок: {n}", bm_ret: "возврат", bm_none: "В этом месяце покупок нет", bm_more: "Все покупки ({n})", bm_months: ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"], bm_since: "История по месяцам — с {d}", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
        debt_due: "до", debt_no_list: "Подробности пока недоступны — общий долг указан выше", purchases: "сумма покупок", bonuses: "бонусы", soon: "скоро", invest: "Инвестиции",
        invest_soon: "Раздел скоро появится", soon_pill: "Скоро ⏳", news: "📰 Новости",
        no_news: "Новостей пока нет", no_phone: "номер не указан", client: "Клиент",
@@ -4492,7 +5350,7 @@ const CL_T = {
        su_cta: "🥈 Стать Silver →",
        channel_open: "Откроется канал — нажмите «Подать заявку», бот сразу одобрит ✅",
        channel_sub: "Закрытый канал для покупателей — личная ссылка"},
-  en: {hello: "Hello, {n}! 👋", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
+  en: {hello: "Hello, {n}! 👋", this_month: "This month", other_months: "Other months ›", bm_close: "Collapse ˄", total_buy: "Total purchases", bm_cnt: "{n} purchases", bm_ret: "return", bm_none: "No purchases this month", bm_more: "All purchases ({n})", bm_months: ["January","February","March","April","May","June","July","August","September","October","November","December"], bm_since: "Monthly history since {d}", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
        debt_due: "due", debt_no_list: "Details are not available yet — the total debt is shown above", purchases: "total purchases", bonuses: "bonuses", soon: "soon", invest: "Investments",
        invest_soon: "This section is coming soon", soon_pill: "Soon ⏳", news: "📰 News",
        no_news: "No news yet", no_phone: "no phone number", client: "Client",
@@ -4530,6 +5388,10 @@ function renderClient() {
   ["cl-st-buy", "cl-st-bonus"].forEach(id => $(id).classList.toggle("soon-stat", !bz.enabled));
   document.querySelectorAll("#cl-st-buy em, #cl-st-bonus em").forEach(e => e.classList.toggle("hidden", !!bz.enabled));
   $("cl-buy").textContent = bz.enabled && bz.linked ? money(bz.purchases) : "—";
+  $("cl-st-month").classList.toggle("hidden", !(bz.enabled && bz.linked));
+  $("cl-bm").classList.toggle("hidden", !(bz.enabled && bz.linked && bmOpen));
+  $("cl-st-buy").style.gridColumn = bz.enabled && bz.linked ? "" : "1/-1";
+  if (bz.enabled && bz.linked) loadBuyMonths(money, bz.synced);
   $("cl-bonus").textContent = bz.enabled && bz.linked ? money(bz.balance) : "—";
   if (c.erp) {  // ERP — основной: баллы и замороженный бонус из своего учёта
     $("cl-st-bonus").classList.remove("soon-stat");
@@ -4668,6 +5530,62 @@ function rcView(x, canDel) {
     try { const r = await api("/api/receipt_delete", {id: x.id}); toast(r.msg); } catch (e) { toast(e.message); }
     loadReceipts();
   };
+}
+
+/* ---------- покупки по месяцам (клиент) ---------- */
+const BM_PAST = false;  // «Другие месяцы» (прошлые месяцы) — пока выключено по просьбе владельца, только «Этот месяц»
+let bmData = null, bmMonth = null, bmKey = null, bmAll = false, bmOpen = false;
+const bmSign = x => x.type === "RETURN" ? -Math.abs(x.total) : x.total;
+const curYm = () => { const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0"); };
+$("cl-st-month").onclick = () => {
+  if (!BM_PAST) return;
+  bmOpen = !bmOpen; bmMonth = curYm(); bmAll = false;
+  $("cl-bm").classList.toggle("hidden", !bmOpen);
+  $("cl-st-month").classList.toggle("open", bmOpen);
+  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
+  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged && tg.HapticFeedback.selectionChanged();
+  const cur = (data.client.lang && {uz: "so'm", ru: "сум", en: "UZS"}[data.client.lang]) || "";
+  renderBuyMonth(v => v === null || v === undefined ? "—" : Math.floor(v).toLocaleString("ru-RU") + " " + cur);
+};
+const ymOf = d => d.slice(0, 7);
+const ymShift = (ym, k) => { const [y, m] = ym.split("-").map(Number), t = new Date(y, m - 1 + k, 1);
+  return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0"); };
+async function loadBuyMonths(money, synced) {
+  const key = (synced || "") + "|" + data.client.id;
+  if (bmData && bmKey === key) return renderBuyMonth(money);
+  bmKey = key;
+  try { bmData = await api("/api/client_purchases"); } catch (e) { bmData = {items: []}; }
+  renderBuyMonth(money);
+}
+function renderBuyMonth(money) {
+  const items = (bmData && bmData.items) || [];
+  const cur = curYm();
+  const first = items.length ? ymOf(items[items.length - 1].date) : cur;
+  // плитка «Этот месяц»
+  const mine = items.filter(x => ymOf(x.date) === cur);
+  $("cl-month").textContent = money(mine.reduce((a, x) => a + bmSign(x), 0));
+  $("cl-month-cnt").textContent = mine.length ? ct("bm_cnt").replace("{n}", mine.filter(x => x.type !== "RETURN").length) : ct("bm_none");
+  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
+  $("cl-st-month").querySelector(".mc-more").classList.toggle("hidden", !BM_PAST);
+  $("cl-st-month").style.cursor = BM_PAST ? "" : "default";
+  if (!bmMonth) bmMonth = cur;
+  const [y, m] = bmMonth.split("-").map(Number);
+  $("bm-title").textContent = ct("bm_months")[m - 1] + " " + y;
+  const list = items.filter(x => ymOf(x.date) === bmMonth);
+  const sum = list.reduce((a, x) => a + bmSign(x), 0), cnt = list.filter(x => x.type !== "RETURN").length;
+  $("bm-sum").textContent = list.length ? money(sum) : "—";
+  $("bm-cnt").textContent = list.length ? ct("bm_cnt").replace("{n}", cnt) : ct("bm_none");
+  const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + " " + d.slice(11, 16);
+  const show = bmAll ? list : list.slice(0, 5);
+  $("bm-list").innerHTML = show.map(x => `<div class="bm-row"><span>${x.type === "RETURN" ? "↩️" : "🛍"} ${dt(x.date)}${x.shop ? ` <span class="hint">· ${esc(x.shop)}</span>` : ""}${x.type === "RETURN" ? ` <span class="hint">(${ct("bm_ret")})</span>` : ""}</span>
+      <b style="${x.type === "RETURN" ? "color:var(--red)" : ""}">${x.type === "RETURN" ? "−" : ""}${money(Math.abs(x.total))}</b></div>`).join("")
+    + (list.length > 5 && !bmAll ? `<button class="link" id="bm-more" style="display:block;margin:8px auto 0;font-size:13px">${ct("bm_more").replace("{n}", list.length)}</button>` : "")
+    + (bmData && bmData.since && bmMonth <= ymOf(bmData.since) ? `<div class="hint" style="font-size:11.5px;text-align:center;margin-top:6px">${ct("bm_since").replace("{d}", bmData.since.split("-").reverse().join("."))}</div>` : "");
+  if ($("bm-more")) $("bm-more").onclick = e => { e.stopPropagation(); bmAll = true; renderBuyMonth(money); };
+  $("bm-prev").disabled = bmMonth <= first;
+  $("bm-next").disabled = bmMonth >= cur;
+  $("bm-prev").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, -1); bmAll = false; renderBuyMonth(money); };
+  $("bm-next").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, 1); bmAll = false; renderBuyMonth(money); };
 }
 let debtOpen = false;
 function toggleDebts(money) {
@@ -4875,36 +5793,132 @@ const snum = v => +String(v || "").replace(/[^\d.,]/g, "").replace(",", ".") || 
 const todayISO = () => { const t = new Date(); return new Date(t.getTime() - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const POINT_COLORS = ["#60a5fa", "#a855f7", "#f59e0b", "#f97316", "#34d399", "#f472b6", "#22d3ee"];
 const newCart = () => ({amount: "", parts: [], step: "amount", client: null, name: "", seller_id: "", discount_mode: "sum", discount_value: 0,
-  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, exchange: false, note: "",
-  mixed: false, single: null, pays: {}, draft_id: null, point_id: null});
+  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, contract: "", debt_due: "", exchange: false, note: "",
+  mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad", promo: null});
 let cart = newCart();
-const cartTotal = () => cart.parts.reduce((a, x) => a + x, 0) + snum(cart.amount);
+const cartItemsSum = () => (cart.items || []).reduce((a, x) => a + x.price * x.qty, 0);
+const cartCount = () => (cart.items || []).reduce((a, x) => a + x.qty, 0) + cart.parts.length + (snum(cart.amount) ? 1 : 0);
+const cartTotal = () => cart.parts.reduce((a, x) => a + x, 0) + snum(cart.amount) + cartItemsSum();
 const cartDiscount = () => cart.discount_mode === "pct" ? cartTotal() * snum(cart.discount_value) / 100 : snum(cart.discount_value);
 const cartToPay = () => Math.max(0, cartTotal() - cartDiscount());
-async function loadShop() {
-  try { shopS = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
-  catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+/* RADI ERP: тонкие линейные иконки (как SF Symbols на iPhone) вместо смайликов — в строках, плитках, меню, оплатах */
+const _sv = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ERP_ICONS = {
+  person: _sv('<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.9-3.7 3.7-5.6 7.2-5.6s6.3 1.9 7.2 5.6"/>'),
+  pin: _sv('<path d="M12 21s-6.5-5.6-6.5-11A6.5 6.5 0 0 1 18.5 10c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>'),
+  seller: _sv('<circle cx="12" cy="7.5" r="3.3"/><path d="M5 20c.8-3.4 3.6-5.3 7-5.3s6.2 1.9 7 5.3"/><path d="M12 14.7l-1.3 2.3 1.3 3 1.3-3z"/>'),
+  percent: _sv('<path d="M18.5 5.5l-13 13"/><circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="17" r="2.3"/>'),
+  tag: _sv('<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.4 1.4 0 0 1 0 2l-6.2 6.2a1.4 1.4 0 0 1-2 0z"/><circle cx="8" cy="8" r="1.4"/>'),
+  gift: _sv('<rect x="3.5" y="8.5" width="17" height="4" rx="1"/><path d="M5 12.5V20h14v-7.5M12 8.5V20M12 8.5C10.2 4.6 6.6 5 7.2 7.3c.3 1 2 1.2 4.8 1.2zm0 0c1.8-3.9 5.4-3.5 4.8-1.2-.3 1-2 1.2-4.8 1.2z"/>'),
+  star: _sv('<path d="M12 3.6l2.5 5.3 5.8.7-4.3 4 1.1 5.7L12 16.5l-5.1 2.8L8 13.6l-4.3-4 5.8-.7z"/>'),
+  sparkles: _sv('<path d="M10 3.5l1.6 4.6 4.6 1.6-4.6 1.6L10 16l-1.6-4.7-4.6-1.6 4.6-1.6zM17.5 13.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>'),
+  swap: _sv('<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>'),
+  note: _sv('<path d="M14.5 4.5l5 5L9 20H4v-5z"/><path d="M12.5 6.5l5 5"/>'),
+  chart: _sv('<path d="M4 20h16"/><rect x="5.5" y="11" width="3" height="6.5" rx="1"/><rect x="10.5" y="6.5" width="3" height="11" rx="1"/><rect x="15.5" y="9" width="3" height="8.5" rx="1"/>'),
+  cash: _sv('<rect x="2.8" y="6.5" width="18.4" height="11" rx="2.2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.3 9.5v.01M17.7 14.5v.01"/>'),
+  receipt: _sv('<path d="M6 3.5h12v17l-2.5-1.6L13 20.5l-2.5-1.6L8 20.5 6 19.2z"/><path d="M9 8.5h6M9 12h6M9 15.5h3.5"/>'),
+  cart: _sv('<path d="M3 4h2.4l2.1 10.2a1.6 1.6 0 0 0 1.6 1.3h8.3a1.6 1.6 0 0 0 1.6-1.2L20.5 7.5H6.2"/><circle cx="9.5" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>'),
+  gear: _sv('<circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9a7.7 7.7 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.7 7.7 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.3-.9a7.7 7.7 0 0 0 2.6 1.5l.5 2.5h4l.5-2.5a7.7 7.7 0 0 0 2.6-1.5l2.3.9 2-3.4z"/>'),
+  card: _sv('<rect x="2.8" y="5.5" width="18.4" height="13" rx="2.4"/><path d="M2.8 10h18.4M6.5 14.5h3.5"/>'),
+  phone: _sv('<rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6"/><path d="M10.5 18h3"/>'),
+  arrows: _sv('<path d="M7 4.5L3.5 8 7 11.5M3.5 8h13M17 12.5l3.5 3.5-3.5 3.5M20.5 16h-13"/>'),
+  installment: _sv('<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>'),
+  doc: _sv('<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M9.5 12.5h5M9.5 16h5"/>'),
+  cake: _sv('<path d="M4.5 20.5h15v-6.3a2 2 0 0 0-2-2h-11a2 2 0 0 0-2 2z"/><path d="M4.5 16c2.5 1.6 5 1.6 7.5 0s5-1.6 7.5 0M12 12.2V9M12 6.2v.3"/>'),
+  snow: _sv('<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5L12 6.5l2.5-2M9.5 19.5L12 17.5l2.5 2"/>'),
+  grid: _sv('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>'),
+  cal: _sv('<rect x="3.5" y="5" width="17" height="15.5" rx="2.6"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'),
+  people: _sv('<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.7-3.1 2.8-4.8 5.5-4.8s4.8 1.7 5.5 4.8"/><circle cx="16.5" cy="9.5" r="2.6"/><path d="M16 14.6c2.4 0 4 1.4 4.6 4.1"/>'),
+};
+const ERP_EMOJI = {"👤": "person", "📍": "pin", "🧑‍💼": "seller", "％": "percent", "%": "percent", "🏷": "tag", "🏷️": "tag", "🎁": "gift", "⭐": "star",
+  "🎀": "sparkles", "🔁": "swap", "📝": "note", "📊": "chart", "💵": "cash", "🧾": "receipt", "🛒": "cart", "⚙️": "gear", "💳": "card", "📱": "phone",
+  "🟣": "installment", "🎂": "cake", "🧊": "snow", "📈": "chart", "🏪": "pin", "👥": "people", "🔄": "arrows", "⏳": "installment"};
+function erpIcons(root) {
+  if (!document.body.classList.contains("erp-ui") || !root || !root.querySelectorAll) return;
+  root.querySelectorAll(".ri, .f-ic, .mod-h span, .pay-tile .pi").forEach(el => {
+    if (el.firstElementChild) return;
+    const k = ERP_EMOJI[el.textContent.trim()]; if (k) el.innerHTML = ERP_ICONS[k];
+  });
+}
+["shop-body", "inv-sheet"].forEach(id => new MutationObserver(() => erpIcons($(id))).observe($(id), {childList: true, subtree: true}));
+/* лёгкая вибрация на нажатия — как на iPhone */
+document.addEventListener("click", e => { if (!document.body.classList.contains("erp-ui")) return;
+  if (e.target.closest("button, .tx, [data-cid], [data-debt], [data-tile], label.sw")) try { tg.HapticFeedback.impactOccurred("light"); } catch (x) {} }, true);
+/* Скорость (как в BILLZ): экран сразу рисуется из уже загруженного, свежие данные приходят тихо в фоне;
+   в приложении RADI ERP последние данные хранятся в телефоне — при запуске экран появляется мгновенно. */
+const ERP_CACHE_BASE = "radi_erp_state";
+let shopCo = +(localStorage.getItem("radi_erp_co") || 0);  // выбранная компания (RADI / XUPING …)
+const erpCacheKey = () => ERP_CACHE_BASE + (shopCo ? ":" + shopCo : "");
+const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); } catch (e) {} };
+let shopSig = "", shopSeq = 0;
+const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
+async function loadShop(quiet) {
+  const my = ++shopSeq;
+  let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
+  catch (e) { if (!quiet) $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (my !== shopSeq) return;  // пока ждали — открыли другой экран / период
+  if (st.company !== shopCo && st.companies.length) { shopCo = st.company; try { localStorage.setItem("radi_erp_co", shopCo); } catch (e) {} }
+  if (st.companies.length > 1 && !localStorage.getItem("radi_erp_co_chosen")) setTimeout(() => companyPicker(true), 0);  // после входа — выбрать компанию
+  const sig = JSON.stringify(st), same = sig === shopSig;
+  shopS = st; shopSig = sig;
+  if (ERP_APP && !shopDay && !shopQ && !shopPoint && shopSource === "erp" && sig.length < 1500000) {
+    try { localStorage.setItem(erpCacheKey(), sig); } catch (e) {}
+  }
+  shopNav();
+  if (quiet && (same || shopBusy() || shopTab === "sell" || shopTab === "catalog")) return;  // ничего не сбрасываем под руками
+  renderShop();
+}
+function shopNav() {
   const p = shopS.me.perms;
   if (shopTab === "sell" && !p.includes("sell")) shopTab = "home";
   document.querySelectorAll("#shop-nav [data-snav]").forEach(b => {
     b.classList.toggle("on", b.dataset.snav === shopTab);
     b.style.display = b.dataset.snav === "sell" && !p.includes("sell") ? "none" : "";
   });
-  $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 4 : 3},1fr)`;
+  $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 5 : 4},1fr)`;
   if (cart.loyalty_value === null) cart.loyalty_value = shopS.settings.loyalty_pct;
   if (!cart.seller_id && shopS.me.role !== "owner" && shopS.sellers.find(x => x.id === shopS.me.id)) cart.seller_id = shopS.me.id;
-  renderShop();
+}
+/* Открыть вкладку: сразу из загруженного, обновить — в фоне */
+function shopGo() { window.scrollTo(0, 0); if (shopS) { shopNav(); renderShop(); loadShop(true); } else loadShop(); }
+/* Выбор компании — после входа (как в BILLZ) и по нажатию на название компании сверху */
+function companyPicker(first) {
+  const list = (shopS && shopS.companies) || [];
+  if (!list.length) return;
+  let el = $("co-pick"); if (!el) { el = document.createElement("div"); el.id = "co-pick"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="co-in"><div class="co-h">Выберите компанию</div><div class="co-s">${first ? "Дальше — с доступами этой компании" : "Сменить компанию"}</div>
+    ${list.map(c => `<button class="co-card ${!first && c.id === shopS.company ? "on" : ""}" data-co="${c.id}"><span class="co-logo">${esc(c.title.trim().slice(0, 1).toUpperCase())}</span>
+      <span class="co-t"><b>${esc(c.title)}</b><span>${!first && c.id === shopS.company ? "открыта сейчас" : "открыть"}</span></span><span class="co-chev">›</span></button>`).join("")}
+    ${first ? "" : `<button class="btn btn-soft" style="width:100%;margin-top:6px" id="co-x">Отмена</button>`}</div>`;
+  el.classList.remove("hidden");
+  if ($("co-x")) $("co-x").onclick = () => el.classList.add("hidden");
+  el.querySelectorAll("[data-co]").forEach(b => b.onclick = () => {
+    const id = +b.dataset.co; el.classList.add("hidden");
+    try { localStorage.setItem("radi_erp_co_chosen", "1"); localStorage.setItem("radi_erp_co", id); } catch (e) {}
+    try { tg.HapticFeedback.impactOccurred("medium"); } catch (e) {}
+    if (id === shopS.company) { shopCo = id; return; }
+    shopCo = id; cart = newCart(); csRecent = null; shopPoint = null; shopSub = null; shopQ = ""; cfOpen = false;
+    shopTab = shopS.me.role === "owner" ? "home" : shopTab;
+    let st = null; try { st = JSON.parse(localStorage.getItem(erpCacheKey()) || "null"); } catch (e) {}
+    if (st && st.me) { shopS = st; shopSig = JSON.stringify(st); shopNav(); renderShop(); loadShop(true); }
+    else { $("shop-body").innerHTML = `<div class="card empty">Загрузка…</div>`; shopSig = ""; loadShop(); }
+    window.scrollTo(0, 0);
+  });
 }
 function renderShop() {
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
-  $("shop-sub").textContent = `${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все точки"}`;
+  const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title;
+  $("shop-sub").innerHTML = (coT ? `<b class="co-sw">${esc(coT)}${shopS.companies.length > 1 ? " ▾" : ""}</b> · ` : "")
+    + esc(`${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все филиалы"}`);
+  $("shop-sub").onclick = shopS.companies && shopS.companies.length > 1 ? () => companyPicker(false) : null;
   if (shopTab === "home") return shopHome();
   if (shopTab === "sell") return shopSell();
   if (shopTab === "list") return shopList();
+  if (shopTab === "catalog") return shopCatalog();
   return shopMenu();
 }
 document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => {
-  shopTab = b.dataset.snav; shopSub = null; window.scrollTo(0, 0); loadShop();
+  shopTab = b.dataset.snav; shopSub = null; cfOpen = false; if (cart.step === "client") cart.step = "details"; shopGo();
 });
 function sourceSwitch(id) {
   if (!shopS.owner_view || !shopS.billz_on) return "";
@@ -4938,14 +5952,54 @@ function pointChips(id) {
 function bindPointChips(id) {
   document.querySelectorAll(`#${id} [data-pt]`).forEach(b => b.onclick = () => { shopPoint = b.dataset.pt ? +b.dataset.pt : null; loadShop(); });
 }
+/* Период «от — до»: кнопка с периодом → окно снизу «Выбрать дату» (Вчера / Сегодня / Неделя / Месяц…, календарь, «Применить») */
+const dmy = v => v ? v.split("-").reverse().join(".") : "";
 function dateBar() {
-  const d = shopDay || {from: todayISO(), to: todayISO()};
-  return `<div class="card" style="display:flex;gap:8px;align-items:center;padding:12px">📅
-    <input type="date" id="sd-from" value="${d.from}" style="margin:0;flex:1;min-width:0;padding:10px 8px"><span class="hint">—</span><input type="date" id="sd-to" value="${d.to}" style="margin:0;flex:1;min-width:0;padding:10px 8px"></div>`;
+  const d = shopDay || {from: todayISO(), to: todayISO()}, t = todayISO();
+  const txt = d.from === t && d.to === t ? "Сегодня" : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
+  return `<button class="card row-btn" id="sd-range"><span class="ri">${ERP_ICONS.cal}</span><span class="rt"><b>Период</b></span><span class="ra">${txt} ›</span></button>`;
 }
 function bindDateBar() {
-  const upd = () => { const f = $("sd-from").value || todayISO(); shopDay = {from: f, to: $("sd-to").value && $("sd-to").value >= f ? $("sd-to").value : f}; loadShop(); };
-  $("sd-from").onchange = upd; $("sd-to").onchange = upd;
+  $("sd-range").onclick = () => rangePicker(shopDay || {from: todayISO(), to: todayISO()}, v => { shopDay = v; loadShop(); });
+}
+function rangePicker(cur, cb) {
+  const iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  const now = new Date(), T = iso(now), add = (x, n) => { const y = new Date(x); y.setDate(y.getDate() + n); return y; };
+  const mon = add(now, -((now.getDay() + 6) % 7)), m0 = new Date(now.getFullYear(), now.getMonth(), 1);
+  const presets = [["Вчера", iso(add(now, -1)), iso(add(now, -1))], ["Сегодня", T, T], ["Эта неделя", iso(mon), T],
+    ["Прошлая неделя", iso(add(mon, -7)), iso(add(mon, -1))], ["Этот месяц", iso(m0), T],
+    ["Прошлый месяц", iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))],
+    ["Этот год", `${now.getFullYear()}-01-01`, T]];
+  let a = cur.from, b = cur.to;
+  const MN = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+  let months = "";
+  for (let k = 24; k >= 0; k--) {
+    const f = new Date(now.getFullYear(), now.getMonth() - k, 1), days = new Date(f.getFullYear(), f.getMonth() + 1, 0).getDate(), off = (f.getDay() + 6) % 7;
+    let cells = "<i></i>".repeat(off);
+    for (let dd = 1; dd <= days; dd++) { const v = iso(new Date(f.getFullYear(), f.getMonth(), dd));
+      cells += `<button data-rd="${v}" ${v > T ? "disabled" : ""} class="${v === T ? "rt-today" : ""}">${dd}</button>`; }
+    months += `<div class="rg-m"><div class="rg-mt">${MN[f.getMonth()]} ${f.getFullYear()}</div><div class="rg-grid">${cells}</div></div>`;
+  }
+  invSheet(`<div class="rg-head"><button id="rg-cancel">Отменить</button><b>Выбрать дату</b><span></span></div>
+    <div class="rg-chips">${presets.map((p, i) => `<button data-rp="${i}">${p[0]}</button>`).join("")}</div>
+    <div class="rg-wd">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(x => `<span>${x}</span>`).join("")}</div>
+    <div class="rg-scroll" id="rg-scroll">${months}</div>
+    <div class="rg-sel" id="rg-sel"></div>
+    <button class="btn btn-main" style="width:100%;padding:17px;font-size:17px" id="rg-ok">Применить</button>`);
+  const paint = () => {
+    document.querySelectorAll("[data-rd]").forEach(x => { const v = x.dataset.rd, e = b || a;
+      x.classList.toggle("rs", v === a); x.classList.toggle("re", v === e); x.classList.toggle("rin", !!a && v > a && v < e); });
+    $("rg-sel").textContent = !a ? "Выберите день" : !b || a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`;
+    document.querySelectorAll("[data-rp]").forEach(x => { const p = presets[+x.dataset.rp]; x.classList.toggle("on", p[1] === a && p[2] === (b || a)); });
+  };
+  const show = v => { const el = document.querySelector(`[data-rd="${v}"]`); if (el) $("rg-scroll").scrollTop = el.closest(".rg-m").offsetTop - $("rg-scroll").offsetTop; };
+  $("rg-scroll").onclick = e => { const x = e.target.closest("[data-rd]"); if (!x || x.disabled) return; const v = x.dataset.rd;
+    if (!a || b) { a = v; b = null; } else if (v < a) { a = v; } else b = v;
+    try { tg.HapticFeedback.selectionChanged(); } catch (z) {} paint(); };
+  document.querySelectorAll("[data-rp]").forEach(x => x.onclick = () => { const p = presets[+x.dataset.rp]; a = p[1]; b = p[2]; paint(); show(a); });
+  $("rg-cancel").onclick = invSheetClose;
+  $("rg-ok").onclick = () => { if (!a) return toast("Выберите день"); invSheetClose(); cb({from: a, to: b && b >= a ? b : a}); };
+  paint(); setTimeout(() => show(a || T), 20);
 }
 /* --- главная --- */
 function shopHome() {
@@ -4956,16 +6010,26 @@ function shopHome() {
   $("shop-body").innerHTML = sourceSwitch("hs") + pointChips("hp") + `
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start">
       <div><b style="font-size:19px">Продажи</b><div class="big-sum">${sm(S.total)} <small>UZS</small></div>
-      <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div></div>
+      <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div>
+      ${S.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">в том числе 💳 погашения долгов ${sm(S.repaid)}</div>` : ""}
+      ${S.debt_new ? `<div class="hint" style="font-size:12.5px;color:var(--red)">не входит: 📝 выдано в долг ${sm(S.debt_new)}</div>` : ""}</div>
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">📊</div></div>
-      <div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
-      <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>
+      ${S.by_day.length > 1 ? shopDayChart(S.by_day) : `<div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
+      <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>`}
       <div style="margin-top:10px">${pts.map((p, i) => `<div class="kv"><span><span class="dot-c" style="background:${POINT_COLORS[i % POINT_COLORS.length]}"></span>${esc(p.title)}</span><b>${sm(byPt[p.title] || 0)} UZS</b></div>`).join("")}</div></div>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:19px">Платежи</b>
       <div class="big-sum" style="font-size:28px">${sm(Object.values(S.by_pay).reduce((a, v) => a + v, 0) + S.points_spent)} <small>UZS</small></div></div>
       <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">💵</div></div>
       ${Object.entries(S.by_pay).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${sm(v)}</b></div>`).join("")}
       ${S.points_spent ? `<div class="kv"><span>🎁 Баллами</span><b>${sm(S.points_spent)}</b></div>` : ""}</div>
+    <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:19px">Транзакции</b>
+      <div class="big-sum" style="font-size:28px">${S.tx_total} <small>шт.</small></div></div>
+      <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">🧾</div></div>
+      <div class="kv"><span>Продажи</span><b>${S.tx.sale} шт.</b></div>
+      <div class="kv"><span>Возвраты</span><b>${S.tx.return} шт.</b></div>
+      <div class="kv"><span>Обмены</span><b>${S.tx.exchange} шт.</b></div>
+      ${S.tx.repay ? `<div class="kv"><span>Погашения долгов</span><b>${S.tx.repay} шт.</b></div>` : ""}</div>
+    ${shopS.debt_left ? `<button class="card row-btn" id="hm-debts"><span class="ri">⏳</span><span class="rt"><b>Ожидается из долгов</b><span>ещё не получено — в продажи войдёт после оплаты</span></span><span class="ra" style="color:var(--red);font-weight:700">${sm(shopS.debt_left)} ›</span></button>` : ""}
     <div class="card"><b style="font-size:19px">Топ продавцов</b><div class="hint" style="font-size:12.5px;margin-bottom:4px">по сумме продаж</div>
       ${S.by_seller.length ? S.by_seller.slice(0, 10).map(([n, v], i) => `<div class="kv"><span><span class="pill" style="padding:3px 9px;margin-right:6px">${i + 1}</span>${esc(n)}</span><b>${sm(v)}</b></div>`).join("") : `<div class="empty">Продаж пока нет</div>`}</div>
     <div class="card"><b style="font-size:19px">Баллы и бонусы</b>
@@ -4973,22 +6037,60 @@ function shopHome() {
       <div class="kv"><span>➖ Оплачено баллами</span><b>${sm(S.points_spent)}</b></div>
       <div class="kv"><span>🎁 Бонусы</span><b>${sm(S.bonus)}</b></div></div>` + reconCard() + dateBar();
   bindPointChips("hp"); bindDateBar(); bindSourceSwitch("hs"); bindRecon();
+  if ($("hm-debts")) $("hm-debts").onclick = () => { shopTab = "menu"; shopSub = "debts"; shopNav(); renderShop(); window.scrollTo(0, 0); };
+}
+/* График продаж по дням (если выбран период) — столбики с датами */
+function shopDayChart(days) {
+  const max = Math.max(1, ...days.map(d => d[1])), wd = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+  const show = days.length > 14 ? days.filter((d, i) => i % Math.ceil(days.length / 10) === 0 || i === days.length - 1) : days;
+  return `<div class="bars" style="gap:${days.length > 14 ? 2 : 6}px">${days.map(([d, v]) => `<div title="${d}: ${sm(v)}" style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
+    <div class="bars-x">${show.map(([d]) => { const t = new Date(d.slice(6) + "-" + d.slice(3, 5) + "-" + d.slice(0, 2));
+      return `<span style="text-align:center">${days.length <= 14 ? wd[t.getDay()] + "<br>" : ""}${d.slice(0, 5)}</span>`; }).join("")}</div>`;
 }
 /* --- продажа: 1) сумма --- */
 function shopSell() {
   if (cart.step === "details") return sellDetails();
   if (cart.step === "pay") return sellPay();
+  if (cart.step === "client") return sellClient();
   $("sh-title").textContent = "Корзина";
   const head = $("sh-head-btn"); head.style.visibility = shopS.drafts.length ? "visible" : "hidden";
   head.textContent = "⏸"; head.title = "Отложенные"; head.onclick = () => { shopTab = "menu"; shopSub = "drafts"; loadShop(); };
   const total = cartTotal();
-  $("shop-body").innerHTML = `<div class="card">
+  if (!cart.items) cart.items = [];
+  const tabs = `<div class="seg" style="margin-bottom:10px"><button data-cv="pad" class="${cart.view !== "cart" ? "on" : ""}">Ввод суммы</button>
+    <button data-cv="cart" class="${cart.view === "cart" ? "on" : ""}">Корзина${cartCount() ? " · " + cartCount() : ""}</button></div>`;
+  const foot = `<div style="display:grid;grid-template-columns:64px 1fr;gap:8px">
+    <button class="btn btn-soft" style="border-radius:20px;font-size:22px" id="pad-find" title="Каталог">🔍</button>
+    <button class="btn btn-main" style="padding:18px;border-radius:20px;font-size:17px" id="pad-next" ${total ? "" : "disabled"}>
+      ${total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"}</button></div>`;
+  const bindFoot = () => {
+    document.querySelectorAll("[data-cv]").forEach(b => b.onclick = () => { cart.view = b.dataset.cv; shopSell(); });
+    $("pad-find").onclick = () => { shopTab = "catalog"; loadShop(); };
+    $("pad-next").onclick = () => { cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
+  };
+  if (cart.view === "cart") {
+    const free = [...cart.parts, ...(snum(cart.amount) ? [snum(cart.amount)] : [])];
+    $("shop-body").innerHTML = tabs + `<div class="card">${cart.items.length || free.length ? `
+      ${cart.items.map((x, i) => `<div class="cat-row">${catImg(x)}<div class="cat-info"><b>${esc(x.name)}</b>
+          <div class="cat-price">${sm(x.price)} UZS${x.qty > 1 ? ` × ${x.qty} = ${sm(x.price * x.qty)}` : ""}</div>
+          <div class="hint" style="font-size:12px">${esc([x.sku, x.barcode].filter(Boolean).join(" / "))}</div></div>
+        <div class="qty"><button data-qm="${i}">−</button><span>${x.qty}</span><button data-qp="${i}">+</button></div></div>`).join("")}
+      ${free.map(v => `<div class="cat-row"><div class="cat-img">💵</div><div class="cat-info"><b>Произвольная сумма</b><div class="cat-price">${sm(v)} UZS</div></div></div>`).join("")}
+      <button class="link" style="margin-top:10px;color:#f87171" id="cart-clear">🗑 Очистить корзину</button>`
+      : `<div class="empty" style="padding:40px 10px"><div style="font-size:44px;opacity:.5">▥</div><b>В корзине ничего нет</b>
+        <div class="hint" style="margin-top:6px">Найдите товар в каталоге (🔍) или введите сумму</div></div>`}</div>` + foot;
+    document.querySelectorAll("[data-qp]").forEach(b => b.onclick = () => { cart.items[+b.dataset.qp].qty++; shopSell(); });
+    document.querySelectorAll("[data-qm]").forEach(b => b.onclick = () => { const it = cart.items[+b.dataset.qm];
+      if (it.qty > 1) it.qty--; else cart.items.splice(+b.dataset.qm, 1); shopSell(); });
+    if ($("cart-clear")) $("cart-clear").onclick = () => tg.showConfirm("Очистить корзину?", ok => { if (ok) { cart.items = []; cart.parts = []; cart.amount = ""; shopSell(); } });
+    return bindFoot();
+  }
+  $("shop-body").innerHTML = tabs + `<div class="card">
       <div class="pad-sum">${sm(snum(cart.amount))} <small>UZS</small></div>
       <div class="pad-parts">${cart.parts.length ? cart.parts.map(sm).join(" + ") + " + … = " + sm(total) : (shopS.drafts.length ? `⏸ отложенных: ${shopS.drafts.length}` : "&nbsp;")}</div>
       <div class="numpad">${["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0", "⌫"].map(k =>
-        `<button data-k="${k}" class="${k === "+" || k === "⌫" ? "fn" : ""}">${k}</button>`).join("")}</div></div>
-    <button class="btn btn-main" style="width:100%;padding:18px;border-radius:20px;font-size:17px" id="pad-next" ${total ? "" : "disabled"}>
-      ${total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"}</button>`;
+        `<button data-k="${k}" class="${k === "+" || k === "⌫" ? "fn" : ""}">${k}</button>`).join("")}</div>
+      ${cart.items.length ? `<div class="hint" style="text-align:center;font-size:13px;margin-top:10px">🛒 товары: ${cart.items.length} на ${sm(cartItemsSum())} UZS</div>` : ""}</div>` + foot;
   document.querySelectorAll("[data-k]").forEach(b => b.onclick = () => {
     const k = b.dataset.k;
     if (k === "⌫") { if (cart.amount) cart.amount = cart.amount.slice(0, -1); else if (cart.parts.length) cart.amount = String(cart.parts.pop()); }
@@ -4997,7 +6099,58 @@ function shopSell() {
     if (tg.HapticFeedback && tg.HapticFeedback.selectionChanged) tg.HapticFeedback.selectionChanged();
     shopSell();
   });
-  $("pad-next").onclick = () => { cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
+  bindFoot();
+}
+/* --- каталог товаров (копия BILLZ) --- */
+let catQ = "", catOnly = "all", catRes = null, catTimer = null;
+const catImg = x => x.image ? `<img class="cat-img" src="${esc(x.image)}" loading="lazy" onerror="this.outerHTML='<div class=cat-img>💍</div>'">` : `<div class="cat-img">💍</div>`;
+async function catLoad(more = false) {
+  const r = await api("/api/shop/catalog", {q: catQ, only: catOnly, offset: more && catRes ? catRes.items.length : 0});
+  const counts = r.counts && r.counts.all !== undefined ? r.counts : (catRes || {}).counts || {};  // счётчики — только без поиска
+  if (more && catRes) { catRes.items = catRes.items.concat(r.items); catRes.more = r.more; } else catRes = Object.assign({}, r, {counts});
+  return r;
+}
+function shopCatalog(fresh = true) {
+  $("sh-title").textContent = "Каталог";
+  if (fresh) { $("shop-body").innerHTML = `<div class="card empty">Загрузка…</div>`; catLoad().then(() => shopCatalog(false)).catch(e => toast(e.message)); return; }
+  const S = catRes, st = S.status || {}, owner = shopS.me.role === "owner", canSell = shopS.me.perms.includes("sell"), cnt = S.counts || {};
+  const sync = st.running ? `<div class="card"><b>📦 Загрузка каталога из BILLZ…</b><div class="hint" style="font-size:13px;margin-top:4px">
+      ${sm(st.loaded)}${st.total ? " из " + sm(st.total) : ""} товаров. Идёт в фоне — можно работать.</div></div>`
+    : st.error ? `<div class="card"><b>⚠️ Загрузка каталога остановилась</b><div class="hint" style="font-size:12.5px;margin-top:4px">${esc(st.error)}</div>
+      ${owner ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="cat-sync">Продолжить загрузку</button>` : ""}</div>` : "";
+  const empty = !S.items.length && !catQ && catOnly === "all";
+  $("shop-body").innerHTML = sync + (empty && !st.running ? `<div class="card"><b>📦 Каталог пока пуст</b>
+      <div class="hint" style="font-size:13px;margin:6px 0 10px">Товары копируются из BILLZ к нам — один раз полностью (долго: товаров много, идёт в фоне), потом раз в час только изменения.</div>
+      ${owner ? `<button class="btn btn-main" style="width:100%" id="cat-sync">Загрузить каталог из BILLZ</button>` : `<div class="hint">Загрузку запускает владелец.</div>`}</div>` : `
+    <div class="chips" style="margin-bottom:10px">${[["all", "Все" + (cnt.all !== undefined ? " (" + sm(cnt.all) + ")" : "")], ["stock", "В наличии" + (cnt.stock !== undefined ? " (" + sm(cnt.stock) + ")" : "")], ["empty", "Нет в наличии"]]
+      .map(([k, t]) => `<button class="${catOnly === k ? "on" : ""}" data-co="${k}">${t}</button>`).join("")}</div>
+    <input id="cat-q" placeholder="🔎 Поиск: название, артикул, штрихкод" value="${esc(catQ)}" autocomplete="off" style="margin-bottom:10px">
+    <div class="card">${S.items.length ? S.items.map((x, i) => `<div class="cat-row" data-ci="${i}">${catImg(x)}<div class="cat-info"><b>${esc(x.name)}</b>
+        <div class="cat-price">${sm(x.price)} UZS</div>
+        <div class="hint" style="font-size:12px">${x.stock > 0 ? sm(x.stock) + " " + esc(x.unit) : "нет в наличии"}${x.sku ? " / " + esc(x.sku) : ""}${x.barcode ? " / " + esc(x.barcode) : ""}</div></div>
+        ${canSell ? `<button class="cat-add" data-ca="${i}">＋</button>` : ""}</div>`).join("")
+      : `<div class="empty">Ничего не найдено</div>`}
+      ${S.more ? `<button class="btn btn-soft" style="width:100%;margin-top:10px" id="cat-more">Показать ещё</button>` : ""}</div>
+    ${cartCount() && canSell ? `<button class="btn btn-main cat-cart" id="cat-cart">🛒 Корзина · ${sm(cartTotal())} UZS</button>` : ""}`);
+  if ($("cat-sync")) $("cat-sync").onclick = () => api("/api/shop/settings", {action: "catalog_sync"}).then(r => { toast(r.msg); setTimeout(() => shopCatalog(), 1500); }).catch(e => toast(e.message));
+  document.querySelectorAll("[data-co]").forEach(b => b.onclick = () => { catOnly = b.dataset.co; shopCatalog(); });
+  const q = $("cat-q");
+  if (q) {
+    q.oninput = () => { clearTimeout(catTimer); catTimer = setTimeout(() => { catQ = q.value.trim(); catLoad().then(() => { shopCatalog(false); const n = $("cat-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 400); };
+    q.onkeydown = e => { if (e.key !== "Enter") return;  // сканер штрихкода «печатает» код и жмёт Enter — сразу в корзину
+      clearTimeout(catTimer); catQ = q.value.trim();
+      catLoad().then(r => { if (r.exact && r.items.length && canSell) { catAdd(r.items[0]); catQ = ""; } shopCatalog(false); const n = $("cat-q"); n.focus(); }); };
+  }
+  document.querySelectorAll("[data-ca]").forEach(b => b.onclick = e => { e.stopPropagation(); catAdd(S.items[+b.dataset.ca]); shopCatalog(false); });
+  if ($("cat-more")) $("cat-more").onclick = () => catLoad(true).then(() => shopCatalog(false));
+  if ($("cat-cart")) $("cat-cart").onclick = () => { shopTab = "sell"; cart.view = "cart"; cart.step = "amount"; loadShop(); };
+}
+function catAdd(x) {
+  if (!cart.items) cart.items = [];
+  const it = cart.items.find(y => y.id === x.id);
+  if (it) it.qty++; else cart.items.push({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: 1, image: x.image});
+  if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+  toast(`🛒 ${x.name} — в корзине`);
 }
 /* --- продажа: 2) детали --- */
 function sellDetails() {
@@ -5014,9 +6167,14 @@ function sellDetails() {
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
     ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "")}
-    ${S.me.role === "owner" ? row("sd-point", "📍", "Точка", esc(((S.points.find(p => p.id === +cart.point_id) || {}).title) || ""), cart.point_id ? "Изменить ›" : "Выбрать ›") : ""}
+    ${c && c.debt ? `<div class="card" id="sd-debt" style="border:1px solid rgba(255,69,58,.55);background:rgba(255,69,58,.12)">
+      <div style="display:flex;gap:12px;align-items:flex-start"><span style="font-size:24px">⚠️</span><div style="flex:1">
+      <b style="color:var(--red)">У клиента долг ${sm(c.debt.left)} UZS</b>
+      <div class="hint" style="font-size:13px;margin-top:3px">${c.debt.n} ${c.debt.n === 1 ? "покупка" : c.debt.n < 5 ? "покупки" : "покупок"} в долг · ${c.debt.overdue_days ? `<b style="color:var(--red)">просрочен на ${c.debt.overdue_days} дн.</b> (срок ${c.debt.due})` : "срок " + c.debt.due}</div></div></div>
+      ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
     ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
-    ${row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
+    ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
+    ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
     ${c && c.points ? row("sd-spend", "🎁", "Оплатить баллами", snum(cart.spend) ? `−${sm(cart.spend)} из ${sm(c.points)}` : `доступно ${sm(c.points)}`, snum(cart.spend) ? "Изменить ›" : "Списать ›") : ""}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
       <span id="sd-loy-v">${cart.loyalty_on ? `+${sm(loy)}${cart.loyalty_mode === "pct" ? ` (${cart.loyalty_value}%)` : ""} — изменить` : "не начислять"}</span></span>
@@ -5027,9 +6185,24 @@ function sellDetails() {
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
     <div class="bottom-bar"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
   $("sd-client").onclick = clientSheet;
-  if ($("sd-point")) $("sd-point").onclick = () => pickSheet("📍 Точка", S.points.filter(p => p.active).map(p => [p.id, p.title]), v => { cart.point_id = +v; });
-  $("sd-seller").onclick = () => pickSheet("🧑‍💼 Продавец", S.sellers.filter(x => !cart.point_id && !S.me.point_id || !x.point_id || x.point_id === (+cart.point_id || S.me.point_id)).map(x => [x.id, x.name]), v => { cart.seller_id = +v; });
-  $("sd-disc").onclick = () => valueSheet("％ Скидка", "discount_mode", "discount_value", true);
+  if ($("sd-repay")) $("sd-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt.left, title: c.name || c.phone}, async () => {
+    try { const k = await api("/api/shop/client", {phone: c.phone}); cart.client = k; } catch (e) {}
+    if (cart.step === "details") sellDetails(); });
+  $("sd-seller").onclick = () => pickSheet("🧑‍💼 Продавец", S.sellers.filter(x => !S.me.point_id || !x.point_id || x.point_id === S.me.point_id).map(x => [x.id, x.name]), v => { cart.seller_id = +v; });
+  if ($("sd-disc")) $("sd-disc").onclick = () => valueSheet("％ Скидка", "discount_mode", "discount_value", true);
+  $("sd-promo").onclick = () => {
+    if (cart.promo) { cart.promo = null; cart.discount_mode = "sum"; cart.discount_value = 0; return sellDetails(); }
+    invSheet(`<div style="text-align:center;font-size:40px">🏷</div><h3 style="text-align:center">Промокод</h3>
+      <input id="pr-code" placeholder="Введите промокод" autocomplete="off" autocapitalize="characters" style="text-transform:uppercase">${sheetBtns("Применить")}`);
+    setTimeout(() => $("pr-code").focus(), 100);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = async () => {
+      let r; try { r = await api("/api/shop/promo", {action: "check", code: $("pr-code").value}); } catch (e) { return toast(e.message); }
+      if (!r.ok) return toast(r.msg);
+      cart.promo = r.promo; cart.discount_mode = r.promo.mode; cart.discount_value = r.promo.value;
+      invSheetClose(); toast(`🏷 Промокод ${r.promo.code} применён`); sellDetails();
+    };
+  };
   if ($("sd-spend")) $("sd-spend").onclick = () => {
     const max = Math.min(c.points, Math.floor(toPay * S.settings.spend_limit_pct / 100));
     invSheet(`<h3>🎁 Оплатить баллами</h3><div class="hint" style="font-size:13px;margin:-6px 0 10px">Доступно ${sm(c.points)} · максимум ${sm(max)} (${S.settings.spend_limit_pct}% покупки)</div>
@@ -5041,7 +6214,7 @@ function sellDetails() {
   $("sd-loy").onchange = e => { cart.loyalty_on = e.target.checked; sellDetails(); };
   $("sd-loy-v").onclick = () => cart.loyalty_on && valueSheet("⭐ Баллы лояльности", "loyalty_mode", "loyalty_value", true);
   $("sd-bonus").onclick = () => valueSheet("🎀 Бонус", "bonus_mode", "bonus_value", true,
-    "При оплате Uzum Nasiya / рассрочкой бонус замораживается на 6 месяцев, иначе сразу становится баллами.");
+    "Обычный бонус сразу становится баллами. Замороженный бонус вводится на экране оплаты при Uzum Nasiya, Variant, Iman, Anor Bank.");
   $("sd-exch").onchange = e => { cart.exchange = e.target.checked; };
   $("sd-note").onclick = () => { invSheet(`<h3>📝 Заметка</h3><textarea id="sv-note" rows="4" maxlength="300">${esc(cart.note)}</textarea>${sheetBtns("Готово")}`);
     $("is-cancel").onclick = invSheetClose; $("is-ok").onclick = () => { cart.note = $("sv-note").value.trim(); invSheetClose(); sellDetails(); }; };
@@ -5049,7 +6222,6 @@ function sellDetails() {
   $("sd-pay").onclick = () => {
     if (!cart.client) return clientSheet();
     if (!cart.seller_id) return toast("Выберите продавца");
-    if (S.me.role === "owner" && !cart.point_id) return toast("Выберите точку");
     cart.step = "pay"; shopSell(); window.scrollTo(0, 0);
   };
 }
@@ -5062,52 +6234,58 @@ function pickSheet(title, list, onPick) {
 function valueSheet(title, modeKey, valKey, allowPct, hint) {
   invSheet(`<h3>${title}</h3>${hint ? `<div class="hint" style="font-size:12.5px;margin:-6px 0 10px">${hint}</div>` : ""}
     <div class="seg" style="margin-bottom:10px"><button data-vm="sum" class="${cart[modeKey] !== "pct" ? "on" : ""}">Сумма</button>${allowPct ? `<button data-vm="pct" class="${cart[modeKey] === "pct" ? "on" : ""}">% от покупки</button>` : ""}</div>
-    <input id="sv-v" inputmode="decimal" value="${snum(cart[valKey]) || ""}" placeholder="0">${sheetBtns("Готово")}`);
+    <input id="sv-v" inputmode="decimal" value="${snum(cart[valKey]) || ""}" placeholder="0">
+    ${modeKey === "discount_mode" ? `<div class="quick" style="margin:0 0 10px">${[15, 30, 50, 75].map(v => `<button data-qd="${v}">${v}%</button>`).join("")}</div>` : ""}${sheetBtns("Готово")}`);
   let mode = cart[modeKey] === "pct" ? "pct" : "sum";
+  document.querySelectorAll("[data-qd]").forEach(b => b.onclick = () => { mode = "pct"; $("sv-v").value = b.dataset.qd;
+    document.querySelectorAll("[data-vm]").forEach(x => x.classList.toggle("on", x.dataset.vm === "pct")); });
   document.querySelectorAll("[data-vm]").forEach(b => b.onclick = () => { mode = b.dataset.vm; document.querySelectorAll("[data-vm]").forEach(x => x.classList.toggle("on", x === b)); });
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = () => { const v = snum($("sv-v").value); if (mode === "pct" && v > 100) return toast("Не больше 100%");
     cart[modeKey] = mode; cart[valKey] = v; invSheetClose(); sellDetails(); };
 }
-function clientSheet() {
-  invSheet(`<h3>👤 Клиент</h3>
-    <input id="cs-q" placeholder="Номер (часть) или имя / фамилия" autocomplete="off" value="" style="margin-bottom:6px">
-    <div class="hint" style="font-size:12px;margin-bottom:8px">Например: <b>4567</b>, <b>90 123</b>, <b>Malika</b>, <b>Karimova</b></div>
-    <div id="cs-res" style="max-height:52vh;overflow-y:auto"></div>
-    <button class="btn btn-soft" style="width:100%;margin-top:8px" id="is-cancel">Отмена</button>`);
-  $("is-cancel").onclick = invSheetClose;
-  const SRC = {erp: "🧾", bot: "🤖", store: "🏪"};
+/* Выбор клиента в продаже — отдельный экран, как в iPhone: поиск, «Добавить нового клиента», последние клиенты */
+let csRecent = null;
+function clientSheet() { cart.step = "client"; window.scrollTo(0, 0); sellClient(); }
+function sellClient() {
+  $("sh-title").textContent = "Клиент";
+  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { cart.step = "details"; shopSell(); };
+  $("shop-body").innerHTML = `<div class="cs-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
+      <input id="cs-q" placeholder="Имя или номер клиента" autocomplete="off" inputmode="search"></div>
+    <button class="cs-add" id="cs-add"><span>＋</span>Добавить нового клиента</button>
+    <div class="cs-cap" id="cs-cap">Недавние клиенты</div>
+    <div class="card cs-list" id="cs-res"><div class="empty">Загрузка...</div></div>`;
+  const draw = (items, q) => {
+    const digits = (q || "").replace(/\D/g, "");
+    $("cs-cap").textContent = q ? (items.length ? "Найдено" : "") : "Недавние клиенты";
+    $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
+        <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
+        <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${esc(x.phone)}</span></span>
+        ${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<span class="cs-chev">›</span></button>`).join("")
+      : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
+    document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
+  };
   const pick = async phone => {
     let c; try { c = await api("/api/shop/client", {phone}); } catch (e) { return toast(e.message); }
     if (c.error) return toast(c.error);
-    $("cs-res").innerHTML = `<div class="cl-card"><b>${esc(c.name || "Новый клиент")}</b> ${c.in_bot ? '<span class="badge">в боте</span>' : ""}${c.tier ? `<span class="badge">${esc(c.tier)}</span>` : ""}
-      <div class="hint" style="font-size:12.5px">${esc(c.phone)} · 🎁 баллы: <b style="color:var(--green)">${sm(c.points)}</b>${c.frozen ? ` · 🧊 ${sm(c.frozen)}` : ""}</div>
-      ${!c.found ? `<input id="cs-name" maxlength="80" placeholder="Имя и фамилия" value="${esc(c.name || "")}" style="margin:8px 0 0">` : ""}
-      ${c.note ? `<div class="hint" style="font-size:12px;margin-top:4px">📝 ${esc(c.note)}</div>` : ""}</div>
-      <button class="btn btn-main" style="width:100%" id="cs-ok">Выбрать клиента</button>`;
-    $("cs-ok").onclick = () => { if (!c.found) c.name = ($("cs-name").value || "").trim() || c.name;
-      cart.client = c; if (snum(cart.spend) > c.points) cart.spend = 0; invSheetClose(); sellDetails(); };
+    if (!c.found) return clientEdit(Object.assign(c, {id: null}), {sale: true});  // есть в боте / в магазине, в ERP ещё нет
+    choose(c);
   };
+  const choose = c => { cart.client = c; if (snum(cart.spend) > c.points) cart.spend = 0; cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
   let t = null, seq = 0;
   const search = async () => {
     const q = $("cs-q").value.trim(), digits = q.replace(/\D/g, ""), my = ++seq;
-    if (digits.length < 3 && q.replace(/[\d\s+()-]/g, "").length < 2) { $("cs-res").innerHTML = ""; return; }
+    if (digits.length < 3 && q.replace(/[\d\s+()-]/g, "").length < 2) return draw(csRecent || [], "");
     let r; try { r = await api("/api/shop/client", {q}); } catch (e) { return toast(e.message); }
-    if (my !== seq) return;
-    const items = r.items || [], full = digits.length >= 9;
-    const exact = full && items.some(x => x.tail === digits.slice(-9));
-    $("cs-res").innerHTML = items.map(x => `<button class="card row-btn" data-cpick="${esc(x.phone)}" style="padding:12px 14px !important;margin-bottom:8px">
-        <span class="rt"><b style="font-size:15px">${esc(x.name || "Без имени")}</b><span style="color:var(--hint);font-weight:500">${esc(x.phone)} ${x.src.map(k => SRC[k]).join("")}</span></span>
-        ${x.points ? `<span class="ra" style="color:var(--green)">🎁 ${sm(x.points)}</span>` : '<span class="ra">›</span>'}</button>`).join("")
-      + (full && !exact ? `<button class="card row-btn" id="cs-new" style="padding:12px 14px !important"><span class="ri">➕</span><span class="rt"><b style="font-size:15px">Новый клиент</b><span>${esc(digits.length === 9 ? "+998" + digits : "+" + digits)}</span></span></button>` : "")
-      + (!items.length && !full ? `<div class="empty">Никого не нашли. Введите номер полностью, чтобы добавить нового клиента.</div>` : "");
-    document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
-    if ($("cs-new")) $("cs-new").onclick = () => pick(digits);
+    if (my === seq && cart.step === "client") draw(r.items || [], q);
   };
-  $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(search, 300); };
+  $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(search, 250); };
   $("cs-q").onkeydown = e => { if (e.key === "Enter") { clearTimeout(t); search(); } };
-  if (cart.client) { $("cs-q").value = cart.client.phone; search(); }
-  setTimeout(() => $("cs-q").focus(), 100);
+  $("cs-add").onclick = () => { const q = $("cs-q").value.trim(), d = q.replace(/\D/g, "");
+    clientEdit({id: null, phone: d.length >= 9 ? d : "", name: d ? "" : q}, {sale: true}); };
+  if (csRecent) draw(csRecent, "");
+  api("/api/shop/client", {recent: 1}).then(r => { csRecent = r.items || []; if (cart.step === "client" && !$("cs-q").value.trim()) draw(csRecent, ""); }).catch(() => {});
+  if (!IS_APP || !/iPhone|iPad/.test(navigator.userAgent)) setTimeout(() => $("cs-q") && $("cs-q").focus(), 150);
 }
 /* --- продажа: 3) оплата --- */
 function sellPay() {
@@ -5122,8 +6300,16 @@ function sellPay() {
     <div class="card row-btn" style="cursor:default"><span class="rt"><b>Смешанная оплата</b></span>
       <label class="sw"><input type="checkbox" id="sp-mixed" ${cart.mixed ? "checked" : ""}><span></span></label></div>
     <div class="pay-tiles">${types.map(t => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">
-      <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">🧊 бонус заморозится</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
+      <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
+    ${cartNasiya() ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">❄︎</span>
+      <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение</span></span></div>
+      <input id="sp-frz" inputmode="numeric" value="${snum(cart.frozen_bonus) || ""}" placeholder="сумма бонуса, 0 — без бонуса" style="margin:10px 0 0">
+      <div class="f-lbl" style="margin-top:10px">📄 Номер договора</div>
+      <input id="sp-contract" value="${esc(cart.contract || "")}" placeholder="необязательно" autocomplete="off" maxlength="40" style="margin:0"></div>` : ""}
+    ${cartKind("debt") ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">📅</span>
+      <span class="rt"><b>Когда клиент оплатит долг</b><span>клиенту придут напоминания: за 3 дня, за 1 день, в день оплаты и через 5 дней просрочки</span></span></div>
+      <input id="sp-due" type="date" min="${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}" value="${esc(cart.debt_due || "")}" style="margin:10px 0 0"></div>` : ""}
     <div class="to-pay" style="color:${Math.abs(left) < 0.5 && need ? "var(--green)" : "var(--red)"}">${Math.abs(left) < 0.5 ? (need ? "✅ Всё оплачено" : "Оплата баллами") : left > 0 ? "К оплате: " + sm(left) + " UZS" : "Лишние: " + sm(-left) + " UZS"}</div>
     <div class="bottom-bar"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить</button></div>`;
   $("sp-mixed").onchange = e => { cart.mixed = e.target.checked; if (cart.mixed && cart.single) cart.pays = {[cart.single]: need}; if (!cart.mixed) cart.pays = {}; sellPay(); };
@@ -5136,21 +6322,54 @@ function sellPay() {
     sellPay();
   });
   document.querySelectorAll("[data-tamt]").forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { cart.pays[+i.dataset.tamt] = snum(i.value); sellPay(); }; });
+  if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
+  if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
+  if ($("sp-due")) $("sp-due").onchange = e => { cart.debt_due = e.target.value; };
   $("sp-later").onclick = postpone;
-  $("sp-pay").onclick = () => tg.showConfirm(`Провести продажу ${sm(cartToPay())} UZS — ${cart.client.name || cart.client.phone}?`, ok => ok && submitSale());
+  $("sp-pay").onclick = async () => { const b = $("sp-pay"); if (b.disabled) return;
+    if (cartKind("debt") && !cart.debt_due) { toast("📅 Выберите дату, когда клиент оплатит долг"); if ($("sp-due")) $("sp-due").focus(); return; }
+    const dbt = cart.client && cart.client.debt;
+    if (dbt && dbt.overdue_days && !await new Promise(res => tg.showConfirm(`⚠️ У клиента просроченный долг ${sm(dbt.left)} UZS (просрочен на ${dbt.overdue_days} дн.). Всё равно провести продажу?`, res))) return;
+    b.disabled = true; b.textContent = "Провожу…";
+    await submitSale(); if ($("sp-pay")) { $("sp-pay").disabled = false; $("sp-pay").textContent = "Оплатить"; } };
 }
+const cartKind = kind => Object.entries(cart.pays || {}).some(([k, v]) => v !== undefined && ((shopS.pay_types.find(t => t.id === +k) || {}).kind === kind));
+const cartNasiya = () => Object.entries(cart.pays || {}).some(([k, v]) => (v !== undefined) && ((shopS.pay_types.find(t => t.id === +k) || {}).kind === "nasiya"));
 function cartBody() {
-  return {phone: cart.client ? cart.client.phone : "", name: cart.client ? cart.client.name || "" : "", amount: cartTotal(),
+  return {phone: cart.client ? cart.client.phone : "", name: cart.client ? cart.client.name || "" : "", birth: cart.client ? cart.client.birth || "" : "", amount: cartTotal(),
     discount_mode: cart.discount_mode, discount_value: snum(cart.discount_value), seller_id: +cart.seller_id || null,
     point_id: +cart.point_id || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
     loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
-    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id};
+    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", debt_due: cartKind("debt") ? cart.debt_due || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
+    promo: cart.promo ? cart.promo.code : "",
+    items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
+let saleBusy = false;
 async function submitSale() {
-  try { const r = await api("/api/shop/sale", cartBody()); toast(r.msg);
-    if (r.ok) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); cart = newCart(); loadShop(); }
-  } catch (e) { toast(e.message); }
+  if (saleBusy) return; saleBusy = true;  // двойное нажатие не создаст две продажи
+  const info = {amount: cartToPay(), client: cart.client ? (cart.client.name || cart.client.phone) : ""};
+  try { const r = await api("/api/shop/sale", cartBody());
+    if (r.ok) { try { tg.HapticFeedback.notificationOccurred("success"); } catch (e) {} cart = newCart(); loadShop(); saleDone(Object.assign(r, info)); }
+    else toast(r.msg);
+  } catch (e) { toast(e.message); } finally { saleBusy = false; }
+}
+/* Продажа проведена — экран «Готово» как в Apple Store: галочка рисуется, чек скачать / поделиться, «Продолжить» */
+function saleDone(r) {
+  const open = u => { try { if (window.RadiApp && window.RadiApp.openExternal) return window.RadiApp.openExternal(u); } catch (e) {}
+    try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); };
+  invSheet(`<div class="ok-wrap"><div class="ok-halo"></div>
+      <svg class="ok-anim" viewBox="0 0 120 120"><defs><linearGradient id="okg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b79bff"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs>
+        <circle class="okc" cx="60" cy="60" r="52" fill="url(#okg)"/><circle class="okr" cx="60" cy="60" r="56" fill="none" stroke="#c4b5fd" stroke-width="3"/>
+        <path class="okp" d="M38 62l15 15 30-32" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <div class="ok-title">Продажа №${r.id}<br>проведена успешно!</div>
+    <div class="ok-sum">${sm(r.amount)} <small>UZS</small></div>${r.client ? `<div class="ok-cl">${esc(r.client)}</div>` : ""}
+    <div class="ok-tiles"><button class="ok-tile" id="dn-open">${_sv('<path d="M12 4v11m-5-5l5 5 5-5M5 20h14"/>')}<span>Скачать чек</span></button>
+      <button class="ok-tile" id="dn-share">${_sv('<path d="M12 15V4m-4.5 4.5L12 4l4.5 4.5M6 11v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8"/>')}<span>Поделиться чеком</span></button></div>
+    <button class="btn btn-main" style="width:100%;padding:17px;font-size:17px" id="dn-ok">Продолжить</button>`);
+  $("dn-ok").onclick = () => { invSheetClose(); cart.step = "amount"; if (shopTab === "sell") shopSell(); };
+  $("dn-open").onclick = () => r.receipt && open(r.receipt);
+  $("dn-share").onclick = () => r.receipt && open("https://t.me/share/url?url=" + encodeURIComponent(r.receipt) + "&text=" + encodeURIComponent("🧾 Ваш чек RADI & CO. · Chekingiz"));
 }
 async function postpone() {
   if (!cartTotal()) return toast("Введите сумму");
@@ -5164,43 +6383,468 @@ function shopList() {
   const groups = {};
   shopS.sales.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
   $("shop-body").innerHTML = sourceSwitch("ts") + `<div class="card" style="padding:10px 12px"><input id="tx-q" placeholder="🔍 ID, клиент, продавец" value="${esc(shopQ)}" style="margin:0"></div>`
-    + pointChips("tp") + (Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -1 : x.status === "exchange" ? 0 : 1) * (x.amount - (x.discount || 0)), 0))}</span></div>
+    + pointChips("tp") + (Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -(x.amount - (x.discount || 0)) : x.status === "exchange" ? 0 : x.net !== undefined ? x.net : x.amount - (x.discount || 0)), 0))}</span></div>
     <div class="card" style="padding:4px 16px">${list.map(x => `<div class="tx" data-tx="${esc(String(x.id))}">
-      <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : "Продажа"} #${esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
+      <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : x.status === "repay" ? "color:var(--green)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : x.status === "repay" ? "💳 Погашение долга" : "Продажа"} ${x.status === "repay" ? "· продажа №" + esc(String(x.sale_id)) + " от " + esc(x.sale_date.slice(0, 5)) : "#" + esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
       <div class="inv-top" style="margin-top:6px"><b>${x.time}</b><span class="hint" style="font-size:13px"><span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>${esc(x.point || "—")}</span></div>
       <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
-      ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
+      ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${(x.items || []).map(it => `🛍 ${esc(it.name)}${it.sku ? " · " + esc(it.sku) : ""}: <b>${sm(it.price)}${it.qty > 1 ? " × " + it.qty : ""}</b>`).join("<br>")}${(x.items || []).length ? "<br>" : ""}${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
         ${x.points_spent ? `<br>🎁 Баллами: <b>${sm(x.points_spent)}</b>` : ""}${x.discount ? `<br>％ Скидка: <b>${sm(x.discount)}</b> (сумма ${sm(x.amount)})` : ""}
         <br>🧑‍💼 Продавец: <b>${esc(x.seller)}</b> · касса: ${esc(x.cashier)}
-        ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
+        ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.contract ? `<br>📄 Договор: <b>${esc(x.contract)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
         ${x.note ? `<br>📝 ${esc(x.note)}` : ""}</div>` : ""}</div>`).join("")}</div>`).join("")
     : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx; shopList(); });
 }
-/* --- меню --- */
+/* --- меню «Все модули» (как в BILLZ) --- */
+let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debtQ = "", cliQ = "", cliTab = "dash";
+const MOD_SOON = "скоро";
 function shopMenu() {
-  const p = shopS.me.perms;
-  if (shopSub === "bonus") { $("sh-title").textContent = "Бонусы"; backToMenu(); return shopBonus(); }
-  if (shopSub === "set") { $("sh-title").textContent = "Настройки"; backToMenu(); return shopSettings(); }
-  if (shopSub === "drafts") { $("sh-title").textContent = "Отложенные"; backToMenu(); return shopDrafts(); }
-  $("sh-title").textContent = "Меню";
-  const items = [];
-  if (p.includes("sell")) items.push(["drafts", "⏸", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`]);
-  if (p.includes("unfreeze")) items.push(["bonus", "🧊", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`]);
-  if (p.includes("settings")) items.push(["set", "⚙️", "Настройки"]);
-  $("shop-body").innerHTML = `<div class="card"><b style="font-size:19px">🧾 Продажи</b><div class="menu-grid" style="margin-top:12px">
-      ${items.map(([k, i, t]) => `<button class="card" data-mi="${k}"><span>${i}</span>${t}</button>`).join("")}</div></div>
-    ${p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
-      <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : ""}
-    <div class="card"><b>Скоро</b><div class="hint" style="font-size:13px;line-height:1.7;margin-top:4px">📝 Долги и «Ожидаемая прибыль» · 📈 KPI продавцов и старших · ↩️ Возвраты · 🎯 Акции</div></div>`;
-  document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => { shopSub = b.dataset.mi; renderShop(); window.scrollTo(0, 0); });
+  const p = shopS.me.perms, owner = shopS.me.role === "owner" || p.includes("settings");
+  const subs = {bonus: ["Бонусы", shopBonus], set: ["Настройки", shopSettings], drafts: ["Отложенные", shopDrafts],
+    clients: ["Все клиенты", shopClients], client: ["Клиент", shopClient], debts: ["Долги клиентов", shopDebts],
+    "rep-svod": ["Сводный отчёт", () => shopReport("svod")], "rep-clients": ["Отчёт: клиенты", () => shopReport("clients")],
+    "rep-items": ["Продажи по товарам", () => shopReport("items")], "rep-sellers": ["Отчёт: продавцы", () => shopReport("sellers")],
+    slides: ["Слайдер рекламы", shopSlides], companies: ["Компании", shopCompanies], company: ["Компания", shopCompanyPage]};
+  if (shopSub && subs[shopSub]) { $("sh-title").textContent = subs[shopSub][0]; backToMenu(); return subs[shopSub][1](); }
+  $("sh-title").textContent = "Все модули";
+  const btn = (k, t, off) => `<button class="card ${off ? "mod-off" : ""}" data-mi="${k}" ${off ? "disabled" : ""}>${t}${off ? `<small>${MOD_SOON}</small>` : ""}</button>`;
+  const sec = (icon, title, btns) => `<div class="card"><div class="mod-h"><span>${icon}</span><b>${title}</b></div><div class="menu-grid mod-grid">${btns.join("")}</div></div>`;
+  $("shop-body").innerHTML =
+    sec("🛒", "Товары", [btn("go:catalog", "Каталог"), btn("x", "Заказы", 1), btn("x", "Инвентаризация", 1), btn("x", "Трансфер", 1),
+      btn("x", "Переоценка", 1), btn("x", "Списание", 1), btn("x", "Поставщики", 1)])
+    + sec("🧾", "Продажи", [p.includes("sell") ? btn("go:sell", "Новая продажа") : "", btn("go:list", "Транзакции"),
+      p.includes("sell") ? btn("drafts", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`) : ""].filter(Boolean))
+    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов")])
+    + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
+    + ((shopS.me.role === "owner" || p.includes("settings")) ? sec("⚙️", "Управление", [shopS.me.role === "owner" ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
+      p.includes("settings") ? btn("set", "Настройки") : "", p.includes("settings") ? btn("slides", "Слайдер рекламы") : "",
+      shopS.me.role === "owner" ? btn("companies", "Компании и доступы") : ""].filter(Boolean)) : "")
+    + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
+      <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
+  if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
+    <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Ссылка для сотрудников: скачать и установить. Вход — через бот сотрудников или по логину и паролю (Настройки → Сотрудники).</div>
+    <button class="btn btn-soft" style="width:100%" id="mi-apk">Скопировать ссылку</button></div>`);
+  if ($("mi-apk")) $("mi-apk").onclick = () => { const u = location.origin + "/app/radi-erp.apk";
+    try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
+  document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
+    const k = b.dataset.mi; if (k === "x") return;
+    if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; shopGo(); return; }
+    shopSub = k; shopSubPrev = null; renderShop(); window.scrollTo(0, 0); });
   if ($("mi-import")) $("mi-import").onclick = () => { toast("Загружаю из BILLZ…");
     api("/api/shop/settings", {action: "import_billz"}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
 }
-function backToMenu() { const h = $("sh-head-btn"); h.style.visibility = "visible"; h.textContent = "‹"; h.onclick = () => { shopSub = null; renderShop(); }; }
+function backToMenu() { const h = $("sh-head-btn"); h.style.visibility = "visible"; h.textContent = "‹";
+  h.onclick = () => { const back = {company: "companies"}[shopSub];
+    shopSub = back || (shopSub === "client" || shopSub === "companies") && shopSubPrev ? back || shopSubPrev : null; if (!back) shopSubPrev = null;
+    renderShop(); window.scrollTo(0, 0); }; }
+const cpost = body => api("/api/shop/clients", body);
+const openClient = id => { shopSubPrev = shopSub; shopSub = "client"; shopCid = id; cliTab = "dash"; renderShop(); window.scrollTo(0, 0); };
+/* --- Компании (только владелец): список → страница компании: BILLZ, филиалы, сотрудники из RADI TEAM с доступами --- */
+let shopCoPage = null;
+function shopCompanies() {
+  const list = shopS.all_companies || shopS.companies || [];
+  $("shop-body").innerHTML = `<div class="hint" style="font-size:13px;margin:0 4px 10px">У каждой компании свои филиалы, сотрудники с доступами и продажи. Доступы выдаёте только вы.</div>
+    <div class="card cs-list">${list.map(c => `<button class="cs-row" data-cop="${c.id}"><span class="cl-ava">${esc(c.title.trim().slice(0, 1).toUpperCase())}</span>
+      <span class="cs-t"><b>${esc(c.title)}</b><span>${c.id === shopS.company ? "открыта сейчас" : "настроить"}</span></span><span class="cs-chev">›</span></button>`).join("")}</div>
+    <div class="add-row" style="margin-top:12px"><input id="nco" placeholder="Новая компания" style="margin:0"><button class="btn btn-main" id="nco-add">＋</button></div>`;
+  document.querySelectorAll("[data-cop]").forEach(b => b.onclick = () => { shopCoPage = +b.dataset.cop; shopSub = "company"; renderShop(); window.scrollTo(0, 0); });
+  $("nco-add").onclick = () => api("/api/shop/settings", {action: "company", title: $("nco").value})
+    .then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
+}
+async function shopCompanyPage() {
+  const cid = shopCoPage, P = body => api("/api/shop/settings", Object.assign({company_id: cid}, body));
+  let d; try { d = await P({action: "company_get"}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "company" || shopCoPage !== cid) return;
+  $("sh-title").textContent = d.company.title;
+  const opt = (list, cur, empty) => (empty ? `<option value="">${empty}</option>` : "") + list.map(([v, t]) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""}>${esc(t)}</option>`).join("");
+  const done = r => { toast(r.msg); if (r.ok) { shopCompanyPage(); loadShop(true); } };
+  const fail = e => toast(e.message);
+  const ptT = id => (d.points.find(p => p.id === id) || {}).title || "все филиалы";
+  $("shop-body").innerHTML = `
+    <div class="nc-cap">Компания</div>
+    <div class="card nc-sec"><div class="add-row"><input id="cp-title" value="${esc(d.company.title)}" style="margin:0"><button class="btn btn-soft btn-sm" id="cp-save">Сохранить</button></div>
+      ${d.billz_on ? `<div class="card row-btn" style="cursor:default;margin:0;box-shadow:none"><span class="ri">🔄</span><span class="rt"><b>BILLZ подключён</b><span>${d.company.billz ? "копия продаж, точек и каталога идёт сюда" : "сейчас подключён к другой компании"}</span></span>
+        <label class="sw"><input type="checkbox" id="cp-billz" ${d.company.billz ? "checked" : ""}><span></span></label></div>` : ""}</div>
+    <div class="nc-cap">Филиалы</div>
+    <div class="card cs-list">${d.points.map(p => `<button class="cs-row" data-pe="${p.id}"><span class="cs-t"><b>${esc(p.title)}</b><span>${esc(p.address || "")}${p.active ? "" : " · не работает"}</span></span><span class="cs-chev">›</span></button>`).join("")}
+      <button class="cs-row" id="cp-padd"><span class="cs-t"><b style="color:#a78bfa">＋ Добавить филиал</b></span></button></div>
+    <div class="nc-cap">Сотрудники · ${d.staff.length}</div>
+    <div class="card cs-list">${d.staff.map(x => `<button class="cs-row" data-se="${x.id}"><span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
+        <span class="cs-t"><b>${esc(x.name)}</b><span>${esc(d.roles[x.role] || x.role)} · ${esc(ptT(x.point_id))}${x.login ? " · 🔑 " + esc(x.login) : ""}</span></span><span class="cs-chev">›</span></button>`).join("")
+      || `<div class="empty">Сотрудников пока нет</div>`}
+      <button class="cs-row" id="cp-sadd"><span class="cs-t"><b style="color:#a78bfa">＋ Добавить сотрудника из RADI TEAM</b></span></button></div>`;
+  $("cp-save").onclick = () => api("/api/shop/settings", {action: "company", id: cid, title: $("cp-title").value}).then(r => { done(r); }).catch(fail);
+  if ($("cp-billz")) $("cp-billz").onchange = e => tg.showConfirm(e.target.checked ? `Подключить BILLZ к «${d.company.title}»? Копия продаж, точек и каталога пойдёт в эту компанию.` : "Отключить BILLZ от этой компании?",
+    ok => ok ? api("/api/shop/settings", {action: "billz_company", id: e.target.checked ? cid : 0}).then(done).catch(fail) : shopCompanyPage());
+  const pointSheet = p => { invSheet(`<h3>${p ? "Филиал" : "Новый филиал"}</h3><div class="f-lbl">Название</div><input id="pe-t" value="${esc(p ? p.title : "")}">
+      <div class="f-lbl">Адрес</div><input id="pe-a" value="${esc(p ? p.address || "" : "")}">
+      ${p ? `<label class="chk"><input type="checkbox" id="pe-on" ${p.active ? "checked" : ""}>работает</label>` : ""}${sheetBtns("Сохранить")}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = () => P({action: "point", id: p ? p.id : null, title: $("pe-t").value, address: $("pe-a").value, active: p ? $("pe-on").checked : true})
+      .then(r => { if (r.ok) invSheetClose(); done(r); }).catch(fail); };
+  document.querySelectorAll("[data-pe]").forEach(b => b.onclick = () => pointSheet(d.points.find(p => p.id === +b.dataset.pe)));
+  $("cp-padd").onclick = () => pointSheet(null);
+  const staffSheet = x => {
+    invSheet(`<h3>${esc(x.name)}</h3>
+      <div class="f-lbl">Роль</div><select id="se-role">${opt(Object.entries(d.roles).filter(([k]) => k !== "owner"), x.role === "none" ? "cashier" : x.role)}</select>
+      <div class="f-lbl">Филиал</div><select id="se-point">${opt(d.points.filter(p => p.active).map(p => [p.id, p.title]), x.point_id, "— все филиалы —")}</select>
+      <div class="two"><div><div class="f-lbl">KPI, %</div><input id="se-kpi" inputmode="decimal" value="${x.kpi_pct || 0}"></div>
+        <div><div class="f-lbl">KPI старшего, %</div><input id="se-spct" inputmode="decimal" value="${x.senior_pct || 0}"></div></div>
+      <div class="f-lbl">Старший</div><select id="se-sen">${opt(d.staff.filter(y => y.id !== x.id).map(y => [y.id, y.name]), x.senior_id, "— без старшего —")}</select>
+      <div class="f-lbl">Доступы</div><div class="perm-chk">${Object.entries(d.perm_titles).map(([k, t]) => `<label><input type="checkbox" data-sp value="${k}" ${(x.perms || []).includes(k) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
+      <div class="f-lbl">🔑 Вход в RADI ERP по логину и паролю${x.login ? " · сейчас: " + esc(x.login) : ""}</div>
+      <div class="two"><input id="se-login" value="${esc(x.login || "")}" placeholder="логин" autocapitalize="none" style="margin:0"><input id="se-pass" placeholder="${x.login ? "новый пароль" : "пароль (от 6)"}" autocomplete="off" style="margin:0"></div>
+      ${sheetBtns("Сохранить")}
+      ${x.role !== "none" ? `<button class="btn btn-soft" style="width:100%;margin-top:8px;color:var(--red)" id="se-del">Убрать из компании</button>` : ""}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = async () => {
+      try {
+        const r = await P({action: "staff", user_id: x.id, role: $("se-role").value, point_id: $("se-point").value, kpi_pct: $("se-kpi").value,
+          senior_id: $("se-sen").value, senior_pct: $("se-spct").value, perms: [...document.querySelectorAll("[data-sp]:checked")].map(i => i.value)});
+        if (!r.ok) return toast(r.msg);
+        const lg = $("se-login").value.trim(), pw = $("se-pass").value;
+        if (lg !== (x.login || "") || pw) { const l = await api("/api/shop/settings", {action: "login", user_id: x.id, login: lg, password: pw}); if (!l.ok) return toast(l.msg); }
+        invSheetClose(); done(r);
+      } catch (e) { fail(e); } };
+    if ($("se-del")) $("se-del").onclick = () => tg.showConfirm(`Убрать ${x.name} из «${d.company.title}»? Доступ к этой компании закроется.`, ok => ok &&
+      P({action: "staff", user_id: x.id, role: "none"}).then(r => { invSheetClose(); done(r); }).catch(fail));
+  };
+  document.querySelectorAll("[data-se]").forEach(b => b.onclick = () => staffSheet(d.staff.find(x => x.id === +b.dataset.se)));
+  $("cp-sadd").onclick = () => { const have = new Set(d.staff.map(x => x.id)), free = d.team.filter(t => !have.has(t.id));
+    if (!free.length) return toast("Все сотрудники RADI TEAM уже в этой компании");
+    invSheet(`<h3>👥 Сотрудник из RADI TEAM</h3>${free.map(t => `<button class="card row-btn" data-tm="${t.id}" style="padding:14px 16px !important"><span class="rt"><b style="font-size:15px">${esc(t.name)}</b><span>${esc(t.role || "")}</span></span></button>`).join("")}
+      <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+    $("is-cancel").onclick = invSheetClose;
+    document.querySelectorAll("[data-tm]").forEach(b => b.onclick = () => { const t = d.team.find(y => y.id === +b.dataset.tm);
+      staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
+}
+/* --- все клиенты --- */
+let cliMine = false;
+async function shopClients(more) {
+  const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
+  if (!more) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск клиентов: имя или номер" value="${esc(cliQ)}" style="margin:0"></div>
+    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
+  let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
+  if (shopSub !== "clients") return;
+  if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
+    <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
+  document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
+  const html = r.items.map(x => `<div class="tx" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+      <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
+        <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
+      ${x.manager && !cliMine ? `<div class="hint" style="font-size:12px;margin-top:3px">👤 ${esc(x.manager)}</div>` : ""}
+      ${x.debt ? `<div style="margin-top:6px"><span class="pill" style="color:var(--red)">📝 долг ${sm(x.debt)}</span>${x.points ? ` <span class="pill">🎁 ${sm(x.points)}</span>` : ""}</div>` : x.points ? `<div style="margin-top:6px"><span class="pill">🎁 ${sm(x.points)}</span></div>` : ""}</div>`).join("");
+  const list = $("cl-list");
+  if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div><div class="card" style="padding:4px 16px" id="cl-rows">${html || '<div class="empty">Никого не нашли</div>'}</div>`;
+  else $("cl-rows").insertAdjacentHTML("beforeend", html);
+  if ($("cl-more")) $("cl-more").remove();
+  if (r.more) list.insertAdjacentHTML("beforeend", `<button class="btn btn-soft" style="width:100%" id="cl-more">Показать ещё</button>`);
+  if ($("cl-more")) $("cl-more").onclick = () => shopClients(true);
+  document.querySelectorAll("[data-cid]").forEach(b => b.onclick = () => openClient(+b.dataset.cid));
+  if (!more) {
+    let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim();
+      shopClients().then(() => { const q = $("cl-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
+    if ($("cl-new")) $("cl-new").onclick = () => clientForm(null);
+  }
+}
+/* Дата рождения — колёсики как на iPhone: день · месяц · год */
+const WMONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const birthText = v => v ? v.split("-").reverse().join(".") : "";
+function wheelDate(cur, cb) {
+  const Y = new Date().getFullYear(), years = []; for (let y = Y - 5; y >= 1930; y--) years.push(y);
+  const p = /^\d{4}-\d{2}-\d{2}$/.test(cur || "") ? cur.split("-").map(Number) : [2000, 1, 1];
+  const cols = [[...Array(31)].map((_, i) => i + 1), WMONTHS, years];
+  const init = [p[2] - 1, p[1] - 1, Math.max(0, years.indexOf(p[0]))];
+  invSheet(`<h3 style="text-align:center">🎂 Дата рождения</h3>
+    <div class="wheel">${cols.map((list, k) => `<div class="wcol" data-w="${k}"><div class="wpad"></div>${list.map(x => `<div class="wit">${x}</div>`).join("")}<div class="wpad"></div></div>`).join("")}<div class="wsel"></div></div>
+    <div class="hint" style="text-align:center;font-size:12.5px;margin:8px 0 4px" id="w-txt"></div>${sheetBtns("Готово")}`);
+  const H = 44, el = [...document.querySelectorAll(".wcol")], idx = k => Math.max(0, Math.min(cols[k].length - 1, Math.round(el[k].scrollTop / H)));
+  const val = () => { const y = years[idx(2)], mo = idx(1) + 1, dim = new Date(y, mo, 0).getDate(), d = Math.min(idx(0) + 1, dim);
+    return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`; };
+  const paint = () => { el.forEach((c, k) => { const i = idx(k); [...c.querySelectorAll(".wit")].forEach((x, j) => x.classList.toggle("on", j === i)); });
+    $("w-txt").textContent = birthText(val()); };
+  el.forEach((c, k) => { c.scrollTop = init[k] * H; let t = null;
+    c.onscroll = () => { paint(); clearTimeout(t); t = setTimeout(() => { if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); }, 80); }; });
+  setTimeout(() => { el.forEach((c, k) => c.scrollTop = init[k] * H); paint(); }, 30);
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const v = val(); invSheetClose(); cb(v); };
+}
+/* Новый клиент / данные клиента — отдельный экран: Основные (имя, фамилия, номер, ещё один номер) и Дополнительно
+   (день рождения — обязательно, пол, заметка). opt.sale — из продажи: после сохранения клиент сразу выбран. */
+let cfOpen = false;
+function clientForm(c) { clientEdit(c, {}); }
+const TIER_E = {bronza: "🥉", silver: "🥈", gold: "🥇"};
+function tierSheet(c) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
+  invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
+    ${c.tiers.map(t => `<button class="card row-btn" data-tr="${t.key}" style="padding:14px 16px !important">
+      <span class="rt"><b style="font-size:15px">${t.emoji} ${esc(t.title)}</b></span>${t.key === c.tier.key ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  document.querySelectorAll("[data-tr]").forEach(b => b.onclick = () => { invSheetClose(); if (b.dataset.tr === c.tier.key) return;
+    cpost({action: "tier", id: c.id, tier: b.dataset.tr}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); });
+}
+function managerSheet(cur, onPick) {
+  const list = (shopS.staff || []).filter(x => x.role && x.role !== "none");
+  invSheet(`<h3>👤 Менеджер клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Менеджер видит всех своих клиентов в «Клиенты → Мои клиенты».</div>
+    ${[[0, "— без менеджера —"], ...list.map(x => [x.id, x.name])].map(([v, t]) => `<button class="card row-btn" data-mg="${v}" style="padding:14px 16px !important">
+      <span class="rt"><b style="font-size:15px">${esc(t)}</b></span>${+v === +(cur || 0) ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  document.querySelectorAll("[data-mg]").forEach(b => b.onclick = () => { invSheetClose(); onPick(+b.dataset.mg); });
+}
+function clientEdit(c, opt, f) {
+  c = c || {id: null}; opt = opt || {}; cfOpen = true;
+  const loc = p => { const d = String(p || "").replace(/\D/g, ""); return d.length === 12 && d.startsWith("998") ? d.slice(3) : d; };
+  if (!f) { const nm = (c.name || "").trim(), i = nm.indexOf(" ");
+    f = {first: i > 0 ? nm.slice(0, i) : nm, last: i > 0 ? nm.slice(i + 1).trim() : "", phone: loc(c.phone), phone2: loc(c.phone2),
+      more: !!c.phone2, birth: c.birth || "", gender: c.gender || "", note: c.note || "", manager_id: c.manager_id || 0}; }
+  const fmt = d => { d = String(d || "").replace(/\D/g, ""); if (d.length > 9) return "+" + d;
+    return [d.slice(0, 2), d.slice(2, 5), d.slice(5, 7), d.slice(7, 9)].filter(Boolean).join(" "); };
+  const full = d => { d = String(d || "").replace(/\D/g, ""); return d.length === 9 ? "+998" + d : d ? "+" + d : ""; };
+  const isNew = !c.id;
+  window.scrollTo(0, 0);
+  $("sh-title").textContent = isNew ? "Новый клиент" : "Данные клиента";
+  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹";
+  const back = () => { cfOpen = false; if (opt.sale) { cart.step = "client"; sellClient(); } else renderShop(); window.scrollTo(0, 0); };
+  head.onclick = back;
+  const ph = (id, v) => `<div class="nc-phone"><span class="nc-cc">🇺🇿 +998</span><input id="${id}" inputmode="tel" value="${esc(fmt(v))}" placeholder="(XX) XXX XX XX"></div>`;
+  $("shop-body").innerHTML = `
+    <div class="nc-cap">Основные</div>
+    <div class="card nc-sec">
+      <div class="nc-grid"><input id="nc-first" maxlength="40" value="${esc(f.first)}" placeholder="Имя"><input id="nc-last" maxlength="40" value="${esc(f.last)}" placeholder="Фамилия"></div>
+      ${ph("nc-phone", f.phone)}
+      ${f.more ? `<div class="nc-two">${ph("nc-phone2", f.phone2)}<button class="nc-x" id="nc-rm" aria-label="Убрать">✕</button></div>`
+        : `<button class="nc-more" id="nc-more"><span>＋</span>Добавить ещё один номер</button>`}
+    </div>
+    <div class="nc-cap">Дополнительно</div>
+    <div class="card nc-sec">
+      <button class="nc-field" id="nc-birth"><span class="${f.birth ? "" : "nc-ph"}">${f.birth ? birthText(f.birth) : "День рождения"}${!f.birth ? ' <i>*</i>' : ""}</span>
+        <span class="nc-cal">${ERP_ICONS.cake}</span></button>
+      <div class="seg nc-seg"><button data-g="m" class="${f.gender === "m" ? "on" : ""}">Мужчина</button><button data-g="f" class="${f.gender === "f" ? "on" : ""}">Женщина</button></div>
+      <textarea id="nc-note" rows="2" placeholder="Заметка: любит серебро, размер 17">${esc(f.note)}</textarea>
+    </div>
+    ${shopS.me.role === "owner" ? `<div class="nc-cap">Менеджер</div><div class="card nc-sec"><button class="nc-field" id="nc-mgr">
+      <span class="${f.manager_id ? "" : "nc-ph"}">👤 ${f.manager_id ? esc(((shopS.staff || []).find(x => x.id === f.manager_id) || {}).name || "—") : "Менеджер (если не выбрать — продавец первой покупки)"}</span><span class="nc-cal">›</span></button></div>` : ""}
+    <div class="bottom-bar"><button class="btn btn-soft" id="nc-cancel">Отменить</button><button class="btn btn-main" id="nc-save">Сохранить</button></div>`;
+  const read = () => Object.assign(f, {first: $("nc-first").value.trim(), last: $("nc-last").value.trim(), phone: $("nc-phone").value.replace(/\D/g, ""),
+    phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note").value});
+  ["nc-phone", "nc-phone2"].forEach(id => { const el = $(id); if (el) el.oninput = () => { const d = el.value.replace(/\D/g, "").slice(0, 12); el.value = fmt(d); }; });
+  if ($("nc-more")) $("nc-more").onclick = () => { read(); f.more = true; clientEdit(c, opt, f); setTimeout(() => $("nc-phone2").focus(), 50); };
+  if ($("nc-rm")) $("nc-rm").onclick = () => { read(); f.more = false; f.phone2 = ""; clientEdit(c, opt, f); };
+  document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { f.gender = f.gender === b.dataset.g ? "" : b.dataset.g;
+    document.querySelectorAll("[data-g]").forEach(x => x.classList.toggle("on", x.dataset.g === f.gender)); });
+  $("nc-birth").onclick = () => { read(); wheelDate(f.birth, v => { f.birth = v; clientEdit(c, opt, f); }); };
+  if ($("nc-mgr")) $("nc-mgr").onclick = () => { read(); managerSheet(f.manager_id, v => { f.manager_id = v; clientEdit(c, opt, f); }); };
+  $("nc-cancel").onclick = back;
+  $("nc-save").onclick = async () => {
+    read();
+    if (!f.first) return toast("Введите имя");
+    if (f.phone.length < 9) return toast("Введите номер полностью");
+    if (f.more && f.phone2 && f.phone2.length < 9) return toast("Второй номер введите полностью");
+    if (!f.birth && (isNew || !c.birth)) return toast("Выберите день рождения");
+    const btn = $("nc-save"); btn.disabled = true;
+    let r; try { r = await cpost({action: "save", id: c.id || null, name: [f.first, f.last].filter(Boolean).join(" "), phone: full(f.phone),
+      phone2: f.more ? full(f.phone2) : "", birth: f.birth, gender: f.gender, note: f.note,
+      ...(shopS.me.role === "owner" && f.manager_id ? {manager_id: f.manager_id} : {})}); } catch (e) { btn.disabled = false; return toast(e.message); }
+    btn.disabled = false; toast(r.msg);
+    if (!r.ok && !(r.id && isNew)) return;  // ошибка; «уже есть» — просто откроем этого клиента
+    cfOpen = false; csRecent = null;
+    if (opt.sale) { let k; try { k = await api("/api/shop/client", {phone: full(f.phone)}); } catch (e) { return toast(e.message); }
+      cart.client = k; if (snum(cart.spend) > k.points) cart.spend = 0; cart.step = "details"; shopSell(); window.scrollTo(0, 0); return; }
+    if (c.id) renderShop(); else openClient(r.id);
+  };
+}
+/* --- карточка клиента: Дашборд / Данные / История / Долги --- */
+async function shopClient() {
+  let c; try { c = await cpost({action: "get", id: shopCid}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "client") return;
+  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["hist", "История"], ["debt", "Долги"]];
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  let body = "";
+  if (cliTab === "dash") body = `<div class="cl-stats">
+      <div class="card"><div class="hint">Баланс баллов</div><b style="color:var(--green)">${sm(c.points)}</b>${c.frozen ? `<div class="hint" style="font-size:12px">🧊 ещё ${sm(c.frozen)}</div>` : ""}</div>
+      <div class="card"><div class="hint">Сумма покупок</div><b>${sm(c.total)}</b></div>
+      <div class="card"><div class="hint">Покупок</div><b>${c.count}</b></div>
+      <div class="card"><div class="hint">Средний чек</div><b>${sm(c.avg)}</b></div></div>
+    ${(c.frozen_list || []).length ? `<div class="tx-date"><span>❄︎ Замороженные бонусы</span><span class="hint" style="font-size:13px">${sm(c.frozen)}</span></div>
+      <div class="card" style="padding:4px 16px">${c.frozen_list.map(b => `<div class="sale"><div class="inv-top"><b>${b.contract ? "Договор №" + esc(b.contract) : "Продажа №" + b.sale_id}</b><b>${sm(b.amount)}</b></div>
+        <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${b.due ? "color:var(--green);font-weight:700" : ""}">${b.due ? "✅ срок наступил" : "❄︎ до"} ${b.until}</span></div>
+        ${shopS.me.role === "owner" ? `<button class="btn ${b.due ? "btn-main" : "btn-soft"} btn-sm" style="margin-top:6px" data-cunf="${b.id}">🔓 Разморозить</button>` : ""}</div>`).join("")}</div>` : ""}
+    <div class="card row-btn" id="cc-tier" style="${shopS.me.role === "owner" ? "" : "cursor:default"}"><span class="ri">${c.tier.emoji}</span><span class="rt"><b>Статус</b>
+      <span>${esc(c.tier.title)}</span></span>${shopS.me.role === "owner" ? '<span class="ra">Изменить ›</span>' : ""}</div>
+    <div class="card row-btn" id="cc-mgr" style="${shopS.me.role === "owner" ? "" : "cursor:default"}"><span class="ri">👤</span><span class="rt"><b>Менеджер</b>
+      <span>${c.manager ? esc(c.manager) : "не назначен"}</span></span>${shopS.me.role === "owner" ? '<span class="ra">Изменить ›</span>' : ""}</div>
+    <div class="card">${kv("Долг", c.debt ? `<span style="color:var(--red)">${sm(c.debt)}</span>` : "нет")}${kv("Первая покупка", c.first || "—")}${kv("Последняя покупка", c.last || "—")}${kv("В боте XUPING Bonus", c.in_bot ? "да" : "нет")}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}
+      ${c.note ? `<div class="tot">📝 ${esc(c.note)}</div>` : ""}
+      ${shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings") ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="cc-edit">✏️ Изменить</button>` : ""}</div>`;
+  if (cliTab === "hist") body = `<div class="card" style="padding:4px 16px">${c.sales.length ? c.sales.map(s => `<div class="tx" ${s.token ? `data-chk="${esc(s.token)}"` : ""}>
+      <div class="inv-top"><span class="tx-a" style="${s.status === "return" ? "color:var(--red)" : ""}">${s.status === "return" ? "Возврат" : "Продажа"} #${s.id}</span><span class="tx-a">${sm(s.amount)} UZS</span></div>
+      <div class="inv-top" style="margin-top:4px"><b>${s.date} ${s.time}</b><span class="hint" style="font-size:12.5px">${esc(s.point || "")}${s.seller ? " · " + esc(s.seller) : ""}</span></div>
+      ${s.loyalty ? `<div style="margin-top:6px"><span class="pill">+${sm(s.loyalty)} баллов</span></div>` : ""}</div>`).join("") : '<div class="empty">Покупок пока нет</div>'}</div>`;
+  if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет ✅</div>`)
+    + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
+      <div class="card" style="padding:4px 16px">${c.pays.map(p => `<div class="sale"><div class="inv-top"><b>${p.date} ${p.time}</b><b style="color:var(--green)">+${sm(p.amount)}</b></div>
+        <div class="pmeta"><span>продажа №${p.sale_id} · ${esc(p.type)}</span><span>${esc(p.by)}</span></div></div>`).join("")}</div>` : "")
+    + (c.debt && shopS.me.perms.includes("debts") ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="cc-repay">💵 Погасить долги · ${sm(c.debt)}</button></div>` : "");
+  $("shop-body").innerHTML = `<div class="card" style="text-align:center;padding:16px"><div class="cl-ava">${esc((c.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+      <b style="font-size:19px">${esc(c.name || "Без имени")}</b><div class="hint" style="font-size:13.5px">${esc(c.phone)}</div>
+      <div style="margin-top:8px"><span class="pill tier-${c.tier.key}">${c.tier.emoji} ${esc(c.tier.title)}</span></div></div>
+    <div class="seg" style="margin-bottom:10px">${tabs.map(([k, t]) => `<button data-ct="${k}" class="${cliTab === k ? "on" : ""}">${t}</button>`).join("")}</div>` + body;
+  document.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { cliTab = b.dataset.ct; shopClient(); });
+  if ($("cc-edit")) $("cc-edit").onclick = () => clientForm(c);
+  if ($("cc-tier") && shopS.me.role === "owner") $("cc-tier").onclick = () => tierSheet(c);
+  if ($("cc-mgr") && shopS.me.role === "owner") $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
+    cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
+      .then(r => { toast(r.ok ? "👤 Менеджер сохранён" : r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)));
+  document.querySelectorAll("[data-cunf]").forEach(b => b.onclick = () => tg.showConfirm("Разморозить бонус и перевести в активные баллы клиента? Клиенту придёт сообщение.", ok => ok &&
+    api("/api/shop/unfreeze", {id: +b.dataset.cunf}).then(r => { toast(r.msg); if (r.ok) { shopClient(); loadShop(true); } }).catch(e => toast(e.message))));
+  if ($("cc-repay")) $("cc-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt, title: c.name || c.phone}, shopClient);
+  bindDebtRows(shopClient);
+  document.querySelectorAll("[data-chk]").forEach(b => b.onclick = () => { const u = location.origin + "/check/" + b.dataset.chk;
+    try { if (window.RadiApp && window.RadiApp.openExternal) return window.RadiApp.openExternal(u); } catch (e) {}
+    try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); });
+}
+const DEBT_DOT = {overdue: "var(--red)", open: "#f59e0b", partial: "#60a5fa", paid: "var(--green)"};
+const DEBT_ST = {overdue: "просрочен", open: "не погашен", partial: "частично", paid: "погашен"};
+function debtRow(d) {
+  return `<div class="tx" data-debt="${d.sale_id}" data-left="${d.left}" data-dn="${esc(d.name || d.phone || "")}">
+    <div class="inv-top"><span class="tx-a"><span class="dot-c" style="background:${DEBT_DOT[d.state]}"></span>${sm(d.state === "paid" ? d.amount : d.left)} UZS</span>
+      <b style="font-size:14.5px;text-align:right">${esc(d.name || d.phone || "")}</b></div>
+    <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13px">до ${d.due} · ${DEBT_ST[d.state]}</span>
+      <span class="hint" style="font-size:12.5px">${d.point ? esc(d.point) + " · " : ""}№${d.sale_id}</span></div>
+    ${d.paid && d.state !== "paid" ? `<div class="hint" style="font-size:12px;margin-top:3px">из ${sm(d.amount)} · оплачено ${sm(d.paid)}</div>` : ""}</div>`;
+}
+function bindDebtRows(after) {
+  document.querySelectorAll("[data-debt]").forEach(b => b.onclick = () => {
+    if (+b.dataset.left < 0.5) return toast("Этот долг уже погашен");
+    debtActions({sale_id: +b.dataset.debt, left: +b.dataset.left, title: b.dataset.dn}, after); });
+}
+function debtActions(d, after) {
+  const canPay = shopS.me.perms.includes("debts");
+  invSheet(`<h3>📝 Долг №${d.sale_id}</h3><div class="hint" style="margin:-6px 0 12px">${esc(d.title)} · осталось <b>${sm(d.left)}</b></div>
+    ${canPay ? `<button class="btn btn-main" style="width:100%;margin-bottom:8px" id="da-pay">💵 Погасить</button>` : ""}
+    <div class="f-lbl">Изменить срок</div><div style="display:flex;gap:8px"><input type="date" id="da-due" style="margin:0;flex:1"><button class="btn btn-soft" id="da-save">OK</button></div>
+    <button class="btn btn-soft" style="width:100%;margin-top:12px" id="is-cancel">Закрыть</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  if ($("da-pay")) $("da-pay").onclick = () => repaySheet(d, after);
+  $("da-save").onclick = () => cpost({action: "due", sale_id: d.sale_id, due: $("da-due").value}).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); after(); } }).catch(e => toast(e.message));
+}
+function repaySheet(d, after) {
+  const types = shopS.pay_types.filter(t => t.active && t.kind !== "debt");
+  invSheet(`<h3>💵 Погашение долга</h3><div class="hint" style="margin:-6px 0 10px">${esc(d.title || "")}${d.sale_id ? " · №" + d.sale_id : " · все долги, сначала самые старые"}</div>
+    <div class="f-lbl">Сумма (долг ${sm(d.left)})</div><input id="rp-sum" inputmode="numeric" value="${Math.round(d.left)}">
+    <div class="quick" style="margin:0 0 10px"><button data-rq="1">Весь долг</button><button data-rq="0.5">Половина</button></div>
+    <div class="f-lbl">Чем платит</div><div class="pay-tiles">${types.map((t, i) => `<button class="card pay-tile ${i ? "" : "on"}" data-rpt="${t.id}" style="padding:14px 8px 10px !important"><span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b></button>`).join("")}</div>
+    <div class="f-lbl">Комментарий (необязательно)</div><input id="rp-note" maxlength="200">${sheetBtns("Принять оплату")}`);
+  let pt = types[0] ? types[0].id : null;
+  document.querySelectorAll("[data-rpt]").forEach(b => b.onclick = () => { pt = +b.dataset.rpt; document.querySelectorAll("[data-rpt]").forEach(x => x.classList.toggle("on", x === b)); });
+  document.querySelectorAll("[data-rq]").forEach(b => b.onclick = () => { $("rp-sum").value = Math.round(d.left * +b.dataset.rq); });
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const v = snum($("rp-sum").value); if (!v) return toast("Введите сумму");
+    tg.showConfirm(`Принять ${sm(v)} UZS в погашение долга?`, ok => ok && cpost({action: "repay", sale_id: d.sale_id || null, client_id: d.client_id || null,
+      amount: v, pay_type_id: pt, note: $("rp-note").value}).then(r => { toast(r.msg); if (r.ok) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); invSheetClose(); after(); } }).catch(e => toast(e.message))); };
+}
+/* --- долги клиентов: Долги / Погашения --- */
+async function shopDebts() {
+  const flts = [["all", "Все"], ["overdue", "Просроченные"], ["open", "Не погашенные"], ["partial", "Частично"], ["paid", "Погашенные"]];
+  $("shop-body").innerHTML = `<div class="seg" style="margin-bottom:10px"><button data-dt="debts" class="${debtTab === "debts" ? "on" : ""}">Долги</button><button data-dt="pays" class="${debtTab === "pays" ? "on" : ""}">Погашения</button></div>
+    <div id="db-body"><div class="card empty">Загрузка…</div></div>`;
+  document.querySelectorAll("[data-dt]").forEach(b => b.onclick = () => { debtTab = b.dataset.dt; shopDebts(); });
+  if (debtTab === "pays") {
+    const d = shopDay || {from: "", to: ""};
+    let r; try { r = await cpost({action: "repayments", from: d.from, to: d.to}); } catch (e) { return toast(e.message); }
+    if (shopSub !== "debts" || debtTab !== "pays") return;
+    $("db-body").innerHTML = `<div class="card" style="text-align:center"><div class="hint">Погашено за ${r.from.split("-").reverse().join(".")} — ${r.to.split("-").reverse().join(".")}</div>
+        <b style="font-size:26px;color:var(--green)">${sm(r.total)} UZS</b></div>
+      <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map(p => `<div class="tx" data-pcid="${p.client_id}"><div class="inv-top"><b>${esc(p.name || p.phone)}</b><b style="color:var(--green)">+${sm(p.amount)}</b></div>
+        <div class="pmeta"><span>${p.date} ${p.time} · №${p.sale_id} · ${esc(p.type)}</span><span>${esc(p.by)}</span></div>${p.note ? `<div class="hint" style="font-size:12px">📝 ${esc(p.note)}</div>` : ""}</div>`).join("") : '<div class="empty">Погашений за период нет</div>'}</div>` + dateBar();
+    bindDateBar(); document.querySelectorAll("[data-pcid]").forEach(b => b.onclick = () => openClient(+b.dataset.pcid));
+    return;
+  }
+  let r; try { r = await cpost({action: "debts", filter: debtFlt, q: debtQ}); } catch (e) { return toast(e.message); }
+  if (shopSub !== "debts" || debtTab !== "debts") return;
+  $("db-body").innerHTML = `<div class="cl-stats" style="grid-template-columns:1fr 1fr"><div class="card"><div class="hint">Всего долгов</div><b style="color:var(--red)">${sm(r.left)}</b><div class="hint" style="font-size:12px">${r.count} шт.</div></div>
+      <div class="card"><div class="hint">Просрочено</div><b style="color:${r.overdue ? "var(--red)" : "var(--green)"}">${sm(r.overdue)}</b></div></div>
+    <div class="chips" style="margin-bottom:8px">${flts.map(([k, t]) => `<button data-df="${k}" class="${debtFlt === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div class="card" style="padding:10px 12px"><input id="db-q" placeholder="🔍 Клиент, магазин" value="${esc(debtQ)}" style="margin:0"></div>
+    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map(debtRow).join("") : '<div class="empty">Долгов нет ✅</div>'}</div>
+    ${shopS.me.perms.includes("debts") && r.count ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="db-mass">＋ Массовое погашение</button></div>` : ""}`;
+  document.querySelectorAll("[data-df]").forEach(b => b.onclick = () => { debtFlt = b.dataset.df; shopDebts(); });
+  let t = null; $("db-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { debtQ = e.target.value.trim(); shopDebts().then(() => { const q = $("db-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 400); };
+  bindDebtRows(shopDebts);
+  if ($("db-mass")) $("db-mass").onclick = () => {  // клиент → все его долги одной оплатой (сначала самые старые)
+    const by = {};
+    r.items.filter(x => x.state !== "paid").forEach(x => { const k = x.client_id; by[k] = by[k] || {client_id: k, title: x.name || x.phone, left: 0, n: 0}; by[k].left += x.left; by[k].n++; });
+    invSheet(`<h3>＋ Массовое погашение</h3><div class="hint" style="margin:-6px 0 10px">Выберите клиента — оплата закроет его долги по порядку, начиная с самого старого.</div>
+      <div style="max-height:55vh;overflow-y:auto">${Object.values(by).sort((a, b) => b.left - a.left).map(x => `<button class="card row-btn" data-mc="${x.client_id}" style="padding:12px 14px !important;margin-bottom:8px">
+        <span class="rt"><b style="font-size:15px">${esc(x.title)}</b><span style="color:var(--hint)">${x.n} долг(а)</span></span><span class="ra" style="color:var(--red)">${sm(x.left)}</span></button>`).join("")}</div>
+      <button class="btn btn-soft" style="width:100%;margin-top:8px" id="is-cancel">Отмена</button>`);
+    $("is-cancel").onclick = invSheetClose;
+    document.querySelectorAll("[data-mc]").forEach(b => b.onclick = () => repaySheet(by[b.dataset.mc], shopDebts));
+  };
+}
+/* --- слайдер рекламы в кабинете клиента (тестовый бот XUPING Bonus TEST) --- */
+async function shopSlides(items) {
+  if (!items) { try { items = (await api("/api/shop/slides", {})).items; } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; } }
+  if (shopSub !== "slides") return;
+  const post = body => api("/api/shop/slides", body).then(r => { toast(r.msg); if (r.items) shopSlides(r.items); }).catch(e => toast(e.message));
+  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px">Картинки листаются сами в кабинете клиента (сейчас — тестовый бот «XUPING Bonus TEST»). Лучше широкие, 16:9 (например 1600×900). Ссылка — необязательно: пост в канале, товар.</div></div>
+    ${items.map((x, i) => `<div class="card" style="padding:12px"><img src="${esc(x.url)}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:14px;display:block;${x.active ? "" : "opacity:.4"}">
+      <input data-slink="${x.id}" value="${esc(x.link)}" placeholder="ссылка (необязательно)" style="margin:10px 0 8px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-soft btn-sm" data-ssv="${x.id}">💾</button>
+        <button class="btn btn-soft btn-sm" data-son="${x.id}" data-v="${x.active ? 0 : 1}">${x.active ? "Выключить" : "Включить"}</button>
+        ${i ? `<button class="btn btn-soft btn-sm" data-smv="${x.id}" data-d="up">↑</button>` : ""}${i < items.length - 1 ? `<button class="btn btn-soft btn-sm" data-smv="${x.id}" data-d="down">↓</button>` : ""}
+        <button class="btn btn-soft btn-sm" data-sdel="${x.id}" style="margin-left:auto">🗑</button></div></div>`).join("")}
+    <div class="card"><b>＋ Новый слайд</b><input id="sl-link" placeholder="ссылка (необязательно)" style="margin:10px 0 8px">
+      <label class="btn btn-main" style="width:100%;display:block;text-align:center">🖼 Выбрать картинку<input type="file" accept="image/*" id="sl-file" style="display:none"></label></div>`;
+  document.querySelectorAll("[data-ssv]").forEach(b => b.onclick = () => post({action: "update", id: +b.dataset.ssv, link: document.querySelector(`[data-slink="${b.dataset.ssv}"]`).value}));
+  document.querySelectorAll("[data-son]").forEach(b => b.onclick = () => post({action: "update", id: +b.dataset.son, active: !!+b.dataset.v}));
+  document.querySelectorAll("[data-smv]").forEach(b => b.onclick = () => post({action: "update", id: +b.dataset.smv, move: b.dataset.d}));
+  document.querySelectorAll("[data-sdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить слайд?", ok => ok && post({action: "update", id: +b.dataset.sdel, delete: true})));
+  $("sl-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; toast("Загружаю…");
+    try { const img = await new Promise((ok, fail) => { const im = new Image();
+        im.onload = () => { const k = Math.min(1, 1600 / im.width); const c = document.createElement("canvas"); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+          c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(im.src); ok(c.toDataURL("image/jpeg", 0.86)); };
+        im.onerror = () => fail(new Error("Картинка не открылась")); im.src = URL.createObjectURL(f); });
+      post({action: "add", image: img, link: $("sl-link").value}); } catch (err) { toast(err.message); } };
+}
+/* --- отчёты --- */
+async function shopReport(kind) {
+  $("shop-body").innerHTML = pointChips("rpp") + `<div id="rp-body"><div class="card empty">Считаю…</div></div>` + dateBar();
+  bindPointChips("rpp"); bindDateBar();
+  const d = shopDay || {from: todayISO(), to: todayISO()};
+  let r; try { r = await cpost({action: "report", kind, from: d.from, to: d.to, point_id: shopPoint}); } catch (e) { return toast(e.message); }
+  if (shopSub !== "rep-" + kind) return;
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  const bars = (list, money = true) => { const mx = Math.max(1, ...list.map(x => x[1])); return list.map(([k, v]) => `<div class="rp-bar"><div class="inv-top"><span>${esc(k)}</span><b>${money ? sm(v) : v}</b></div><i style="width:${Math.max(2, v / mx * 100)}%"></i></div>`).join(""); };
+  let h = "";
+  if (kind === "svod") h = `<div class="cl-stats"><div class="card"><div class="hint">Выручка</div><b>${sm(r.total)}</b></div><div class="card"><div class="hint">Продаж</div><b>${r.count}</b></div>
+      <div class="card"><div class="hint">Средний чек</div><b>${sm(r.avg)}</b></div><div class="card"><div class="hint">Клиентов</div><b>${r.clients}</b></div></div>
+    <div class="card">${kv("Сумма без скидок", sm(r.amount))}${kv("Скидки", sm(r.discount))}${kv("Оплачено баллами", sm(r.points_spent))}${kv("Начислено баллов", sm(r.loyalty))}
+      ${kv("Бонусы", sm(r.bonus))}${kv("Продано товаров, шт.", r.units)}${kv("Выдано в долг (не в выручке)", `<span style="color:var(--red)">${sm(r.debt)}</span>`)}${kv("Погашено долгов", `<span style="color:var(--green)">${sm(r.repaid)}</span>`)}${kv("Возвратов", r.returns)}</div>
+    ${r.by_pay.length ? `<div class="card"><b>💳 По оплатам</b>${bars(r.by_pay)}</div>` : ""}
+    ${r.by_point.length ? `<div class="card"><b>🏪 По магазинам</b>${bars(r.by_point)}</div>` : ""}
+    ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}`;
+  if (kind === "sellers") h = r.items.length ? r.items.map((x, i) => `<div class="card"><div class="inv-top"><b style="font-size:16px">${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.total)}</b></div>
+      <div class="pmeta" style="margin-top:6px"><span>${x.count} продаж · ср. чек ${sm(x.avg)}</span><span>${x.clients} клиентов</span></div>
+      ${x.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">💳 в том числе погашения долгов ${sm(x.repaid)}</div>` : ""}
+      ${x.debt ? `<div class="hint" style="font-size:12.5px;color:var(--red)">📝 в долг ${sm(x.debt)} — не засчитано, ждёт оплаты</div>` : ""}</div>`).join("") : `<div class="card empty">Продаж за период нет</div>`;
+  if (kind === "clients") h = `<div class="cl-stats"><div class="card"><div class="hint">Покупали</div><b>${r.count}</b></div><div class="card"><div class="hint">Новые / повторные</div><b>${r.new} / ${r.repeat}</b></div></div>
+    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map((x, i) => `<div class="tx" data-rcid="${x.id}"><div class="inv-top"><b>${i + 1}. ${esc(x.name || x.phone)}</b><b class="tx-a">${sm(x.total)}</b></div>
+      <div class="pmeta"><span>${esc(x.phone)}</span><span>${x.count} пок. · ср. ${sm(x.avg)}</span></div></div>`).join("") : '<div class="empty">Покупок за период нет</div>'}</div>`;
+  if (kind === "items") h = `<div class="cl-stats"><div class="card"><div class="hint">Продано товаров</div><b>${r.qty}</b></div><div class="card"><div class="hint">На сумму</div><b>${sm(r.total)}</b></div></div>
+    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map((x, i) => `<div class="sale"><div class="inv-top"><b>${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.sum)}</b></div>
+      <div class="pmeta"><span>${esc(x.sku || "")}</span><span>${x.qty} шт.</span></div></div>`).join("") : '<div class="empty">Товаров из каталога за период не продавали</div>'}
+      ${r.repaid ? `<div class="sale"><div class="inv-top"><b>💳 Погашения долгов</b><b class="tx-a">${sm(r.repaid)}</b></div></div>` : ""}
+      ${r.free.qty ? `<div class="sale"><div class="inv-top"><b>Без товара (ввод суммой)</b><b class="tx-a">${sm(r.free.sum)}</b></div><div class="pmeta"><span>${r.free.qty} продаж</span></div></div>` : ""}</div>`;
+  $("rp-body").innerHTML = h;
+  document.querySelectorAll("[data-rcid]").forEach(b => b.onclick = () => openClient(+b.dataset.rcid));
+}
 function shopDrafts() {
   const list = shopS.drafts;
   $("shop-body").innerHTML = `<div class="card">${list.length ? list.map(d => `<div class="sale"><div class="inv-top"><b>${esc(d.title)}</b><span class="hint" style="font-size:12.5px">${d.when}</span></div>
@@ -5215,7 +6859,7 @@ function shopDrafts() {
 /* --- замороженные бонусы --- */
 function shopBonus() {
   const list = shopS.bonuses || [], now = new Date().toISOString().slice(0, 10);
-  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за Uzum Nasiya / рассрочку. Когда клиент закроет рассрочку — разморозьте: бонус перейдёт в баллы.</div>
+  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за рассрочку (Uzum Nasiya, Iman, Variant, Anor Bank), срок — 210 дней. Размораживаете только вы: бонус перейдёт в активные баллы, клиенту придёт сообщение.</div>
     ${list.length ? list.map(b => { const due = b.unfreeze_at.slice(0, 10) <= now; return `<div class="sale"><div class="inv-top"><b>${esc(b.name || b.phone)}</b><b>${sm(b.amount)}</b></div>
       <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${due ? "color:var(--green);font-weight:700" : ""}">${due ? "✅ срок наступил" : "🧊 до"} ${b.unfreeze_at.slice(0, 10).split("-").reverse().join(".")}</span></div>
       <button class="btn ${due ? "btn-main" : "btn-soft"} btn-sm" style="margin-top:6px" data-unf="${b.id}">🔓 Разморозить</button></div>`; }).join("")
@@ -5236,41 +6880,34 @@ function shopSettings() {
       <div class="sw-row" style="border-top:1px solid var(--line)"><div><b>ERP — основной для клиентов</b><div class="hint" style="font-size:12px">«Спасибо за покупку» и баллы в кабинете клиента — из ERP. На тестовый месяц оставьте выключенным.</div></div>
         <label class="sw"><input type="checkbox" id="ss-live" ${st.client_live ? "checked" : ""}><span></span></label></div>
       <button class="btn btn-main" style="width:100%;margin-top:10px" id="ss-save">Сохранить</button></div>
-    <div class="card"><h3>📍 Точки продаж</h3>
-      ${S.points.map(p => `<div class="st-row"><div class="two"><input data-ptitle="${p.id}" value="${esc(p.title)}" style="margin:0"><input data-paddr="${p.id}" value="${esc(p.address || "")}" placeholder="адрес" style="margin:0"></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-pact="${p.id}" ${p.active ? "checked" : ""}>работает</label>
-        <button class="btn btn-soft btn-sm" data-psave="${p.id}">Сохранить</button></div></div>`).join("")}
-      <div class="add-row" style="margin-top:8px"><input id="np-point" placeholder="Новая точка" style="margin:0"><button class="btn btn-main" id="np-point-add">＋</button></div></div>
+    ${shopS.me.role === "owner" ? `<button class="card row-btn" id="ss-cos"><span class="ri">🏢</span><span class="rt"><b>Компании, филиалы и сотрудники</b><span>доступы выдаёт только владелец</span></span><span class="ra">›</span></button>` : ""}
+    <div class="card"><h3>🏷 Промокоды</h3>
+      <div class="hint" style="font-size:12px;margin-bottom:6px">Кассир вводит промокод в продаже — скидка считается сама. Лимит 0 — без ограничений.</div>
+      ${(S.promos || []).map(x => `<div class="st-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div><b>${esc(x.code)}</b> · −${x.mode === "pct" ? x.value + "%" : sm(x.value) + " UZS"}
+          <div class="hint" style="font-size:12px">использован ${x.uses}${x.max_uses ? " из " + x.max_uses : ""}${x.until ? " · до " + esc(x.until) : ""}${x.active ? "" : " · выключен"}</div></div>
+        <button class="btn btn-soft btn-sm" data-prdel="${x.id}">Удалить</button></div>`).join("")}
+      <div class="two" style="margin-top:8px"><input id="np-code" placeholder="КОД" style="margin:0;text-transform:uppercase"><input id="np-val" inputmode="decimal" placeholder="скидка" style="margin:0"></div>
+      <div class="two" style="margin-top:6px"><select id="np-mode" style="margin:0"><option value="pct">%</option><option value="sum">UZS</option></select><input id="np-max" inputmode="numeric" placeholder="лимит (0)" style="margin:0"></div>
+      <div class="two" style="margin-top:6px"><input id="np-until" type="date" style="margin:0"><button class="btn btn-main" id="np-add">＋ Создать</button></div></div>
     <div class="card"><h3>💳 Типы оплаты</h3>
       ${S.pay_types.map(t => `<div class="st-row"><div style="display:grid;grid-template-columns:56px 1fr;gap:6px"><input data-ticon="${t.id}" value="${esc(t.icon)}" style="margin:0;text-align:center"><input data-ttitle="${t.id}" value="${esc(t.title)}" style="margin:0"></div>
         <select data-tkind="${t.id}" style="margin:6px 0 0">${opt(Object.entries(S.pay_kinds), t.kind)}</select>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-tact="${t.id}" ${t.active ? "checked" : ""}>включён</label>
         <button class="btn btn-soft btn-sm" data-tsave="${t.id}">Сохранить</button></div></div>`).join("")}
       <div style="display:grid;grid-template-columns:56px 1fr auto;gap:6px;margin-top:8px"><input id="nt-icon" value="💳" style="margin:0;text-align:center"><input id="nt-title" placeholder="Новый тип оплаты" style="margin:0"><button class="btn btn-main" id="nt-add">＋</button></div></div>
-    <div class="card"><h3>👥 Сотрудники, роли и KPI</h3>
-      <div class="hint" style="font-size:12px;margin-bottom:6px">Кассир вводит продажи. Продавец видит только свои. Старший — свои и прямых помощников (KPI старшего — % от их продаж).</div>
-      ${S.staff.map(x => `<div class="st-row"><b>${esc(x.name)}</b>
-        <div class="two" style="margin-top:6px"><select data-srole="${x.id}" style="margin:0">${opt([["none", "— нет доступа —"], ...Object.entries(S.roles).filter(([k]) => k !== "owner")], x.role)}</select>
-          <select data-spoint="${x.id}" style="margin:0">${opt(S.points.map(p => [p.id, p.title]), x.point_id, "— точка —")}</select></div>
-        <div class="two" style="margin-top:6px"><input data-skpi="${x.id}" inputmode="decimal" value="${x.kpi_pct}" placeholder="KPI %" style="margin:0">
-          <select data-ssen="${x.id}" style="margin:0">${opt(S.staff.filter(y => y.id !== x.id).map(y => [y.id, "старший: " + y.name]), x.senior_id, "— без старшего —")}</select></div>
-        <div class="two" style="margin-top:6px"><div class="hint" style="font-size:12px;align-self:center">KPI старшего с продаж этого сотрудника, %</div><input data-sspct="${x.id}" inputmode="decimal" value="${x.senior_pct}" style="margin:0"></div>
-        <div class="perm-chk">${Object.entries(S.perm_titles).map(([k, t]) => `<label><input type="checkbox" data-sperm="${x.id}" value="${k}" ${x.perms.includes(k) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
-        <button class="btn btn-soft btn-sm" style="margin-top:8px" data-ssave="${x.id}">Сохранить</button></div>`).join("")}</div>`;
+`;
   const post = body => api("/api/shop/settings", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
     loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked});
-  document.querySelectorAll("[data-psave]").forEach(b => b.onclick = () => { const i = b.dataset.psave;
-    post({action: "point", id: +i, title: document.querySelector(`[data-ptitle="${i}"]`).value, address: document.querySelector(`[data-paddr="${i}"]`).value,
-      active: document.querySelector(`[data-pact="${i}"]`).checked}); });
-  $("np-point-add").onclick = () => post({action: "point", title: $("np-point").value});
+  if ($("ss-cos")) $("ss-cos").onclick = () => { shopSubPrev = "set"; shopSub = "companies"; renderShop(); window.scrollTo(0, 0); };
   document.querySelectorAll("[data-tsave]").forEach(b => b.onclick = () => { const i = b.dataset.tsave;
     post({action: "pay_type", id: +i, title: document.querySelector(`[data-ttitle="${i}"]`).value, icon: document.querySelector(`[data-ticon="${i}"]`).value,
       kind: document.querySelector(`[data-tkind="${i}"]`).value, active: document.querySelector(`[data-tact="${i}"]`).checked}); });
+  const promoPost = body => api("/api/shop/promo", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
+  $("np-add").onclick = () => promoPost({code: $("np-code").value, value: $("np-val").value, mode: $("np-mode").value, max_uses: $("np-max").value, until: $("np-until").value});
+  document.querySelectorAll("[data-prdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить промокод?", ok => ok && promoPost({id: +b.dataset.prdel, delete: true})));
   $("nt-add").onclick = () => post({action: "pay_type", title: $("nt-title").value, icon: $("nt-icon").value, kind: "normal"});
-  document.querySelectorAll("[data-ssave]").forEach(b => b.onclick = () => { const i = b.dataset.ssave, q = k => document.querySelector(`[data-${k}="${i}"]`);
-    post({action: "staff", user_id: +i, role: q("srole").value, point_id: q("spoint").value, kpi_pct: q("skpi").value, senior_id: q("ssen").value,
-      senior_pct: q("sspct").value, perms: [...document.querySelectorAll(`[data-sperm="${i}"]:checked`)].map(x => x.value)}); });
 }
 const SOON = "💰 Раздел «Инвестиции» скоро появится ⏳";
 $("go-shop").onclick = () => { show("shop"); loadShop(); };
@@ -5787,7 +7424,7 @@ async function loadCrmChat(silent) {
   $("crm-feed").innerHTML = r.items.map(m => {
     const d = m.at.slice(0, 10), sep = d !== day ? `<div class="crm-day">${d.split("-").reverse().join(".")}</div>` : ""; day = d;
     return sep + `<div class="crm-msg ${m.out ? "out" : ""} ${m.deleted ? "del" : ""}">
-      <div class="who">${m.out ? "🧑‍💼 " + esc(m.from || "Менеджер") + (m.via ? ` <span style="color:var(--muted);font-weight:500">· из CRM: ${esc(m.via)}</span>` : "") : "👤 Клиент"}</div>${crmBody(m)}
+      <div class="who">${m.out ? "🧑‍💼 " + esc(m.from || "Менеджер") + (m.via ? ` <span style="color:var(--muted);font-weight:500">· ${m.via.startsWith("🤖") ? "" : "из CRM: "}${esc(m.via)}</span>` : "") : "👤 Клиент"}</div>${crmBody(m)}
       ${m.edits.map(e => `<div class="old">✏️ было: ${esc(e.old || "—")}</div>`).join("")}
       <div class="meta">${m.edited ? "✏️ изменено · " : ""}${m.at.slice(11, 16)}${m.deleted ? ` · <b style="color:var(--red)">🗑 удалено ${m.deleted.slice(8, 10)}.${m.deleted.slice(5, 7)} ${m.deleted.slice(11, 16)}</b>` : ""}</div></div>`;
   }).join("") || `<div class="empty">Сообщений нет</div>`;
@@ -5910,6 +7547,80 @@ function crmTplEdit(t) {
     if (ok) { await crmLoadTpls({action: "delete", id: t.id}); crmTplSheet(true); } });
 }
 $("crm-tpl").onclick = () => crmTplSheet(false);
+/* 🤖 Автоответы: слова → ответ, бот отвечает клиенту сам (autoreply.py) */
+let arData = null;
+async function arLoad(body = {}) {
+  try { arData = await api("/api/crm/autoreplies", body); if (arData.msg) toast(arData.msg); } catch (e) { toast(e.message); }
+  return arData || {items: [], accounts: [], on: true, error: ""};
+}
+function arAccNames(r, d) {
+  if (!r.accounts.length) return "все аккаунты";
+  return r.accounts.map(id => (d.accounts.find(a => a.user_id === id) || {name: id}).name).join(", ");
+}
+async function arSheet(body) {
+  const d = await arLoad(body);
+  invSheet(`<h3>🤖 Автоответы</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Клиент пишет на рабочий аккаунт — если в сообщении есть слово из правила,
+      бот отвечает от имени аккаунта как живой человек: пару секунд «читает», ставит «прочитано», «печатает…» и отправляет. Ничего не подошло — бот молчит, отвечает менеджер.
+      Одному клиенту одно правило — не чаще раза в 6 ч; если менеджер сам писал клиенту последние 15 мин — бот не вмешивается.</div>
+    <div class="kpi-row"><div class="tt"><b>${d.on ? "🟢 Включены" : "🔴 Выключены"}</b></div>
+      <button class="btn btn-soft" id="ar-onoff" style="padding:6px 12px">${d.on ? "Выключить все" : "Включить"}</button></div>
+    ${d.error ? `<div class="hint" style="font-size:12.5px;color:var(--red);margin:6px 0">⚠️ Последняя ошибка: ${esc(d.error)}</div>` : ""}
+    ${d.items.length ? d.items.map(r => `<div class="kpi-row" style="cursor:pointer;${r.enabled ? "" : "opacity:.5"}" data-ar="${r.id}"><div class="tt">
+        <b>🔑 ${esc(r.words)}</b>
+        <div class="hint" style="font-size:12.5px;white-space:pre-wrap">${esc(r.text.slice(0, 160))}</div>
+        <div class="hint" style="font-size:11.5px">📱 ${esc(arAccNames(r, d))} · ответил: ${r.hits}${r.enabled ? "" : " · выключен"}</div></div>
+        <span>✏️</span></div>`).join("")
+      : `<div class="empty">Правил пока нет. Нажмите «＋ Автоответ».</div>`}
+    <button class="btn btn-main" style="width:100%;margin-top:12px" id="ar-new">＋ Автоответ</button>
+    <button class="btn btn-soft" style="width:100%;margin-top:8px" id="ar-test">🧪 Проверить сообщение</button>
+    <button class="btn btn-soft" style="width:100%;margin-top:8px" id="ar-close">Закрыть</button>`);
+  $("ar-close").onclick = invSheetClose;
+  $("ar-onoff").onclick = () => arSheet({action: "onoff", on: !d.on});
+  $("ar-new").onclick = () => arEdit(null);
+  $("ar-test").onclick = arTest;
+  document.querySelectorAll("[data-ar]").forEach(el => el.onclick = () => arEdit(d.items.find(x => x.id === +el.dataset.ar)));
+}
+function arEdit(r) {
+  const d = arData, sel = new Set(r ? r.accounts : []);
+  invSheet(`<h3>${r ? "✏️ Автоответ" : "＋ Автоответ"}</h3>
+    <div class="hint" style="font-size:12.5px;margin:0 0 4px">Слова через запятую (узб. и рус.). Достаточно части слова: «narx» найдёт и «narxi», и «narxlari».</div>
+    <textarea id="ar-words" rows="2" maxlength="500" placeholder="narx, нарх, цена, сколько стоит">${r ? esc(r.words) : ""}</textarea>
+    <div class="hint" style="font-size:12.5px;margin:6px 0 4px">Ответ клиенту. {имя} — подставится имя клиента.</div>
+    <textarea id="ar-text" rows="6" maxlength="4000" placeholder="Assalomu alaykum, {имя}! Narxlar: ...">${r ? esc(r.text) : ""}</textarea>
+    <div class="hint" style="font-size:12.5px;margin:6px 0 4px">Для каких аккаунтов (ничего не отмечено — для всех):</div>
+    ${d.accounts.length ? d.accounts.map(a => `<label class="kpi-row" style="cursor:pointer"><div class="tt">${a.enabled ? "🟢" : "🔴"} ${esc(a.name)}</div>
+      <input type="checkbox" data-aracc="${a.user_id}" ${sel.has(a.user_id) ? "checked" : ""} style="width:auto;margin:0"></label>`).join("")
+      : `<div class="hint">Рабочие аккаунты не подключены.</div>`}
+    <label class="kpi-row" style="cursor:pointer"><div class="tt"><b>Включён</b></div>
+      <input type="checkbox" id="ar-en" ${!r || r.enabled ? "checked" : ""} style="width:auto;margin:0"></label>
+    ${sheetBtns("Сохранить")}
+    ${r ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="ar-del">Удалить</button>` : ""}`);
+  $("is-cancel").onclick = () => arSheet();
+  $("is-ok").onclick = async () => {
+    const accounts = [...document.querySelectorAll("[data-aracc]")].filter(x => x.checked).map(x => +x.dataset.aracc);
+    const res = await arLoad({action: "save", id: r ? r.id : 0, words: $("ar-words").value, text: $("ar-text").value,
+                              accounts, enabled: $("ar-en").checked});
+    if (res.ok) arSheet();
+  };
+  if (r) $("ar-del").onclick = () => tg.showConfirm("Удалить автоответ?", ok => { if (ok) arSheet({action: "delete", id: r.id}); });
+}
+function arTest() {
+  invSheet(`<h3>🧪 Проверить сообщение</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Напишите, как написал бы клиент — покажу, что ответит бот. Клиентам ничего не уходит.</div>
+    <textarea id="ar-q" rows="3" placeholder="Assalomu alaykum, narxi qancha?"></textarea>
+    <div id="ar-res" style="margin-top:8px"></div>
+    ${sheetBtns("Проверить")}`);
+  $("is-cancel").onclick = () => arSheet();
+  $("is-ok").onclick = async () => {
+    const d = await arLoad({action: "test", text: $("ar-q").value});
+    $("ar-res").innerHTML = d.rule ? `<div class="card" style="padding:10px 12px"><div class="hint" style="font-size:12px">Сработает правило: 🔑 ${esc(d.rule.words)}</div>
+      <div style="white-space:pre-wrap;margin-top:4px">${esc(d.rule.text)}</div></div>`
+      : `<div class="empty">Ни одно правило не подошло — бот промолчит, ответит менеджер.</div>`;
+  };
+}
+$("crm-auto").onclick = () => arSheet();
+
 $("crm-back").onclick = () => show("crm");
 /* Заметки и задачи по клиенту */
 let crmInf = {notes: [], tasks: []};
@@ -6224,12 +7935,23 @@ $("f-add").onclick = () => {
     .then(() => { $("f-reason").value = ""; $("f-amount").value = ""; }));
 };
 
-if (IS_APP) { if (appToken.get()) { load(true); setInterval(() => load(), 30000); } else appLogin(); }
+/* RADI ERP: экран из памяти телефона сразу, а данные с сервера — параллельно (не ждём проверку входа) */
+function erpFastStart() {
+  let st = null; try { st = JSON.parse(localStorage.getItem(erpCacheKey()) || "null"); } catch (e) {}
+  if (st && st.me) {
+    shopS = st; shopSig = JSON.stringify(st); openedShop = true; view = "shop";
+    shopTab = st.me.role === "owner" || !st.me.perms.includes("sell") ? "home" : "sell";
+    $("loading").classList.add("hidden"); show("shop"); shopNav(); renderShop(); hideSplash(true);
+  }
+  if (st && st.me) loadShop(true);  // без сохранённого — как раньше, через load()
+}
+function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
+if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
   "Open your account from the bot: tap «🏠» below, then «🏠 Open account» in the bot's message — or the «Kabinet» button left of the input field.";
-else { load(true); setInterval(() => load(), 30000); }  // при открытии — свежие данные из BILLZ
+else { load(true); setInterval(bgLoad, 30000); }  // при открытии — свежие данные из BILLZ
 </script>
 </body>
 </html>

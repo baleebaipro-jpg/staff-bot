@@ -22,7 +22,7 @@ RANKS = {
 ROLES_UZ = {"Сотрудник": "Xodim", "Менеджер": "Menejer", "Админ": "Admin", "Продавец": "Sotuvchi",
             "Кассир": "Kassir", "Фотограф": "Fotograf", "Руководитель": "Rahbar",
             "Упаковщик": "Qadoqlovchi", "Менеджер по продажам": "Sotuv menejeri", "Блогер": "Bloger",
-            "Старший менеджер": "Katta menejer"}
+            "Старший менеджер": "Katta menejer", "Лидер менеджер": "Lider menejer"}
 
 
 def role(title: str, lang=None) -> str:

@@ -96,7 +96,7 @@ def employee(uid: int):
     return e
 
 
-ROLE_CHOICES = ["Менеджер по продажам", "Старший менеджер", "Упаковщик", "Блогер", "Фотограф"]
+ROLE_CHOICES = ["Менеджер по продажам", "Старший менеджер", "Лидер менеджер", "Упаковщик", "Блогер", "Фотограф"]
 OLD_ROLES = {"Сотрудник", "Менеджер", "Продавец", "Кассир", "Админ"}  # всё это — «Менеджер по продажам»
 
 
@@ -427,7 +427,7 @@ def init_db():
         if "due_date" not in {r[1] for r in c.execute("PRAGMA table_info(tasks)")}:
             c.execute("ALTER TABLE tasks ADD COLUMN due_date TEXT")
         ecols = {r[1] for r in c.execute("PRAGMA table_info(earnings)")}
-        for col in ("date_from", "date_to"):
+        for col in ("date_from", "date_to", "kind"):  # kind: '' — прибыль от продаж, 'bonus' — бонус
             if col not in ecols:
                 c.execute(f"ALTER TABLE earnings ADD COLUMN {col} TEXT")
         if "self" not in {r[1] for r in c.execute("PRAGMA table_info(tasks)")}:  # задачу сотрудник поставил себе сам
@@ -481,6 +481,8 @@ def init_db():
     bizwatch.init()
     import crm  # CRM-мессенджер (просмотр переписок рабочих аккаунтов)
     crm.init()
+    import autoreply  # автоответы клиентам по словам (CRM → 🤖 Автоответы)
+    autoreply.init()
     import msgr  # RADI Chat (приложение Telegram для рабочих аккаунтов)
     msgr.init()
     import tgnumbers  # RADI Chat: рабочие номера на сервере, вход сотрудников по ключу
@@ -498,6 +500,7 @@ def init_db():
     import projects as _projects  # 🔁 повторяющиеся задачи в проектах
     _projects.init()
     migrate_roles()  # должности v2
+    migrate_teams()  # команды: лидер и старшие из config.TEAM_LEADS (один раз)
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -1025,8 +1028,11 @@ def _period_title(d1: str, d2: str, lang=None) -> str:
     return f"{a.day} {names[a.month - 1]} {a.year} – {b.day} {names[b.month - 1]} {b.year}"
 
 
-def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: str = "", date_to: str = ""):
-    """Заработок за период «с … по …» (date_from, date_to: YYYY-MM-DD) или, по-старому, за месяц (YYYY-MM)."""
+def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: str = "", date_to: str = "",
+                kind: str = ""):
+    """Заработок за период «с … по …» (date_from, date_to: YYYY-MM-DD) или, по-старому, за месяц (YYYY-MM).
+    kind: '' — прибыль от продаж, 'bonus' — бонус."""
+    kind = "bonus" if kind == "bonus" else ""
     if not employee(uid):
         return False, "Сотрудник не найден."
     try:
@@ -1045,6 +1051,10 @@ def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: st
         if d1 > d2:
             return False, "Дата «с» позже даты «по»."
         month = d2.strftime("%Y-%m")
+        p1, p2 = slot_range(earn_slot(uid), d1.date())
+        if d2.date() > p2:
+            return False, (f"Даты выходят за период сотрудника ({p1:%d.%m}–{p2:%d.%m}). "
+                           "Внесите прибыль отдельно за каждый период.")
     else:
         month = (month or now().strftime("%Y-%m"))[:7]
         try:
@@ -1052,12 +1062,12 @@ def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: st
         except ValueError:
             return False, "Неверный месяц."
     with db() as c:
-        c.execute("INSERT INTO earnings(user_id, amount, month, note, created_at, date_from, date_to) "
-                  "VALUES(?, ?, ?, ?, ?, ?, ?)",
+        c.execute("INSERT INTO earnings(user_id, amount, month, note, created_at, date_from, date_to, kind) "
+                  "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                   (uid, amount, month, (note or "").strip()[:200], now().strftime(FMT),
-                   d1 and d1.strftime("%Y-%m-%d"), d2 and d2.strftime("%Y-%m-%d")))
+                   d1 and d1.strftime("%Y-%m-%d"), d2 and d2.strftime("%Y-%m-%d"), kind))
     when = _period_title(d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")) if d1 else _month_title(month)
-    return True, f"💵 {name(uid)}: +{_sum(amount)} · {when}"
+    return True, f"{'🎁' if kind else '💵'} {name(uid)}: +{_sum(amount)} · {when}"
 
 
 def delete_earning(eid: int):
@@ -1069,51 +1079,474 @@ def delete_earning(eid: int):
     return True, f"Запись удалена: {name(r['user_id'])}, {_sum(r['amount'])}"
 
 
-def earnings_of(uid: int, lang: str = None) -> dict:
-    """Заработок сотрудника: всего за всё время, за этот год, по месяцам (новые сверху)."""
-    year = now().strftime("%Y")
-    with db() as c:
-        rows = c.execute("SELECT * FROM earnings WHERE user_id=? "
-                         "ORDER BY COALESCE(date_to, month || '-31') DESC, id DESC", (uid,)).fetchall()
-    items = [{"id": r["id"], "month": r["month"],
-              "title": _period_title(r["date_from"], r["date_to"], lang) if r["date_from"] else _month_title(r["month"], lang),
-              "amount": r["amount"], "note": r["note"] or ""} for r in rows]
-    return {"total": sum(i["amount"] for i in items),
-            "year": sum(i["amount"] for i in items if i["month"].startswith(year)),
-            "items": items,
-            "months": _by_month(rows, lang)}
+# Периоды прибыли сотрудника: числа, с которых начинается каждый этап месяца. [1] — весь месяц, [11] — с 11 по 10,
+# [10, 26] — 10–25 и 26–9, [1, 11, 21] — 1–10, 11–20, 21–конец. Начальные значения — config.EARN_PERIODS,
+# руководитель меняет в кабинете (карточка сотрудника → 💵 Foyda), хранится в flag_json("earn_periods").
 
 
-def _split_by_month(d1: str, d2: str, amount: int) -> dict:
-    """Распределить сумму периода по месяцам пропорционально дням: {'2026-10': 444444, '2026-11': 555556}."""
-    a, b = datetime.strptime(d1, "%Y-%m-%d"), datetime.strptime(d2, "%Y-%m-%d")
-    total_days = (b - a).days + 1
-    days = {}
-    d = a
-    while d <= b:
-        days[d.strftime("%Y-%m")] = days.get(d.strftime("%Y-%m"), 0) + 1
-        d += timedelta(days=1)
-    out, left = {}, amount
-    keys = list(days)
-    for k in keys[:-1]:
-        out[k] = round(amount * days[k] / total_days)
-        left -= out[k]
-    out[keys[-1]] = left  # остаток — последнему месяцу, чтобы сумма сошлась до сума
+def _clean_starts(v) -> list:
+    if isinstance(v, int):
+        v = [v]
+    if isinstance(v, str):
+        v = [x for x in v.replace(";", ",").replace(" ", ",").split(",") if x]
+    try:
+        days = sorted({int(x) for x in (v or [])})
+    except (TypeError, ValueError):
+        return []
+    return days if days and all(1 <= d <= 28 for d in days) and len(days) <= 6 else []
+
+
+def earn_slot(uid: int) -> list:
+    v = (flag_json("earn_periods") or {}).get(str(uid))
+    return _clean_starts(v) or _clean_starts(getattr(config, "EARN_PERIODS", {}).get(uid)) or [1]
+
+
+def slot_words(starts) -> str:
+    starts = _clean_starts(starts) or [1]
+    if starts == [1]:
+        return "с 1 по последнее число"
+    parts = []
+    for i, s in enumerate(starts):
+        nxt = starts[(i + 1) % len(starts)]
+        end = "конец" if nxt == 1 else str(nxt - 1)
+        parts.append(f"{s}–{end}")
+    return ("с " + parts[0].replace("–", " по ")) if len(parts) == 1 else ", ".join(parts)
+
+
+# Режимы периодов, из которых выбирает руководитель (числа начала этапов → название)
+EARN_MODES = [([1], "Месяц: 1–30/31"), ([11], "Месяц: 11–10"), ([10, 26], "2 этапа: 10–25 · 26–9"),
+              ([1, 11, 21], "3 этапа: 1–10 · 11–20 · 21–31")]
+
+
+def set_earn_slot(uid: int, starts):
+    if not employee(uid):
+        return False, "Сотрудник не найден."
+    days = _clean_starts(starts)
+    if not days:  # свой период: числа начала этапов 1–28, до 3 этапов
+        return False, "Впишите число от 1 до 28 (с какого числа начинается период)."
+    if len(days) > 3:
+        return False, "Не больше 3 этапов."
+    m = flag_json("earn_periods") or {}
+    m[str(uid)] = days
+    flag_json("earn_periods", m)
+    return True, f"{name(uid)}: режим — {dict((str(k), t) for k, t in EARN_MODES).get(str(days), 'свой: ' + slot_words(days))}"
+
+
+def _next_month(d):
+    return d.replace(year=d.year + d.month // 12, month=d.month % 12 + 1)
+
+
+def slot_range(starts, d=None):
+    """Период сотрудника, в который попадает день d: (первый день, последний день)."""
+    starts = _clean_starts(starts) or [1]
+    d = d or now().date()
+    if hasattr(d, "date"):
+        d = d.date()
+    before = [s for s in starts if s <= d.day]
+    if before:
+        d1 = d.replace(day=before[-1])
+    else:
+        d1 = (d.replace(day=1) - timedelta(days=1)).replace(day=starts[-1])
+    later = [s for s in starts if s > d1.day]
+    d2 = d1.replace(day=later[0]) if later else _next_month(d1).replace(day=starts[0])
+    return d1, d2 - timedelta(days=1)
+
+
+def slot_title(starts, d1, lang=None) -> str:
+    starts = _clean_starts(starts) or [1]
+    if starts == [1]:
+        return _month_title(d1.strftime("%Y-%m"), lang)
+    d1, d2 = slot_range(starts, d1)
+    return _period_title(d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d"), lang)
+
+
+def _row_day(r) -> str:
+    """День, по которому запись попадает в период: конец её периода (старые записи «за месяц» — конец месяца)."""
+    if r["date_to"]:
+        return r["date_to"]
+    first = datetime.strptime(r["month"] + "-01", "%Y-%m-%d").date()
+    return (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _row_range(r) -> tuple:
+    """Даты записи (с, по) строками; старые записи «за месяц» — весь месяц."""
+    if r["date_from"]:
+        return r["date_from"], r["date_to"] or r["date_from"]
+    first = datetime.strptime(r["month"] + "-01", "%Y-%m-%d").date()
+    return first.strftime("%Y-%m-%d"), (_next_month(first) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _in_slot(r, start: list):
+    """Начало периода сотрудника, в который запись входит ЦЕЛИКОМ (или None, если она выходит за его границы)."""
+    a, b = _row_range(r)
+    d1, d2 = slot_range(start, datetime.strptime(a, "%Y-%m-%d").date())
+    return d1 if b <= d2.strftime("%Y-%m-%d") else None
+
+
+def _is_bonus(r) -> bool:
+    if r["kind"]:
+        return r["kind"] == "bonus"
+    n = (r["note"] or "").strip().lower()  # старые записи: по комментарию «Bonus» / «Premiya»
+    return n.startswith(("bonus", "premiya", "бонус", "премия"))
+
+
+def _by_slot(rows, start: int, lang=None) -> list:
+    """Итоги по периодам сотрудника (новые сверху): общий заработок = прибыль от продаж + бонусы этого периода.
+    В период входят только записи, которые ЦЕЛИКОМ внутри него (записи, выходящие за границы, — никуда)."""
+    slots = {}
+    for r in rows:
+        d1 = _in_slot(r, start)
+        if not d1:
+            continue
+        k = d1.strftime("%Y-%m-%d")
+        m = slots.setdefault(k, {"month": k, "title": slot_title(start, d1, lang), "amount": 0, "sales": 0, "bonus": 0,
+                                 "parts": []})
+        bonus = _is_bonus(r)
+        m["amount"] += r["amount"]
+        m["bonus" if bonus else "sales"] += r["amount"]
+        m["parts"].append({"id": r["id"], "amount": r["amount"], "note": r["note"] or "", "bonus": bonus,
+                           "day": _row_day(r),
+                           "title": _period_title(r["date_from"], r["date_to"], lang) if r["date_from"]
+                           else _month_title(r["month"], lang)})
+    for m in slots.values():  # внутри: сначала прибыль от продаж, потом бонусы по датам
+        m["parts"].sort(key=lambda p: (p["bonus"], p["day"]))
+    return [slots[k] for k in sorted(slots, reverse=True)]
+
+
+MON_SHORT_RU = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+MON_SHORT_UZ = ["yan", "fev", "mar", "apr", "may", "iyn", "iyl", "avg", "sen", "okt", "noy", "dek"]
+
+
+def _short_period(a, b, lang=None) -> str:
+    """«1–10 дек», «26 ноя – 9 дек»."""
+    n = MON_SHORT_UZ if st.lang_of(lang) == "uz" else MON_SHORT_RU
+    if (a.year, a.month) == (b.year, b.month):
+        return f"{a.day}–{b.day} {n[b.month - 1]}"
+    return f"{a.day} {n[a.month - 1]} – {b.day} {n[b.month - 1]}"
+
+
+def _cycle(start: list, d, by_key: dict, lang=None) -> list:
+    """Этапы месяца сотрудника, в который попадает день d (каждый — с суммами из by_key)."""
+    anchor = slot_range(start, d)[0].replace(day=1)
+    today = now().date()
+    out = []
+    for st_day in start:
+        a1, a2 = slot_range(start, anchor.replace(day=st_day))
+        m = by_key.get(a1.strftime("%Y-%m-%d"), {})
+        out.append({"month": a1.strftime("%Y-%m-%d"), "short": _short_period(a1, a2, lang),
+                    "title": slot_title(start, a1, lang), "amount": m.get("amount", 0), "sales": m.get("sales", 0),
+                    "bonus": m.get("bonus", 0), "parts": m.get("parts", []),
+                    "current": a1 <= today <= a2, "future": a1 > today})
     return out
 
 
-def _by_month(rows, lang=None) -> list:
-    """Итоги по месяцам (новые сверху): сумма, сколько записей и из каких периодов сложилась."""
-    months = {}
+def _cycle_title(start: list, cycle: list, lang=None) -> str:
+    if start[0] == 1:
+        return _month_title(cycle[0]["month"][:7], lang)
+    end = slot_range(start, datetime.strptime(cycle[-1]["month"], "%Y-%m-%d").date())[1]
+    return _period_title(cycle[0]["month"], end.strftime("%Y-%m-%d"), lang)
+
+
+def earnings_of(uid: int, lang: str = None) -> dict:
+    """Заработок сотрудника: всего, за этот год, за текущий период (с N по N−1) и по периодам (новые сверху)."""
+    year = now().strftime("%Y")
+    start = earn_slot(uid)
+    with db() as c:
+        rows = c.execute("SELECT * FROM earnings WHERE user_id=? "
+                         "ORDER BY COALESCE(date_to, month || '-31') DESC, id DESC", (uid,)).fetchall()
+    months = _by_slot(rows, start, lang)
+    c1, c2 = slot_range(start)
+    cur = next((m for m in months if m["month"] == c1.strftime("%Y-%m-%d")), {})
+    # этапы текущего цикла (месяца сотрудника): 1 ячейка — сплошной месяц, 2 — два этапа, 3 — три
+    by_key = {m["month"]: m for m in months}
+    cycle = _cycle(start, c1, by_key, lang)
+    prev = _cycle(start, datetime.strptime(cycle[0]["month"], "%Y-%m-%d").date() - timedelta(days=1), by_key, lang)
+    outside = [{"id": r["id"], "amount": r["amount"], "note": r["note"] or "", "bonus": _is_bonus(r),
+                "title": _period_title(*_row_range(r), lang)} for r in rows if not _in_slot(r, start)]
+    inside = [r for r in rows if _in_slot(r, start)]
+    return {"total": sum(r["amount"] for r in inside),
+            "year": sum(r["amount"] for r in inside if _row_day(r).startswith(year)),
+            "count": len(rows), "cycle": cycle, "outside": outside,
+            "month_sum": sum(x["amount"] for x in cycle), "month_title": _cycle_title(start, cycle, lang),
+            "prev_sum": sum(x["amount"] for x in prev), "prev_title": _cycle_title(start, prev, lang),
+            "prev_sales": sum(x["sales"] for x in prev), "prev_bonus": sum(x["bonus"] for x in prev),
+            "mode": next((t for k, t in EARN_MODES if k == start), "Свой: " + slot_words(start)),
+            "last": months[0]["title"] if months else "",
+            "months": months,
+            "slot": start, "slot_words": slot_words(start),
+            "cur": cur.get("amount", 0), "cur_sales": cur.get("sales", 0), "cur_bonus": cur.get("bonus", 0),
+            "cur_title": slot_title(start, c1, lang),
+            "cur_from": c1.strftime("%Y-%m-%d"), "cur_to": c2.strftime("%Y-%m-%d")}
+
+
+# ---------- ежемесячный отчёт «ISH NATIJALARI» (кнопкой в кабинете: сотруднику в личку + в группу Atchet) ----------
+MONTHS_UZ_GEN = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr",
+                 "dekabr"]
+
+
+def _uzs(n) -> str:
+    return f"{int(round(n)):,}".replace(",", " ") + " so‘m"
+
+
+def _cycle_bounds(start: list, d):
+    """Первый и последний день месяца сотрудника (всех этапов), в который попадает день d."""
+    anchor = slot_range(start, d)[0].replace(day=1)
+    a1 = slot_range(start, anchor.replace(day=start[0]))[0]
+    a2 = slot_range(start, anchor.replace(day=start[-1]))[1]
+    return a1, a2
+
+
+def _period_sums(uid: int, a, b, start: list) -> dict:
+    """Прибыль от продаж и бонусы за месяц сотрудника [a, b] (записи — по дате окончания, как в Foyda)."""
+    with db() as c:
+        rows = c.execute("SELECT * FROM earnings WHERE user_id=?", (uid,)).fetchall()
+        days = c.execute("SELECT COUNT(DISTINCT substr(check_in, 1, 10)) FROM sessions WHERE user_id=? "
+                         "AND substr(check_in, 1, 10) BETWEEN ? AND ?",
+                         (uid, a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d"))).fetchone()[0]
+    sales = bonus = 0
     for r in rows:
-        parts = _split_by_month(r["date_from"], r["date_to"], r["amount"]) if r["date_from"] else {r["month"]: r["amount"]}
-        title = _period_title(r["date_from"], r["date_to"], lang) if r["date_from"] else _month_title(r["month"], lang)
-        for ym, part in parts.items():
-            m = months.setdefault(ym, {"month": ym, "title": _month_title(ym, lang), "amount": 0, "parts": []})
-            m["amount"] += part
-            m["parts"].append({"title": title, "amount": part, "note": r["note"] or "", "split": len(parts) > 1,
-                               "full": r["amount"]})
-    return [months[k] for k in sorted(months, reverse=True)]
+        f, t = _row_range(r)
+        if a.strftime("%Y-%m-%d") <= f and t <= b.strftime("%Y-%m-%d"):  # только целиком внутри периода
+            if _is_bonus(r):
+                bonus += r["amount"]
+            else:
+                sales += r["amount"]
+    return {"from": a, "to": b, "sales": sales, "bonus": bonus, "total": sales + bonus, "days": days}
+
+
+def _report_periods(uid: int, n: int = 8) -> list:
+    """Закончившиеся периоды для отчёта (новые сверху): каждый этап, а у 2- и 3-этапных ещё и весь месяц.
+    У сплошного месяца (1–30/31, 11–10) этап и месяц совпадают — один отчёт."""
+    start = earn_slot(uid)
+    today = now().date()
+    out, d = [], slot_range(start, today)[0] - timedelta(days=1)  # последний день прошлого этапа
+    while len(out) < n:
+        a, b = slot_range(start, d)
+        if len(start) > 1:
+            ca, cb = _cycle_bounds(start, a)
+            if cb == b:  # этап закрывает месяц — сначала отчёт за весь месяц
+                out.append({"key": f"m:{ca:%Y-%m-%d}", "kind": "m", "from": ca, "to": cb})
+            out.append({"key": f"s:{a:%Y-%m-%d}", "kind": "s", "from": a, "to": b,
+                        "stage": start.index(a.day) + 1, "stages": len(start)})
+        else:
+            out.append({"key": f"m:{a:%Y-%m-%d}", "kind": "m", "from": a, "to": b})
+        d = a - timedelta(days=1)
+    return out[:n]
+
+
+def _prev_period(uid: int, per: dict) -> dict:
+    """Предыдущий период того же вида: для этапа — прошлый этап, для месяца — прошлый месяц."""
+    start = earn_slot(uid)
+    d = per["from"] - timedelta(days=1)
+    if per["kind"] == "s":
+        a, b = slot_range(start, d)
+        return {"key": f"s:{a:%Y-%m-%d}", "from": a, "to": b}
+    a, b = _cycle_bounds(start, d) if len(start) > 1 else slot_range(start, d)
+    return {"key": f"m:{a:%Y-%m-%d}", "from": a, "to": b}
+
+
+def _ptitle(uid: int, per: dict) -> str:
+    t = _period_title(per["from"].strftime("%Y-%m-%d"), per["to"].strftime("%Y-%m-%d"))
+    if per["kind"] == "s":
+        return f"{per['stage']}-й этап · {t}"
+    return f"Весь месяц · {t}" if len(earn_slot(uid)) > 1 else t
+
+
+def _num(v) -> int:
+    try:
+        return int(str(v or "").replace(" ", "").replace(" ", "").replace(",", "").replace(".", "") or 0)
+    except ValueError:
+        return 0
+
+
+def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_total: int, prev_days: int) -> str:
+    """Текст «ISH NATIJALARI» по шаблону руководителя."""
+    emp = employee(uid) or {}
+    who = "Menejer" if "менеджер" in (emp.get("role") or "").lower() else "Xodim"
+    first = (emp.get("name") or name(uid)).split()[0]
+    dt = lambda x: f"{x.day}-{MONTHS_UZ_GEN[x.month - 1]}"
+    line = "━━━━━━━━━━━━━━"
+    total = sales + bonus
+    avg = total / days if days else 0
+    head = "🌟 <b>ISH NATIJALARI</b> 🌟"
+    if per["kind"] == "s":
+        head += f"\n🔖 {per['stage']}-bosqich ({per['stage']}/{per['stages']})"
+    elif len(earn_slot(uid)) > 1:
+        head += "\n🗓 Oylik natija (barcha bosqichlar)"
+    text = (f"{head}\n\n👤 {who}: <b>{first}</b>\n📅 Davr: {dt(per['from'])} — {dt(per['to'])}\n"
+            f"📆 Ish kunlari: {days} kun\n\n"
+            f"💎 <b>ASOSIY DAROMAD:</b>\n{_uzs(sales)}\n\n🎁 <b>BONUS:</b>\n{_uzs(bonus)}\n\n{line}\n\n"
+            f"💰 <b>JAMI DAROMAD:</b>\n\n<b>{_uzs(total)}</b>\n\n"
+            f"📅 Bir kunlik o‘rtacha daromad:\n{_uzs(avg)}\n\n{line}\n\n📊 <b>TAQQOSLASH</b>\n\n")
+    q_avg = prev_total / prev_days if prev_total and prev_days else 0
+    if q_avg:
+        diff = round(avg) - round(q_avg)
+        pct = diff / q_avg * 100
+        sign = "+" if diff > 0 else "−" if diff < 0 else ""
+        pct_t = f"{sign}{abs(pct):.2f}".replace(".", ",") + "%"
+        text += (f"🔹 O‘tgan davr: {_uzs(q_avg)}/kun\n🔹 Joriy davr: {_uzs(avg)}/kun\n\n"
+                 f"{'📈' if diff > 0 else '📉' if diff < 0 else '➖'} Farq: {sign}{_uzs(abs(diff))}/kun ({pct_t})\n\n")
+        if diff > 0:
+            text += "🔥 Ajoyib natija! O‘tgan davrdan yuqori — shu sur’atda davom etamiz! 🚀"
+        elif diff < 0:
+            text += ("💪 Bu safar natija biroz pasaydi, lekin bu to‘xtash uchun sabab emas! "
+                     "Keyingi davrda yanada yuqori natijaga erishamiz! 🚀")
+        else:
+            text += "👍 Natija barqaror! Keyingi davrda yanada yuqoriga chiqamiz! 🚀"
+    else:
+        text += f"🔹 Joriy davr: {_uzs(avg)}/kun\n\n🚀 Keyingi davrda yanada yuqori natijaga erishamiz!"
+    return text
+
+
+def _sent_rec(allv: dict, k: str) -> dict:
+    v = allv.get(k) or {}
+    return v if isinstance(v, dict) else {"at": v}
+
+
+def report_form(uid: int, key: str = "", vals: dict = None) -> dict:
+    """Форма отчёта: закончившиеся периоды, выбранный, поля (из Foyda и отметок — руководитель правит), текст."""
+    pers = _report_periods(uid)
+    per = next((p for p in pers if p["key"] == key), pers[0])
+    sent_all = flag_json("month_reports_sent") or {}
+    start = earn_slot(uid)
+    s = _period_sums(uid, per["from"], per["to"], start)
+    pv = _prev_period(uid, per)
+    ps = _period_sums(uid, pv["from"], pv["to"], start)
+    psent = _sent_rec(sent_all, f"{uid}:{pv['key']}")
+    sent = _sent_rec(sent_all, f"{uid}:{per['key']}")
+    stage_days = 0
+    if per["kind"] == "m" and len(start) > 1:  # месяц из этапов: дни — сумма дней из отправленных отчётов этапов
+        for st_day in start:
+            a1 = slot_range(start, per["from"].replace(day=st_day))[0]  # per["from"] — начало месяца сотрудника
+            stage_days += _num(_sent_rec(sent_all, f"{uid}:s:{a1:%Y-%m-%d}").get("days"))
+    # рабочие дни по умолчанию — все дни периода (сотрудник получает за весь период); руководитель может поправить
+    cal = (per["to"] - per["from"]).days + 1
+    pcal = (pv["to"] - pv["from"]).days + 1
+    f = {"days": sent.get("days") or stage_days or cal, "sales": sent.get("sales", s["sales"]),
+         "bonus": sent.get("bonus", s["bonus"]),
+         "prev_total": sent.get("prev_total", psent.get("total") or ps["total"]),
+         "prev_days": sent.get("prev_days", psent.get("days") or pcal)}
+    for k, v in (vals or {}).items():
+        if k in f and v is not None:
+            f[k] = v
+    n = {k: _num(v) for k, v in f.items()}
+    lst = [{"key": p["key"], "title": _ptitle(uid, p), "sent": bool(sent_all.get(f"{uid}:{p['key']}"))} for p in pers]
+    return {"periods": lst, "key": per["key"], "title": _ptitle(uid, per), "fields": f,
+            "prev_title": _period_title(pv["from"].strftime("%Y-%m-%d"), pv["to"].strftime("%Y-%m-%d")),
+            "text": report_text(uid, per, n["days"], n["sales"], n["bonus"], n["prev_total"], n["prev_days"]),
+            "sent": sent.get("at", ""), "group": bool(getattr(config, "PENALTY_CHATS", {}).get(uid))}
+
+
+def send_report(uid: int, key: str, vals: dict):
+    if not employee(uid):
+        return False, "Сотрудник не найден."
+    r = report_form(uid, key, vals)
+    n = {k: _num(v) for k, v in r["fields"].items()}
+    if n["days"] <= 0:
+        return False, "Впишите рабочие дни (Ish kunlari)."
+    if n["sales"] + n["bonus"] <= 0:
+        return False, "Впишите прибыль."
+    own = getattr(config, "PENALTY_CHATS", {}).get(uid)
+    with db() as c:
+        notify(c, uid, "HTML:" + r["text"])
+        if own:
+            c.execute("INSERT INTO outbox(chat_id, text) VALUES(?, ?)", (own[0], "HTML:" + r["text"]))
+        notify_admins(c, "HTML:📤 <b>Отчёт отправлен</b> · " + name(uid) + "\n\n" + r["text"])
+    m = flag_json("month_reports_sent") or {}
+    m[f"{uid}:{r['key']}"] = dict(n, total=n["sales"] + n["bonus"], at=now().strftime("%d.%m %H:%M"))
+    flag_json("month_reports_sent", m)
+    return True, f"📤 Отчёт отправлен: {name(uid)} — в личку" + (" и в группу Atchet" if own else "")
+
+
+def report_reminders() -> int:
+    """Утром после конца этапа (и месяца) — напомнить руководителю отправить отчёты. Раз на период."""
+    t = now()
+    if t.hour < 10:
+        return 0
+    due = {}
+    for uid in config.EMPLOYEES:
+        for p in _report_periods(uid, 2):
+            if p["to"] == t.date() - timedelta(days=1) and flag_once(f"report_remind:{uid}:{p['key']}"):
+                due.setdefault(_ptitle(uid, p), []).append(name(uid))
+    if due:
+        with db() as c:
+            notify_admins(c, "📊 Закончился период — пора отправить отчёты «ISH NATIJALARI»:\n\n" + "\n".join(
+                f"• {k}: {', '.join(v)}" for k, v in due.items()) +
+                "\n\nКабинет → Команда → сотрудник → 💵 Foyda → 📊 Отчёт")
+    return len(due)
+
+
+# ---------- команды: руководитель (CEO) распределяет сотрудников по командам лидеров ----------
+# Начальные значения — config.TEAM_LEADS {сотрудник: лидер}; изменения из кабинета — flag_json("team_leads") (0 — без лидера).
+
+def team_leads() -> dict:
+    out = {int(k): int(v) for k, v in getattr(config, "TEAM_LEADS", {}).items()}
+    for k, v in (flag_json("team_leads") or {}).items():
+        out[int(k)] = int(v or 0)
+    return {k: v for k, v in out.items() if v and k in config.EMPLOYEES and v in config.EMPLOYEES and k != v}
+
+
+def _ancestors(uid: int, leads: dict) -> set:
+    seen = set()
+    while uid in leads and uid not in seen:
+        seen.add(uid)
+        uid = leads[uid]
+    return seen | {uid}
+
+
+def set_team(leader: int, members) -> tuple:
+    """Состав команды лидера: отмеченные — к нему, снятые — без лидера."""
+    if leader not in config.EMPLOYEES:
+        return False, "Сотрудник не найден."
+    try:
+        members = {int(m) for m in (members or [])}
+    except (TypeError, ValueError):
+        return False, "Неверный список."
+    leads = team_leads()
+    up = _ancestors(leader, leads)  # нельзя взять в команду своего лидера (и выше) — будет круг
+    bad = [name(m) for m in members if m in up]
+    if bad:
+        return False, f"Нельзя: {', '.join(bad)} — лидер(ы) выше по цепочке."
+    m = flag_json("team_leads") or {}
+    for uid in config.EMPLOYEES:
+        if uid in members:
+            m[str(uid)] = leader
+        elif leads.get(uid) == leader:
+            m[str(uid)] = 0
+    flag_json("team_leads", m)
+    return True, f"👥 Команда {name(leader)}: {len(members)} чел."
+
+
+def my_team(uid: int) -> dict:
+    """Лидер сотрудника и его команда (с подкомандами)."""
+    leads = team_leads()
+    kids = {}
+    for k, v in leads.items():
+        kids.setdefault(v, []).append(k)
+
+    L = staff_lang(uid)
+
+    def node(u, depth=0):
+        e = employee(u) or {}
+        sub = [node(k, depth + 1) for k in sorted(kids.get(u, []), key=name)] if depth < 3 else []
+        return {"id": u, "name": name(u), "role": st.role(e.get("role", ""), L), "team": sub,
+                "size": len(sub) + sum(x["size"] for x in sub)}
+    lead = leads.get(uid)
+    return {"lead": {"id": lead, "name": name(lead), "role": st.role((employee(lead) or {}).get("role", ""), L)}
+            if lead else None, "members": node(uid)["team"]}
+
+
+def migrate_teams() -> None:
+    """Один раз: должности «Лидер менеджер» / «Старший менеджер» для команды из config.TEAM_LEADS."""
+    if not flag_once("migrate_team_roles_2026_12"):
+        return
+    leads = {int(k): int(v) for k, v in getattr(config, "TEAM_LEADS", {}).items()}
+    for lead in set(leads.values()):
+        if lead in config.EMPLOYEES:
+            set_role(lead, "Лидер менеджер")
+    for m in leads:
+        if m in config.EMPLOYEES:
+            set_role(m, "Старший менеджер")
 
 
 def earnings_team() -> list:
