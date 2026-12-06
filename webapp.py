@@ -27,6 +27,7 @@ import followup
 import crm
 import autoreply
 import msgr
+import radichat
 import tgnumbers
 import posts
 import projects
@@ -349,6 +350,11 @@ def api_msgr_admin(uid, data):
     if a == "owner_code":
         msgr.set_owner_code(str(data.get("code") or ""))
         msg = "✅ Код входа по номеру сохранён" if (data.get("code") or "").strip() else "Код снят — вход по номеру открыт"
+    if a == "rc_owner_login":
+        rr = radichat.set_owner(str(data.get("login") or ""), str(data.get("password") or ""))
+        if not rr.get("ok"):
+            return jsonify(rr), 400
+        msg = "✅ Логин руководителя для веб RADI Chat сохранён"
     if a in ("disable", "enable", "kick"):
         msgr.set_disabled(str(data.get("id") or ""), a != "enable")
         msg = {"disable": "🚫 Телефон отключён", "enable": "✅ Телефон снова подключён",
@@ -369,10 +375,96 @@ def api_msgr_admin(uid, data):
                    funnels=msgr.funnels(), stages=msgr.stages_all(),
                    whitelist="\n".join(s["whitelist"]), keepalive=s["keepalive"], violations=msgr.violations(50),
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
+                   rc_owner_login=radichat.owner_login_name(),
                    assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action")},
                    assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS,
                    chats=msgr.chats_admin(str(data.get("q") or "")), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled())
+
+
+# ---------- RADI Chat (веб): вход по логину/паролю, переписки менеджера / руководителя ----------
+
+def _rc_sess():
+    return radichat.session(str((request.get_json(silent=True) or {}).get("token") or ""))
+
+
+@app.post("/api/radichat/login")
+def api_rc_login():
+    d = request.get_json(silent=True) or {}
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+    r = radichat.login(str(d.get("login") or ""), str(d.get("password") or ""), ip)
+    return jsonify(r), (200 if r.get("ok") else 401)
+
+
+@app.post("/api/radichat/logout")
+def api_rc_logout():
+    radichat.logout(str((request.get_json(silent=True) or {}).get("token") or ""))
+    return jsonify(ok=True)
+
+
+@app.post("/api/radichat/chats")
+def api_rc_chats():
+    s = _rc_sess()
+    if not s:
+        return jsonify(ok=False, error="unauth"), 401
+    d = request.get_json(silent=True) or {}
+    return jsonify(radichat.chats(s, str(d.get("q") or ""), str(d.get("only") or "")))
+
+
+@app.post("/api/radichat/messages")
+def api_rc_messages():
+    s = _rc_sess()
+    if not s:
+        return jsonify(ok=False, error="unauth"), 401
+    d = request.get_json(silent=True) or {}
+    return jsonify(radichat.messages(s, str(d.get("conn") or ""), int(d.get("chat") or 0), int(d.get("before") or 0)))
+
+
+@app.post("/api/radichat/send")
+def api_rc_send():
+    s = _rc_sess()
+    if not s:
+        return jsonify(ok=False, error="unauth"), 401
+    d = request.get_json(silent=True) or {}
+    photo = b""
+    raw = str(d.get("photo") or "")
+    if raw:
+        try:
+            photo = base64.b64decode(raw.split(",", 1)[-1], validate=True)
+        except Exception:  # noqa: BLE001
+            return jsonify(ok=False, msg="Фото не загрузилось, выберите ещё раз.")
+    ok, msg = radichat.send(s, str(d.get("conn") or ""), int(d.get("chat") or 0), str(d.get("text") or ""), photo)
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/radichat/client")
+def api_rc_client():
+    s = _rc_sess()
+    if not s:
+        return jsonify(ok=False, error="unauth"), 401
+    d = request.get_json(silent=True) or {}
+    return jsonify(ok=True, **radichat.card(s, int(d.get("chat") or 0), str(d.get("phone") or "")))
+
+
+@app.post("/api/radichat/assign")
+def api_rc_assign():
+    s = _rc_sess()
+    if not s:
+        return jsonify(ok=False, error="unauth"), 401
+    d = request.get_json(silent=True) or {}
+    peer = int(d.get("chat") or 0)
+    if d.get("funnel") is not None:
+        return jsonify(radichat.move_funnel(s, peer, int(d.get("funnel") or 1)))
+    return jsonify(radichat.move_stage(s, peer, int(d.get("stage") or 1)))
+
+
+@app.post("/api/radichat/stages")
+def api_rc_stages():
+    s = _rc_sess()
+    if not s:
+        return jsonify(ok=False, error="unauth"), 401
+    d = request.get_json(silent=True) or {}
+    return jsonify(radichat.set_stages(s, int(d.get("sfunnel") or 1), d.get("names") or []))
 
 
 @app.post("/api/app/logout")
@@ -3105,11 +3197,17 @@ PAGE = r"""<!doctype html>
     <button class="btn btn-main" id="as-save" style="width:100%">💾 Сохранить</button>
   </div>
 
+  <div id="view-radichat" class="hidden" style="position:fixed;inset:0;z-index:60;background:#0e1621">
+    <button onclick="show('team')" style="position:absolute;top:calc(8px + env(safe-area-inset-top,0px));left:10px;z-index:2;
+      width:40px;height:40px;border-radius:50%;border:0;background:rgba(0,0,0,.45);color:#fff;font-size:20px">‹</button>
+    <iframe id="rc-frame" style="border:0;width:100%;height:100%" title="RADI Chat"></iframe>
+  </div>
+
   <div id="view-msgr" class="hidden">
     <div class="page-title">📱 RADI Chat</div>
     <div class="page-sub">Telegram рабочего аккаунта на телефонах менеджеров</div>
     <div class="card"><b>Рабочие номера</b>
-      <div class="hint" style="margin:6px 0 8px">Воронки компании (рабочие номера, SIM). Подключите номер один раз — сотрудники входят по ключу. ✏️ — задать название воронки (напр. «Воронка 1 — Новые»): оно видно сотруднику в профиле приложения.</div>
+      <div class="hint" style="margin:6px 0 8px">Воронки компании (рабочие номера, SIM). Подключите номер один раз — менеджеры входят по логину и паролю. ✏️ — задать название воронки (напр. «Воронка 1 — Новые»): оно видно сотруднику в профиле приложения.</div>
       <div id="ms-nums"></div>
       <div id="ms-num-add" style="margin-top:8px">
         <input id="ms-num-phone" placeholder="+998 90 123 45 67" inputmode="tel" style="margin-bottom:8px">
@@ -3120,7 +3218,7 @@ PAGE = r"""<!doctype html>
         <button class="btn btn-main" id="ms-num-next" style="width:100%">Дальше</button></div>
       <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
         <b style="font-size:14px">🔒 Код входа по номеру</b>
-        <div class="hint" style="font-size:12px;margin:4px 0 8px">В приложении перед входом по номеру спросит этот код. Сотрудники входят по ключу и код не видят. Пусто — вход по номеру без кода.</div>
+        <div class="hint" style="font-size:12px;margin:4px 0 8px">В приложении перед входом по номеру спросит этот код. Менеджеры входят по логину и код не видят. Пусто — вход по номеру без кода.</div>
         <div style="display:flex;gap:8px"><input id="ms-owner-code" placeholder="Придумайте код" style="flex:1">
           <button class="btn btn-soft" id="ms-owner-save" style="padding:10px 14px">Сохранить</button></div>
         <div class="hint" id="ms-owner-state" style="font-size:12px;margin-top:6px"></div>
@@ -3136,7 +3234,7 @@ PAGE = r"""<!doctype html>
     </div>
     <div class="card">
       <b>Менеджер: вход по логину</b>
-      <div class="hint" style="margin:6px 0 10px">Создайте менеджеру логин и пароль — он войдёт в приложение (без ключа). Клиенты распределяются по общим этапам сделки (см. карточку выше); менеджер переключает этапы наверху и перемещает в них клиентов.</div>
+      <div class="hint" style="margin:6px 0 10px">Создайте менеджеру логин и пароль — он войдёт в приложение и в веб RADI Chat. Видит только свои чаты; клиенты распределяются по общим этапам сделки (см. карточку выше); менеджер переключает этапы наверху и перемещает в них клиентов.</div>
       <select id="ml-staff" style="margin-bottom:8px;width:100%"><option value="">— Выберите сотрудника —</option></select>
       <select id="ml-number" style="margin-bottom:8px;width:100%"></select>
       <input id="ml-login" placeholder="Логин (латиница, напр. manager_aziz)" autocomplete="off" autocapitalize="none" style="margin-bottom:8px">
@@ -3145,17 +3243,15 @@ PAGE = r"""<!doctype html>
       <div id="ml-list" style="margin-top:12px"></div>
     </div>
     <div class="card">
-      <b>Ключ доступа сотрудника <span class="hint" style="font-size:11px;font-weight:500">(старый способ, разовый вход)</span></b>
-      <div class="hint" style="margin:6px 0 10px">Выберите сотрудника и получите ключ (8 цифр, 10 минут, один раз). Сотрудник вводит его в RADI Chat и сразу входит в рабочий аккаунт — номер, код и облачный пароль ему не нужны. Одному сотруднику можно выдать ключи на несколько воронок.</div>
-      <select id="ms-staff" style="margin-bottom:8px;width:100%"><option value="">— Чей телефон? Выберите сотрудника —</option></select>
-      <select id="ms-number" class="hidden" style="margin-bottom:8px;width:100%"></select>
-      <button class="btn btn-main" id="ms-code-btn" style="width:100%">🔑 Получить ключ</button>
-      <div id="ms-code" class="hidden" style="text-align:center;margin-top:12px"><b id="ms-code-v" style="font-size:34px;letter-spacing:6px"></b>
-        <div class="hint" id="ms-code-h"></div>
-        <button class="btn btn-soft" id="ms-code-send" style="width:100%;margin-top:10px">📩 Отправить сотруднику в бот</button></div>
+      <b>Руководитель: вход в веб RADI Chat</b>
+      <div class="hint" style="margin:6px 0 10px">Ваш логин и пароль для веб-версии RADI Chat (кнопка «📲 RADI Chat (веб)» на Главной). Видите все чаты, без ограничений.</div>
+      <input id="ro-login" placeholder="Логин (латиница, напр. hojayin)" autocomplete="off" autocapitalize="none" style="margin-bottom:8px">
+      <input id="ro-pass" type="text" placeholder="Пароль (пусто — оставить прежний)" autocomplete="off" style="margin-bottom:10px">
+      <button class="btn btn-main" id="ro-save" style="width:100%">💾 Сохранить логин руководителя</button>
+      <div class="hint" id="ro-state" style="font-size:12px;margin-top:6px"></div>
     </div>
     <div class="card"><b>Активные сессии</b>
-      <div class="hint" style="margin:6px 0 8px">Менеджеры в приложении сейчас. Внутри — их воронки (рабочий номер + ключ). «Выкинуть» завершает сессию: сотрудник выходит из аккаунта.</div>
+      <div class="hint" style="margin:6px 0 8px">Менеджеры в приложении сейчас. Внутри — их воронки (рабочий номер). «Выкинуть» завершает сессию: сотрудник выходит из аккаунта.</div>
       <div id="ms-sessions"></div></div>
     <div class="card"><b>Все телефоны</b><div class="hint" style="font-size:12px;margin:4px 0 8px">включая отключённые</div><div id="ms-devs" style="margin-top:4px"></div></div>
     <div class="card"><b>Доступы для всех (по умолчанию)</b>
@@ -3384,7 +3480,8 @@ PAGE = r"""<!doctype html>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="crm" style="grid-column:1/-1"><div class="f-ic">💬</div><div><b style="font-size:16px">Чаты · CRM</b><span id="d-crm">переписки рабочих аккаунтов</span></div><i>›</i></button>
-      <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
+      <button class="card dtile" data-dgo="radichat" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">RADI Chat (веб)</b><span>чаты, воронки и этапы — как в приложении</span></div><i>›</i></button>
+      <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat — настройки</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
       <button class="card dtile" id="go-appsec" style="grid-column:1/-1"><div class="f-ic">📲</div><div><b style="font-size:16px">Разделы в приложении</b><span>что видно сотрудникам в RADI Team</span></div><i>›</i></button>
     </div>
     <div class="card bday hidden" id="bday">
@@ -3753,7 +3850,7 @@ async function action(path, body) {
 }
 
 /* ---------- экраны ---------- */
-const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
+const SUBPAGES = {crm: "team", crmchat: "crm", radichat: "team", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
                   projects: "team", project: "projects", posting: "team", earn: "me", "earn-admin": "team", msgr: "team", appsec: "team"};  // страница → куда ведёт «назад»
 /* Разделы, скрытые руководителем в приложении RADI Team (в Telegram-боте видно всё) */
 const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat: "crm", "invest-admin": "invest"};
@@ -3772,7 +3869,7 @@ function show(v, refresh = false) {
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "radichat"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
@@ -3789,6 +3886,7 @@ function show(v, refresh = false) {
     window.scrollTo(0, 0);
     crmOnShow(v);
     if (v === "msgr") msgrLoad();
+    if (v === "radichat" && !$("rc-frame").getAttribute("src")) $("rc-frame").setAttribute("src", "/static/radichat.html");
     if (v === "appsec") appSecLoad();
     if (v === "receipts") { renderRcForm(); loadReceipts(); }
   }
@@ -7095,15 +7193,9 @@ function msgrRender(r) {
       inp.onkeydown = e => { if (e.key === "Enter") save(); };
       row.querySelector(".ms-ren-no").onclick = () => msgrApi({action: "reload"});
     });
-    const ready = r.numbers.filter(n => n.ready), ns = $("ms-number"), curN = ns.value;
-    ns.innerHTML = ready.map(n => `<option value="${n.id}">📞 ${esc(n.title)}</option>`).join("");
-    ns.classList.toggle("hidden", ready.length < 2);  // один номер — выбирать нечего
-    if (curN) ns.value = curN;
   }
-  const sel = $("ms-staff"), cur = sel.value;
-  sel.innerHTML = `<option value="">— Чей телефон? Выберите сотрудника —</option>` +
-    (r.staff || []).map(x => `<option value="${x.uid}">${esc(x.name)}</option>`).join("");
-  sel.value = cur;
+  if ($("ro-login") && document.activeElement !== $("ro-login")) $("ro-login").value = r.rc_owner_login || "";
+  if ($("ro-state")) $("ro-state").textContent = r.rc_owner_login ? ("Логин установлен: " + r.rc_owner_login) : "Логин ещё не задан.";
 
   // --- Этапы воронок + Менеджер: вход по логину ---
   if (r.funnels && $("fs-funnel")) {
@@ -7204,7 +7296,7 @@ function msgrRender(r) {
 async function msgrApi(body) {
   try { const r = await api("/api/msgr/admin", body); msgrRender(r); if (r.msg) toast(r.msg); return r; } catch (e) { toast(e.message); }
 }
-function msgrLoad() { $("ms-code").classList.add("hidden"); msgrApi({}); }
+function msgrLoad() { msgrApi({}); }
 function mlFill() {
   const uid = Number($("ml-staff").value || 0);
   const st = (window._msStaff || []).find(x => x.uid === uid);
@@ -7257,18 +7349,12 @@ if ($("fs-save")) $("fs-save").onclick = async () => {
     msgrRender(r); toast("✅ Этапы сохранены");
   } catch (e) { toast(e.message); }
 };
-$("ms-code-btn").onclick = async () => {
+if ($("ro-save")) $("ro-save").onclick = async () => {
+  const login = $("ro-login").value.trim();
+  if (!login) return toast("Введите логин руководителя");
   try {
-    if (!$("ms-staff").value) return toast("Выберите сотрудника");
-    const ready = (window._msNumbers || []).filter(n => n.ready);
-    const number_id = ready.length ? Number($("ms-number").value || ready[0].id) : 0;
-    const r = await api("/api/msgr/admin", {action: "code", staff_uid: Number($("ms-staff").value), number_id});
-    const numTitle = number_id ? (ready.find(n => n.id === number_id) || {}).title : "";
-    window._msLastKey = {staff_uid: Number($("ms-staff").value), number_title: numTitle || ""};
-    $("ms-code-v").textContent = r.code;
-    $("ms-code-h").textContent = `Для: ${r.name}${numTitle ? " · " + numTitle : ""} · действует ${r.minutes} минут, один раз`;
-    $("ms-code-send").classList.toggle("hidden", !$("ms-staff").value);
-    $("ms-code").classList.remove("hidden");
+    const r = await api("/api/msgr/admin", {action: "rc_owner_login", login, password: $("ro-pass").value});
+    msgrRender(r); $("ro-pass").value = ""; toast("✅ Логин руководителя сохранён: " + login);
   } catch (e) { toast(e.message); }
 };
 /* подключение рабочего номера: номер → код из Telegram → облачный пароль */
@@ -7301,18 +7387,6 @@ $("ms-owner-save").onclick = () => {
     tg.showConfirm(v.trim() ? "Сохранить код входа по номеру?" : "Снять код? Вход по номеру станет без кода.",
       ok => { if (ok) { msgrApi({action: "owner_code", code: v}); $("ms-owner-code").value = ""; } });
   else msgrApi({action: "owner_code", code: v});
-};
-$("ms-code-send").onclick = async () => {
-  const k = window._msLastKey; if (!k || !k.staff_uid) return;
-  try {
-    const r = await api("/api/msgr/admin", {action: "code", staff_uid: k.staff_uid,
-      number_id: (window._msNumbers || []).filter(n => n.ready).find(n => n.title === k.number_title)?.id || 0,
-      send: true, number_title: k.number_title});
-    $("ms-code-v").textContent = r.code;
-    $("ms-code-h").textContent = `Новый ключ отправлен в бот сотруднику. Старый больше не действует.`;
-    window._msLastKey = {staff_uid: k.staff_uid, number_title: k.number_title};
-    toast(r.sent ? "📩 Ключ отправлен сотруднику в бот" : "Ключ обновлён, но отправить не удалось");
-  } catch (e) { toast(e.message); }
 };
 $("ms-save").onclick = () => {
   const perms = {}; document.querySelectorAll("[data-ms-perm]").forEach(i => perms[i.dataset.msPerm] = i.checked);

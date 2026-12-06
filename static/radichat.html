@@ -1,0 +1,374 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RADI Chat</title>
+<style>
+  /* RADI Chat (веб) — один тёмный мир, как Telegram-форк. */
+  :root{
+    --bg:#0e1621; --bg2:#17212b; --card:#182533; --card2:#202b36;
+    --line:#101a24; --hair:#213040;
+    --fg:#eef3f8; --muted:#7a8a99; --faint:#5b6a78;
+    --in:#182533; --out:#2b5278;
+    --accent:#8774e1; --accent2:#6d28d9;
+    --grad:linear-gradient(150deg,#a78bfa,#6d28d9);
+    --ok:#4db36a; --warn:#e0a63b; --red:#e5584f;
+    color-scheme:dark;
+    --ff:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:#06080c;color:var(--fg);font-family:var(--ff);-webkit-font-smoothing:antialiased;display:flex;justify-content:center}
+  .app{width:100%;max-width:440px;min-height:100%;background:var(--bg);position:relative;display:flex;flex-direction:column;overflow:hidden}
+  @media(min-width:460px){.app{box-shadow:0 0 60px rgba(0,0,0,.6);min-height:860px;height:94vh;margin:3vh 0;border-radius:22px}}
+  button{font-family:inherit;cursor:pointer;color:inherit}
+  .hide{display:none!important}
+  input,textarea{font-family:inherit}
+
+  .bar{background:var(--bg2);display:flex;align-items:center;gap:10px;flex:none;padding:10px 12px;
+    padding-top:calc(10px + env(safe-area-inset-top,0px));
+    padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px));
+    border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+  .bar .ttl{font-size:17px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar .sub{font-size:12px;color:var(--muted);font-weight:400}
+  .ic{width:38px;height:38px;border-radius:50%;border:0;background:transparent;font-size:19px;display:flex;align-items:center;justify-content:center;flex:none}
+  .ic:active{background:rgba(255,255,255,.06)}
+
+  .fbar{background:var(--bg2);flex:none;border-bottom:1px solid var(--line)}
+  .frow{display:flex;gap:7px;overflow-x:auto;padding:8px 12px;scrollbar-width:none}
+  .frow::-webkit-scrollbar{display:none}
+  .srow{padding-top:0;padding-bottom:10px}
+  .fch{flex:none;border:1.5px solid var(--hair);border-radius:99px;padding:7px 14px;font-size:13.5px;font-weight:700;background:var(--card2);color:var(--fg);white-space:nowrap}
+  .fch.on{border-color:var(--accent);background:rgba(135,116,225,.25)}
+  .sch{flex:none;border:1.5px solid var(--hair);border-radius:99px;padding:6px 14px;font-size:13px;background:var(--card2);color:var(--fg);white-space:nowrap}
+  .sch.on{border-color:transparent;background:var(--grad);color:#fff;font-weight:600}
+  .sch.add{border-style:dashed;color:var(--muted);font-weight:700}
+
+  .list{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .arch{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);color:var(--muted)}
+  .row{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .row:active{background:var(--card)}
+  .ava{width:52px;height:52px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:19px;color:#fff;background:var(--grad);overflow:hidden}
+  .ava img{width:100%;height:100%;object-fit:cover}
+  .mid{flex:1;min-width:0}
+  .nm{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+  .nm b{font-size:15.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nm .tm{font-size:12px;color:var(--muted);flex:none}
+  .pv{display:flex;justify-content:space-between;gap:8px;margin-top:3px}
+  .pv span{color:var(--muted);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .badge{min-width:22px;height:22px;border-radius:11px;background:var(--accent);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 7px;flex:none}
+  .tags{display:flex;gap:5px;margin-top:4px;flex-wrap:wrap}
+  .tag{font-size:11px;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--muted)}
+  .tag.del{color:#f1a39c} .tag.win{color:#86c99a}
+  .empty{color:var(--muted);text-align:center;padding:48px 24px;font-size:14px;line-height:1.5}
+
+  .feed{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:7px}
+  .msg{max-width:80%;padding:7px 11px;border-radius:14px;font-size:14.5px;line-height:1.35;word-wrap:break-word;overflow-wrap:anywhere}
+  .msg.in{align-self:flex-start;background:var(--in);border-bottom-left-radius:5px}
+  .msg.out{align-self:flex-end;background:var(--out);border-bottom-right-radius:5px}
+  .msg.del{opacity:.75;outline:1px dashed #5a3b3b}
+  .msg img{border-radius:10px;max-height:300px;display:block}
+  .msg audio,.msg video{max-width:100%;border-radius:10px}
+  .msg .mt{font-size:10.5px;color:var(--faint);text-align:right;margin-top:2px}
+  .msg.out .mt{color:#9db6d6}
+  .msg .who{font-size:11px;color:var(--muted);margin-bottom:2px}
+  .msg .old{font-size:11.5px;color:#c9a36a;margin-top:3px}
+  .day{align-self:center;background:rgba(0,0,0,.35);color:#c9d6e2;font-size:11.5px;padding:3px 10px;border-radius:99px;margin:4px 0}
+  .foot{flex:none;background:var(--bg2);border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:8px 10px;
+    padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));
+    padding-left:max(10px,env(safe-area-inset-left,0px));padding-right:max(10px,env(safe-area-inset-right,0px))}
+  .foot.off{opacity:.5;pointer-events:none}
+  .foot input{flex:1;background:var(--card);border:0;border-radius:20px;color:var(--fg);padding:11px 14px;font-size:15px;outline:none}
+  .foot .snd{width:44px;height:44px;border-radius:50%;border:0;background:var(--grad);font-size:18px;flex:none}
+  .note{background:var(--bg2);color:var(--muted);font-size:12.5px;padding:8px 14px;border-top:1px solid var(--line);text-align:center}
+  .chip-st{background:rgba(135,116,225,.22);border:1px solid var(--accent);color:#cfc4ff;font-size:11.5px;padding:2px 9px;border-radius:99px;white-space:nowrap}
+
+  .ov{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;display:flex;align-items:flex-end;justify-content:center}
+  .sheet{width:100%;max-width:440px;background:var(--bg2);border-radius:18px 18px 0 0;padding:16px;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--hair);animation:up .22s ease}
+  @keyframes up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+  .sheet h3{margin:2px 0 12px;font-size:17px}
+  .lbl{font-size:12px;color:var(--muted);margin:10px 0 7px;font-weight:600}
+  .opt{display:flex;align-items:center;gap:10px;padding:12px;border-radius:12px;background:var(--card);margin-bottom:8px;font-size:15px}
+  .btn{display:block;width:100%;border:0;border-radius:12px;padding:13px;font-size:15px;font-weight:600;background:var(--card2);color:var(--fg);margin-top:8px}
+  .btn.main{background:var(--grad);color:#fff}
+  .ed-row{display:flex;gap:8px;margin-bottom:8px}
+  .ed-row input{flex:1;background:var(--card);border:1px solid var(--hair);border-radius:10px;color:var(--fg);padding:10px 12px;font-size:15px;outline:none}
+  .ed-row .x{width:44px;border:0;border-radius:10px;background:var(--card2);color:var(--muted);font-size:16px;flex:none}
+
+  .billz .top{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+  .lvl{font-size:12px;padding:3px 10px;border-radius:99px;font-weight:700}
+  .g-gold{background:rgba(224,166,59,.2);color:#f0c66b}.g-silver{background:rgba(180,190,200,.2);color:#cfd8e0}.g-bronze{background:rgba(205,127,80,.2);color:#e0a87f}
+  .stat{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 2px}
+  .stat>div{background:var(--card);border-radius:12px;padding:12px}
+  .stat b{display:block;font-size:18px}.stat span{font-size:12px;color:var(--muted)}
+
+  .login{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:30px 26px;text-align:center}
+  .logo{font-size:30px;font-weight:800;letter-spacing:1px}
+  .logo span{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  .login .hint{color:var(--muted);font-size:13.5px;line-height:1.5;margin-bottom:6px;white-space:pre-line}
+  .login input{width:100%;max-width:320px;background:var(--card);border:1px solid var(--hair);border-radius:12px;color:var(--fg);padding:13px 15px;font-size:16px;outline:none}
+  .login input:focus{border-color:var(--accent)}
+  .login .btn{max-width:320px}
+  .err{color:#f1a39c;font-size:13.5px;min-height:18px;max-width:320px}
+</style>
+</head><body>
+
+<div class="app" id="app">
+
+  <!-- ВХОД -->
+  <section id="s-login" style="flex:1;display:flex;flex-direction:column">
+    <form class="login" id="login-form" autocomplete="on" onsubmit="return false">
+      <div class="logo">RADI<span> Chat</span></div>
+      <div class="hint">Вход для менеджеров и руководителя
+по логину и паролю</div>
+      <input id="li-login" placeholder="Логин" autocapitalize="none" autocomplete="username" autocorrect="off">
+      <input id="li-pass" type="password" placeholder="Пароль" autocomplete="current-password">
+      <div class="err" id="li-err"></div>
+      <button class="btn main" id="li-go" type="submit">Войти</button>
+    </form>
+  </section>
+
+  <!-- СПИСОК ЧАТОВ -->
+  <section id="s-list" class="hide" style="flex:1;display:flex;flex-direction:column;min-height:0">
+    <div class="bar">
+      <div class="ttl">RADI Chat<div class="sub" id="who-sub"></div></div>
+      <button class="ic" onclick="doLogout()" title="Выйти">⎋</button>
+    </div>
+    <div class="fbar">
+      <div class="frow" id="funnels"></div>
+      <div class="frow srow" id="stages"></div>
+    </div>
+    <div class="list" id="list"><div class="empty">⏳</div></div>
+  </section>
+
+  <!-- ЧАТ -->
+  <section id="s-chat" class="hide" style="flex:1;display:flex;flex-direction:column;min-height:0">
+    <div class="bar">
+      <button class="ic" onclick="openList()">‹</button>
+      <div class="ava" id="c-ava" style="width:40px;height:40px;font-size:16px"></div>
+      <div class="ttl" id="c-name" style="font-size:16px"><span></span><div class="sub" id="c-sub"></div></div>
+      <button class="ic" onclick="billz()" title="Карточка клиента">💎</button>
+      <button class="ic" onclick="moveSheet()" title="Воронка и этап">🗂</button>
+    </div>
+    <div id="c-stage" style="background:var(--bg2);border-bottom:1px solid var(--line);padding:6px 12px;display:flex;gap:6px;align-items:center"></div>
+    <div class="feed" id="feed"></div>
+    <div class="note hide" id="c-note"></div>
+    <div class="foot" id="foot">
+      <input id="c-input" placeholder="Сообщение" onkeydown="if(event.key==='Enter')sendMsg()">
+      <button class="snd" onclick="sendMsg()">➤</button>
+    </div>
+  </section>
+
+</div>
+<div id="ov" class="ov hide"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>(s==null?"":String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let TOKEN="", ROLE="manager", NAME="";
+try{ TOKEN=sessionStorage.getItem("rc_token")||""; }catch(e){}
+let asg={funnels:[],stages:{},chat_funnels:{},chat_stages:{}}, sel={f:1,s:1}, cur=null, timer=null, lastSig="";
+
+async function api(path, body){
+  const r=await fetch("/api/radichat/"+path,{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(Object.assign({token:TOKEN},body||{}))});
+  let j={}; try{ j=await r.json(); }catch(e){}
+  if(r.status===401){ doLogout(true); throw new Error("Войдите заново"); }
+  return j;
+}
+function fmtTime(s){ if(!s)return ""; const d=s.slice(0,10), hm=s.slice(11,16);
+  const t=new Date().toISOString().slice(0,10);
+  return d===t?hm:(d.slice(8,10)+"."+d.slice(5,7)); }
+
+/* ---------- вход ---------- */
+$("li-go").onclick=doLogin;
+async function doLogin(){
+  const l=$("li-login").value.trim(), p=$("li-pass").value;
+  if(!l||!p){ $("li-err").textContent="Введите логин и пароль"; return; }
+  $("li-err").textContent=""; $("li-go").textContent="Входим…";
+  try{
+    const r=await fetch("/api/radichat/login",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({login:l,password:p})});
+    const j=await r.json();
+    if(!j.ok){ $("li-err").textContent=j.error||"Ошибка входа"; $("li-go").textContent="Войти"; return; }
+    TOKEN=j.token; ROLE=j.role; NAME=j.name; try{sessionStorage.setItem("rc_token",TOKEN);}catch(e){}
+    enterApp();
+  }catch(e){ $("li-err").textContent="Нет связи с сервером"; $("li-go").textContent="Войти"; }
+}
+function doLogout(silent){
+  clearInterval(timer);
+  if(!silent && TOKEN){ try{ api("logout",{}); }catch(e){} }
+  TOKEN=""; cur=null; try{sessionStorage.removeItem("rc_token");}catch(e){}
+  $("s-chat").classList.add("hide"); $("s-list").classList.add("hide"); $("s-login").classList.remove("hide");
+  $("li-pass").value=""; $("li-go").textContent="Войти";
+}
+function enterApp(){
+  $("s-login").classList.add("hide"); $("s-list").classList.remove("hide");
+  $("who-sub").textContent = ROLE==="owner" ? "руководитель · все чаты" : (NAME||"менеджер");
+  loadChats();
+  clearInterval(timer); timer=setInterval(()=>{ if(!$("s-list").classList.contains("hide")) loadChats(true); }, 10000);
+}
+
+/* ---------- список ---------- */
+async function loadChats(silent){
+  let r; try{ r=await api("chats",{}); }catch(e){ return; }
+  if(!r.ok) return;
+  ROLE=r.role; NAME=r.name;
+  asg={funnels:r.funnels||[],stages:r.stages||{},chat_funnels:r.chat_funnels||{},chat_stages:r.chat_stages||{}};
+  if(sel.f>asg.funnels.length) sel.f=1;
+  const stNow=asg.stages[String(sel.f)]||["Новый"]; if(sel.s>stNow.length) sel.s=1;
+  renderBars();
+  const cc=(r.chats||[]).filter(c=>(asg.chat_funnels[c.chat]||1)===sel.f && (asg.chat_stages[c.chat]||1)===sel.s);
+  let html = ROLE==="owner"
+    ? `<div class="arch"><div class="ava" style="width:40px;height:40px;font-size:16px;background:#44525f">🗑</div>
+       <div class="mid"><div class="nm"><b style="font-weight:600">Архив</b></div><div class="pv"><span>удалённые клиентом сообщения сохраняются</span></div></div></div>` : "";
+  html += cc.length ? cc.map(c=>`<div class="row" onclick='openChat(${JSON.stringify(c.conn)},${c.chat})'>
+      <div class="ava">${c.ava?`<img loading="lazy" src="${c.ava}" onerror="this.remove()">`:esc((c.name||"?")[0])}</div>
+      <div class="mid">
+        <div class="nm"><b>${esc(c.name)}</b><span class="tm">${fmtTime(c.at)}</span></div>
+        <div class="pv"><span>${c.last_out?"Вы: ":""}${esc(c.last)}</span>${c.waiting?`<span class="badge">!</span>`:""}</div>
+        <div class="tags">${c.window!==null?`<span class="tag win">⏱ ${winTxt(c.window)}</span>`:`<span class="tag">окно закрыто</span>`}
+          ${c.deleted?`<span class="tag del">🗑 ${c.deleted}</span>`:""}${ROLE==="owner"&&c.account?`<span class="tag">📱 ${esc(c.account)}</span>`:""}</div>
+      </div></div>`).join("")
+    : `<div class="empty">На этом этапе пока нет чатов.${ROLE==="owner"?" Перенесите сюда клиентов кнопкой 🗂 в чате.":""}</div>`;
+  $("list").innerHTML=html;
+}
+function winTxt(h){ if(h==null)return ""; if(h>=1)return Math.round(h)+" ч"; return Math.max(1,Math.round(h*60))+" мин"; }
+function renderBars(){
+  const fn=asg.funnels.length?asg.funnels:["Новые","Повторные","Постоянные"];
+  $("funnels").innerHTML=fn.map((n,i)=>`<button class="fch ${i+1===sel.f?"on":""}" onclick="pickF(${i+1})">🗂 ${esc(n)}</button>`).join("");
+  const st=asg.stages[String(sel.f)]||["Новый"];
+  $("stages").innerHTML=st.map((n,i)=>`<button class="sch ${i+1===sel.s?"on":""}" onclick="pickS(${i+1})">${esc(n)}</button>`).join("")
+    + (ROLE==="owner"?`<button class="sch add" onclick="stagesEditor()">✏️ Этапы</button>`:"");
+}
+function pickF(f){ sel.f=f; sel.s=1; renderBars(); loadChats(); }
+function pickS(s){ sel.s=s; renderBars(); loadChats(); }
+
+/* ---------- чат ---------- */
+function openList(){ clearInterval(timer); cur=null; $("s-chat").classList.add("hide"); $("s-list").classList.remove("hide"); enterApp(); }
+async function openChat(conn, chat){
+  cur={conn,chat,name:""}; lastSig="";
+  $("s-list").classList.add("hide"); $("s-chat").classList.remove("hide");
+  $("feed").innerHTML=`<div class="empty">⏳</div>`;
+  await loadMsgs();
+  clearInterval(timer); timer=setInterval(()=>loadMsgs(true), 5000);
+}
+async function loadMsgs(silent){
+  if(!cur) return;
+  let r; try{ r=await api("messages",{conn:cur.conn,chat:cur.chat}); }catch(e){ return; }
+  if(!r.ok){ if(!silent)$("feed").innerHTML=`<div class="empty">${esc(r.error||"Ошибка")}</div>`; return; }
+  cur.name=r.name||String(cur.chat);
+  const sig=(r.items||[]).map(m=>m.id+(m.deleted?"d":"")+(m.edits?m.edits.length:0)).join(",")+"|"+r.window;
+  if(silent && sig===lastSig) return; lastSig=sig;
+  const atBottom=$("feed").scrollTop+$("feed").clientHeight >= $("feed").scrollHeight-80;
+  $("c-ava").innerHTML = r.ava?`<img src="${r.ava}" onerror="this.remove()">`:esc((r.name||"?")[0]);
+  $("c-name").firstElementChild.textContent=r.name||String(cur.chat);
+  $("c-sub").textContent = r.username?("@"+r.username):"";
+  stageChip();
+  let day="";
+  $("feed").innerHTML=(r.items||[]).map(m=>{
+    const d=(m.at||"").slice(0,10), sep=d&&d!==day?`<div class="day">${d.split("-").reverse().join(".")}</div>`:""; day=d;
+    let body="";
+    if(m.media){
+      if(m.kind==="photo"||m.kind==="sticker") body=`<img loading="lazy" src="${m.media}">`;
+      else if(m.kind==="voice"||m.kind==="audio") body=`<audio controls preload="none" src="${m.media}"></audio>`;
+      else if(m.kind==="video"||m.kind==="video_note"||m.kind==="animation") body=`<video controls preload="metadata" src="${m.media}"></video>`;
+      else body=`<a href="${m.media}" target="_blank" style="color:#9cc3ff">📎 Файл</a>`;
+    }
+    const lbl=!m.media&&m.kind&&m.kind!=="text"?`<i style="color:var(--muted)">${esc(m.kind)}</i> `:"";
+    const txt=(lbl||m.text)?`<div>${lbl}${esc(m.text)}</div>`:"";
+    const edits=(m.edits||[]).map(e=>`<div class="old">✏️ было: ${esc(e.old||"—")}</div>`).join("");
+    const who=m.out?`🧑‍💼 ${esc(m.from||"Менеджер")}${m.via?` · ${esc(m.via)}`:""}`:"👤 Клиент";
+    return sep+`<div class="msg ${m.out?"out":"in"} ${m.deleted?"del":""}">
+      <div class="who">${who}</div>${body}${txt}${edits}
+      <div class="mt">${m.edited?"✏️ ":""}${(m.at||"").slice(11,16)}${m.deleted?` · 🗑 удалено`:""}</div></div>`;
+  }).join("") || `<div class="empty">Сообщений нет</div>`;
+  const open=r.window!==null;
+  $("foot").classList.toggle("off",!open);
+  $("c-note").classList.toggle("hide",open);
+  $("c-note").textContent=open?"":"⏳ Окно 24 ч закрыто: клиент давно не писал. Ответить можно, когда он напишет снова.";
+  if(!silent||atBottom) $("feed").scrollTop=$("feed").scrollHeight;
+}
+function stageChip(){
+  const f=asg.chat_funnels[cur.chat]||1, s=asg.chat_stages[cur.chat]||1;
+  const fn=(asg.funnels||[])[f-1]||"Новые", st=(asg.stages[String(f)]||[])[s-1]||"Новый";
+  $("c-stage").innerHTML=`<span style="color:var(--muted);font-size:12px">🗂</span>
+    <span class="chip-st">${esc(fn)} · ${esc(st)}</span><span style="flex:1"></span>
+    <button class="sch" style="padding:4px 12px" onclick="moveSheet()">Перенести ↗</button>`;
+}
+let sending=false;
+async function sendMsg(){
+  const v=$("c-input").value.trim(); if(!v||sending||!cur)return;
+  sending=true;
+  try{ const r=await api("send",{conn:cur.conn,chat:cur.chat,text:v});
+    if(r.ok){ $("c-input").value=""; lastSig=""; await loadMsgs(); } else toast(r.msg||"Не отправлено");
+  }catch(e){ toast(e.message); } finally{ sending=false; }
+}
+
+/* ---------- перенос / этапы ---------- */
+function moveSheet(){
+  if(!cur)return;
+  const peer=cur.chat, f=asg.chat_funnels[peer]||1, s=asg.chat_stages[peer]||1;
+  const fn=asg.funnels.length?asg.funnels:["Новые","Повторные","Постоянные"], st=asg.stages[String(f)]||["Новый"];
+  sheet(`<h3>🗂 Воронка и этап клиента</h3>
+    <div class="lbl">Воронка</div><div class="frow" style="padding:0 0 4px">${fn.map((n,i)=>`<button class="fch ${i+1===f?"on":""}" onclick="mvF(${i+1})">🗂 ${esc(n)}</button>`).join("")}</div>
+    <div class="lbl">Этап</div><div class="frow" style="padding:0 0 4px;flex-wrap:wrap">${st.map((n,i)=>`<button class="sch ${i+1===s?"on":""}" onclick="mvS(${i+1})">${esc(n)}</button>`).join("")}</div>
+    <button class="btn" onclick="close_()">Готово</button>`);
+}
+async function mvF(f){ const r=await api("assign",{chat:cur.chat,funnel:f}); if(r.ok){ asg.chat_funnels=r.chat_funnels; asg.chat_stages=r.chat_stages; asg.stages=r.stages; asg.funnels=r.funnels; toast("Воронка изменена"); moveSheet(); stageChip(); } }
+async function mvS(s){ const r=await api("assign",{chat:cur.chat,stage:s}); if(r.ok){ asg.chat_funnels=r.chat_funnels; asg.chat_stages=r.chat_stages; toast("Этап изменён"); close_(); stageChip(); } }
+let edV=[];
+function stagesEditor(){ edV=(asg.stages[String(sel.f)]||["Новый"]).slice(); drawEd(); }
+function drawEd(){
+  sheet(`<h3>✏️ Этапы: ${esc(asg.funnels[sel.f-1]||"Воронка")}</h3>
+    <div style="color:var(--muted);font-size:12.5px;margin:-6px 0 12px">До 10 этапов. Клиентов двигаете по ним кнопкой 🗂 в чате.</div>
+    <div id="ed-list">${edV.map((n,i)=>`<div class="ed-row"><input value="${esc(n)}" oninput="edV[${i}]=this.value" maxlength="30" placeholder="Название этапа"><button class="x" onclick="edDel(${i})">✕</button></div>`).join("")}</div>
+    <button class="btn" onclick="edAdd()" ${edV.length>=10?"disabled style=opacity:.5":""}>➕ Добавить этап</button>
+    <button class="btn main" onclick="edSave()">💾 Сохранить</button>`);
+}
+function edAdd(){ if(edV.length<10){edV.push("");drawEd();} }
+function edDel(i){ edV.splice(i,1); drawEd(); }
+async function edSave(){
+  const names=edV.map(x=>(x||"").trim()).filter(Boolean);
+  const r=await api("stages",{sfunnel:sel.f,names});
+  if(r.ok){ asg.stages=r.stages; asg.chat_funnels=r.chat_funnels; asg.chat_stages=r.chat_stages; if(sel.s>(asg.stages[String(sel.f)]||[]).length)sel.s=1; close_(); toast("Этапы сохранены ✅"); renderBars(); loadChats(); }
+  else toast(r.error||"Ошибка");
+}
+
+/* ---------- 💎 карточка ---------- */
+async function billz(){
+  if(!cur)return;
+  sheet(`<div class="billz"><h3>💎 Карточка клиента</h3><div class="empty">⏳</div></div>`);
+  let r; try{ r=await api("client",{chat:cur.chat}); }catch(e){ return; }
+  const lv={gold:["g-gold","🥇 Gold"],silver:["g-silver","🥈 Silver"],bronza:["g-bronze","🥉 Bronza"],bronze:["g-bronze","🥉 Bronza"]}[r.tier]||["g-bronze",r.tier_title||""];
+  if(!r.found){ sheet(`<div class="billz"><h3>💎 Карточка клиента</h3>
+    <div class="empty">Клиент не найден в BILLZ.${r.error?"<br>"+esc(r.error):""}</div>
+    <button class="btn" onclick="close_()">Закрыть</button></div>`); return; }
+  const money=v=>v||v===0?String(v).replace(/\B(?=(\d{3})+(?!\d))/g," "):"—";
+  sheet(`<div class="billz"><div class="top"><div class="ava">${esc((r.name||cur.name||"?")[0])}</div>
+      <div style="flex:1"><div style="font-size:17px;font-weight:600">${esc(r.name||cur.name||"")}</div>
+        ${r.tier_title?`<span class="lvl ${lv[0]}">${esc(lv[1]||r.tier_title)}</span>`:""}</div></div>
+    <div class="stat">
+      <div><b>${money(r.total!=null?r.total:(r.purchases_sum!=null?r.purchases_sum:"—"))}</b><span>всего покупок, сум</span></div>
+      <div><b>${money(r.balance)}</b><span>бонусов на счету</span></div>
+      <div><b>${r.phone?esc(r.phone):"—"}</b><span>телефон</span></div>
+      <div><b>${r.in_bot?"✅":"—"}</b><span>в боте XUPING</span></div>
+    </div>
+    ${(r.notes&&r.notes.length)?`<div class="lbl">Заметки</div>`+r.notes.map(n=>`<div class="opt" style="display:block">${esc(n.text)}<div style="color:var(--faint);font-size:11px;margin-top:3px">${esc(n.who)} · ${esc(n.at)}</div></div>`).join(""):""}
+    <button class="btn" onclick="close_()">Закрыть</button></div>`);
+}
+
+/* ---------- шторки + тост ---------- */
+function sheet(html){ $("ov").innerHTML=`<div class="sheet">${html}</div>`; $("ov").classList.remove("hide"); }
+function close_(){ $("ov").classList.add("hide"); $("ov").innerHTML=""; }
+$("ov").addEventListener("click",e=>{ if(e.target===$("ov")) close_(); });
+let toastT=null;
+function toast(t){ let el=$("toast");
+  if(!el){ el=document.createElement("div"); el.id="toast";
+    el.style.cssText="position:fixed;left:50%;bottom:80px;transform:translateX(-50%);background:#000c;color:#fff;padding:10px 16px;border-radius:12px;font-size:13.5px;z-index:60;max-width:88%;text-align:center;border:1px solid var(--hair)";
+    document.body.appendChild(el); }
+  el.textContent=t; el.style.opacity="1"; clearTimeout(toastT);
+  toastT=setTimeout(()=>{el.style.transition="opacity .3s";el.style.opacity="0";},2400);
+}
+
+/* ---------- старт ---------- */
+if(TOKEN){ enterApp(); } else { $("s-login").classList.remove("hide"); }
+</script>
+</body></html>
