@@ -1,4 +1,4 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>RADI Chat</title>
 <style>
   /* RADI Chat (веб) — один тёмный мир, как Telegram-форк. */
@@ -367,6 +367,13 @@ function toast(t){ let el=$("toast");
   el.textContent=t; el.style.opacity="1"; clearTimeout(toastT);
   toastT=setTimeout(()=>{el.style.transition="opacity .3s";el.style.opacity="0";},2400);
 }
+
+/* ---------- «назад» от кабинета: в чате → к списку, в списке → закрыть RADI Chat ---------- */
+window.addEventListener("message", e => {
+  if (e.data !== "rc-back") return;
+  if (cur && !$("s-chat").classList.contains("hide")) { openList(); }
+  else { try { parent.postMessage("rc-exit", "*"); } catch (_) {} }
+});
 
 /* ---------- старт ---------- */
 if(TOKEN){ enterApp(); } else { $("s-login").classList.remove("hide"); }
