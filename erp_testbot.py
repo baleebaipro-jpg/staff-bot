@@ -38,6 +38,9 @@ T = {
         "buys_t": "🧾 <b>Oxirgi xaridlar</b>",
         "check": "chek",
         "nodebt": "✅ Qarz yo'q.",
+        "rem": {3: "⏰ <b>Eslatma:</b> 3 kundan keyin qarz to'lash muddati.", 1: "⏰ <b>Eslatma:</b> ertaga qarz to'lash muddati.",
+                0: "⏰ <b>Bugun qarz to'lash muddati.</b>", -5: "⚠️ <b>Qarz muddati 5 kun oldin o'tgan.</b> Iltimos, to'lang."},
+        "rem_row": "Xarid №{id} · {date}: <b>{left}</b> · muddati {due}",
         "debt_t": "📝 Qarz: <b>{sum}</b>",
         "debt_all": "📝 <b>Jami qarzingiz: {sum}</b>", "debt_row": "• №{id} · {date}: <b>{left}</b>{of} · muddati {due}{late}",
         "debt_of": " ({amount} dan)", "late": " ⚠️ muddati o'tgan",
@@ -64,6 +67,9 @@ T = {
         "buys_t": "🧾 <b>Последние покупки</b>",
         "check": "чек",
         "nodebt": "✅ Долга нет.",
+        "rem": {3: "⏰ <b>Напоминание:</b> через 3 дня срок оплаты долга.", 1: "⏰ <b>Напоминание:</b> завтра срок оплаты долга.",
+                0: "⏰ <b>Сегодня срок оплаты долга.</b>", -5: "⚠️ <b>Срок оплаты долга прошёл 5 дней назад.</b> Пожалуйста, оплатите."},
+        "rem_row": "Покупка №{id} · {date}: <b>{left}</b> · срок {due}",
         "debt_t": "📝 Долг: <b>{sum}</b>",
         "debt_all": "📝 <b>Общий долг: {sum}</b>", "debt_row": "• №{id} от {date}: <b>{left}</b>{of} · срок {due}{late}",
         "debt_of": " (из {amount})", "late": " ⚠️ просрочен",
@@ -324,6 +330,19 @@ def notify_repay(cid: int, amount: float) -> None:
         _send_bg(repay_texts(cid, amount))
     except Exception:  # noqa: BLE001 — погашение уже сохранено
         logging.exception("ERP тест-бот: сообщение о погашении")
+
+
+def debt_remind_texts(cid: int, rows: list, days: int) -> list:
+    """Напоминание клиенту о долге: rows — [{sale_id, date, left, due}] с одинаковым сроком; days — сколько дней до срока (−5 — просрочка)."""
+    with core.db() as c:
+        users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
+    out = []
+    for u in users:
+        lang = u["lang"] if u["lang"] in T else "uz"
+        t = T[lang]
+        out.append((u["user_id"], t["rem"][days] + "\n\n" + "\n".join(
+            t["rem_row"].format(id=r["sale_id"], date=r["date"], left=_money(r["left"], lang), due=r["due"]) for r in rows)))
+    return out
 
 
 def notify_release(cid: int, amount: float) -> None:
