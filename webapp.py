@@ -4606,15 +4606,21 @@ function kpiSettings(e) {
   $("kpi-newtype").onclick = () => kpiTypeSheet(e, null);
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
 }
-/* Отдых сотрудника: только отметка дня, для учёта за месяц */
+/* Отдых сотрудника: отметка дня; в этот день штрафы отменяются. Внутри — статистика */
 function restSheet(e) {
-  const list = e.rests || [], dmy = d => String(d).split("-").reverse().join(".");
+  const list = e.rests || [], st = e.rest_stats || {}, dmy = d => String(d).split("-").reverse().join(".");
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   invSheet(`<h3>🌴 Отдых — ${esc(e.name)}</h3>
-    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Отмечаем день отдыха для учёта. Бонус и прибыль не меняются. В этом месяце отдыхов: <b>${list.length}</b></div>
-    <div class="f-lbl">Дата</div><input type="date" id="rs-day" value="${today}" max="${today}">
+    <div class="menu-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin:0 0 12px">
+      <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${st.month_days || 0}</b><div class="hint" style="font-size:12px">отдыхов в месяце</div></div>
+      <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${st.month_fines || 0}</b><div class="hint" style="font-size:12px">штрафов отменено в месяце</div></div>
+      <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${st.total_days || 0}</b><div class="hint" style="font-size:12px">отдыхов всего</div></div>
+      <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${st.total_fines || 0}</b><div class="hint" style="font-size:12px">штрафов отменено всего</div></div>
+    </div>
+    <div class="hint" style="font-size:13px;margin:0 0 10px">В день отдыха все неоплаченные штрафы за этот день отменяются, и новые не выписываются. Бонусов нет.</div>
+    <div class="f-lbl">Дата отдыха</div><input type="date" id="rs-day" value="${today}" max="${today}">
     ${sheetBtns("Отметить отдых")}
-    ${list.length ? `<div class="f-lbl" style="margin-top:14px">Отдыхи за этот месяц</div>` + list.map(x => `<div class="prow" style="justify-content:space-between"><span>🌴 ${dmy(x.day)}</span><button class="btn btn-soft btn-sm" data-restdel="${x.id}">Снять</button></div>`).join("") : ""}`);
+    ${list.length ? `<div class="f-lbl" style="margin-top:14px">Отдыхи за этот месяц</div>` + list.map(x => `<div class="prow" style="justify-content:space-between"><span>🌴 ${dmy(x.day)}${x.fines ? ` · штрафов отменено: ${x.fines}` : ""}</span><button class="btn btn-soft btn-sm" data-restdel="${x.id}">Снять</button></div>`).join("") : ""}`);
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = async () => {
     try { const r = await api("/api/rest", {action: "mark", user_id: e.id, day: $("rs-day").value});
@@ -4880,7 +4886,7 @@ function renderEmp() {
       <button class="card" id="ec-week"><span>🗓</span>График</button>
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button>
-      <button class="card" id="ec-rest"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rests || []).length} в этом месяце</div></button></div>
+      <button class="card" id="ec-rest" style="grid-column:1/-1"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rest_stats || {}).month_days || 0} в этом месяце · штрафов отменено: ${(e.rest_stats || {}).month_fines || 0}</div></button></div>
     <div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>
     ${teamCardAdmin(e)}
     ${packCardAdmin(e)}
