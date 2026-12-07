@@ -3250,6 +3250,26 @@ PAGE = r"""<!doctype html>
   body.erp-ui .rp-bar i { background: var(--text) !important; }
   body.erp-ui .ei { display: inline-flex; width: 1.15em; height: 1.15em; vertical-align: -.2em; }
   body.erp-ui .ei svg { width: 100%; height: 100%; }
+  /* ===== RADI Team: шрифт как в RADI ERP (docs/ERP.md, «Шрифт ERP») — Inter с оптическим размером, меньше жирного, цифры ровно в суммах ===== */
+  body.team-ui, body.team-ui button, body.team-ui input, body.team-ui select, body.team-ui textarea {
+    font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+    font-feature-settings: normal; font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
+  body.team-ui { letter-spacing: -.009em; font-weight: 400; }
+  body.team-ui h2, body.team-ui h3, body.team-ui .sh-title, body.team-ui .head h3 { font-weight: 700; letter-spacing: -.02em; }
+  body.team-ui b, body.team-ui strong { font-weight: 590; }
+  body.team-ui .dtile b, body.team-ui .goal, body.team-ui .big-sum, body.team-ui .pad-sum { font-weight: 700; }
+  /* имена, значения, кнопки и аватарки — 590, а не 800 (главные цифры и заголовки выше — 700) */
+  body.team-ui .pname, body.team-ui .kpi-row .k, body.team-ui .tx-a, body.team-ui .tx-date, body.team-ui .su-cta, body.team-ui .sh-ava,
+  body.team-ui .cl-ava, body.team-ui .pf-ava, body.team-ui .f-badge, body.team-ui .kpi-sum input, body.team-ui .page-title { font-weight: 590; }
+  body.team-ui .sh-title, body.team-ui .page-title { font-weight: 700; }
+  body.team-ui .btn { font-weight: 590; letter-spacing: -.008em; }
+  body.team-ui .tabbar, body.team-ui .tabbar * { font-weight: 500 !important; }
+  body.team-ui .seg button, body.team-ui .pill, body.team-ui .chips button { font-weight: 550 !important; }
+  body.team-ui .hint, body.team-ui .f-sub { font-weight: 400; letter-spacing: -.003em; }
+  body.team-ui th { font-weight: 500; }
+  /* суммы, таблицы и счётчики — цифры одинаковой ширины; в обычном тексте — обычные */
+  body.team-ui .tbl td, body.team-ui .num, body.team-ui td.num, body.team-ui .dtile b, body.team-ui .big-sum, body.team-ui .kv b,
+  body.team-ui .goal, body.team-ui .pad-sum, body.team-ui .bd-row { font-variant-numeric: tabular-nums; }
   /* ===== ERP: ровно и плавно — один шрифт (Inter, встроен) на всех устройствах, сетка по центру, лёгкие анимации ===== */
   body.erp-ui, body.erp-ui button, body.erp-ui input, body.erp-ui select, body.erp-ui textarea {
     font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
@@ -6087,6 +6107,7 @@ async function load(fresh = false, cached = null) {
       teamSig = sig;
       if (IS_APP && !cached && sig.length < 1500000) { try { localStorage.setItem(TEAM_CACHE_KEY, sig); } catch (e) {} }
     }
+    document.body.classList.toggle("team-ui", !ERP_APP && !data.is_client);  // кабинет RADI Team — шрифт как в ERP (см. docs/ERP.md)
     applyBranding(); hideSplash(ERP_APP);
     if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
       if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
