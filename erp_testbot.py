@@ -130,6 +130,51 @@ def trial_client(uid: int):
     return x[0] if x else None
 
 
+def trial_cabinet(uid: int):
+    """XUPING Bonus «пробно из ERP»: цифры для обычного кабинета клиента (как из BILLZ, но из RADI ERP, компания XUPING).
+    None — клиенту пробно не включено."""
+    import erp_clients
+    cid = trial_client(uid)
+    if not cid:
+        return None
+    co = XUPING_CO
+    with core.db() as c:
+        cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p ON p.id=s.point_id "
+                                           "WHERE client_id=? AND status IN ('ok', 'return') AND s.company_id=? ORDER BY s.id DESC", (cid, co))]
+        paid = erp_clients._paid_map(c)
+        tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c)) if cl else "bronza"
+    net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
+    fb = frozen(cid, co)
+    debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
+    debts = [d for d in debts if d["state"] != "paid"]
+    return {"client_id": cid, "tier": tk, "purchases": sum(net(r) for r in rows), "points": points(cid, co),
+            "frozen": sum(b["amount"] for b in fb), "frozen_until": (fb[0]["unfreeze_at"] or "")[:10] if fb else "",
+            "debt": round(sum(d["left"] for d in debts), 2),
+            "items": [{"date": (r["created_at"] or "")[:16], "shop": r.get("point") or "", "total": abs(net(r)),
+                       "type": "RETURN" if r["status"] == "return" else "SALE"} for r in rows],
+            "debts": sorted([{"left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due_iso"] or None,
+                              "order": d["sale_id"], "overdue": d["state"] == "overdue"} for d in debts], key=lambda x: x["due"] or "9999")}
+
+
+def trial_bot_uid(cid: int):
+    """Кому в XUPING Bonus писать по клиенту ERP с пробным режимом: привязка bot_uid или номер из бота. None — пробно выключено."""
+    import shop
+    with core.db() as c:
+        r = c.execute("SELECT phone, phone2, bot_uid, erp_trial FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        if not r or not r["erp_trial"]:
+            return None
+        if r["bot_uid"] and c.execute("SELECT 1 FROM clients WHERE user_id=?", (r["bot_uid"],)).fetchone():
+            return r["bot_uid"]
+        for p in (r["phone"], r["phone2"]):
+            t = shop._tail(p)
+            if len(t) >= 9:
+                x = c.execute("SELECT user_id FROM clients WHERE phone LIKE ? ORDER BY user_id LIMIT 1", ("%" + t,)).fetchone()
+                if x:
+                    return x[0]
+    return None
+
+
 def _user(uid: int):
     with core.db() as c:
         r = c.execute("SELECT * FROM erp_test_users WHERE user_id=?", (uid,)).fetchone()

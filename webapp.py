@@ -557,13 +557,24 @@ def _ranks(uid):
     return ranks
 
 
+def _erp_trial(uid: int):
+    """XUPING Bonus «пробно из ERP»: цифры кабинета клиента из RADI ERP (None — не включено)."""
+    try:
+        import erp_testbot
+        return erp_testbot.trial_cabinet(uid)
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP пробно")
+        return None
+
+
 @app.post("/api/client_debts")
 @need_user()
 def api_client_debts(uid, data):
     """Клиент: каждый непогашенный долг отдельно."""
     if not as_client(uid):
         return jsonify(ok=False, items=[])
-    return jsonify(ok=True, items=erp.debts(uid))
+    trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None
+    return jsonify(ok=True, items=trial["debts"] if trial else erp.debts(uid))
 
 
 @app.post("/api/client_purchases")
@@ -572,6 +583,9 @@ def api_client_purchases(uid, data):
     """Клиент: покупки по чекам — сумма за выбранный месяц и список."""
     if not as_client(uid):
         return jsonify(ok=False, items=[])
+    trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None
+    if trial:
+        return jsonify(ok=True, items=trial["items"])
     return jsonify(ok=True, **erp.client_purchases(uid))
 
 
@@ -656,17 +670,17 @@ def api_me(uid, data):
     if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
-    if getattr(g, "via", "") == "client":  # XUPING Bonus «пробно из ERP» (владелец включил в карточке клиента ERP)
-        try:
-            import erp_testbot
-            res["erp_trial"] = bool(erp_testbot.trial_client(uid))
-        except Exception:  # noqa: BLE001
-            logging.exception("ERP пробно")
+    trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None  # XUPING Bonus «пробно из ERP»
+    res["erp_trial"] = bool(trial)
     if res["is_client"]:
         # покупки и бонусы из BILLZ: при открытии кабинета и по «🔄» — свежие (fresh), при автообновлении — из кэша
-        billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() else {}
+        if trial:  # тот же кабинет, но цифры из RADI ERP (компания XUPING)
+            billz = {"linked": True, "purchases": trial["purchases"], "balance": trial["points"], "debt": trial["debt"],
+                     "synced": core.now().strftime(core.FMT), "erp_trial": True}
+        else:
+            billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() else {}
         cl = core.get_client(uid) or {}
-        tier = core.tier_of(cl)
+        tier = trial["tier"] if trial and trial["tier"] in core.CLIENT_TIERS else core.tier_of(cl)
         birth = cl.get("birth_date")
         res["client"] = {"id": uid, "name": core.client_full_name(cl), "first": core.client_first_name(cl),
                          "phone": cl.get("phone"),
@@ -675,7 +689,8 @@ def api_me(uid, data):
                          "registered": cl.get("step") == "done",
                          "birth": f"{birth[8:10]}.{birth[5:7]}" if birth else None,
                          "billz": dict(billz, enabled=bool(billz) or erp.enabled()),
-                         "erp": shop.client_wallet_for_bot(uid),
+                         "erp": ({"points": trial["points"], "frozen": trial["frozen"], "frozen_until": trial["frozen_until"]}
+                                 if trial else shop.client_wallet_for_bot(uid)),
                          # «📢 Канал» — личная ссылка-заявка (как кнопка в боте клиентов)
                          "channel": i18n.t(i18n.lang_of(cl.get("lang")), "btn_channel") if _channel_on() else "",
                          # «🥈 Стать Silver» — клиентам Bronza: ссылка на бот подписки
@@ -6098,7 +6113,6 @@ function brandSheet() {
 async function load(fresh = false) {
   try {
     data = await api("/api/me", fresh ? {fresh: true} : {});
-    if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
@@ -6207,7 +6221,7 @@ function newsHtml(items, admin) {
 }
 const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
 const CL_T = {
-  uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
+  uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_buy: "Xarid", bm_ret_t: "Qaytarish", bm_list: "Xaridlar ›", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
        invest_soon: "Bo'lim tez orada paydo bo'ladi", soon_pill: "Tez orada ⏳", news: "📰 Yangiliklar",
        no_news: "Hozircha yangiliklar yo'q", no_phone: "raqam ko'rsatilmagan", client: "Mijoz",
@@ -6220,7 +6234,7 @@ const CL_T = {
        su_cta: "🥈 Silver bo'lish →",
        channel_open: "Kanal ochiladi — «Qo'shilish so'rovi»ni bosing, bot darhol tasdiqlaydi ✅",
        channel_sub: "Xaridorlar uchun yopiq kanal — shaxsiy havola"},
-  ru: {hello: "Здравствуйте, {n}! 👋", this_month: "Этот месяц", other_months: "Другие месяцы ›", bm_close: "Свернуть ˄", total_buy: "Всего покупок", bm_cnt: "покупок: {n}", bm_ret: "возврат", bm_none: "В этом месяце покупок нет", bm_more: "Все покупки ({n})", bm_months: ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"], bm_since: "История по месяцам — с {d}", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
+  ru: {hello: "Здравствуйте, {n}! 👋", this_month: "Этот месяц", other_months: "Другие месяцы ›", bm_close: "Свернуть ˄", total_buy: "Всего покупок", bm_cnt: "покупок: {n}", bm_ret: "возврат", bm_buy: "Покупка", bm_ret_t: "Возврат", bm_list: "Покупки ›", bm_none: "В этом месяце покупок нет", bm_more: "Все покупки ({n})", bm_months: ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"], bm_since: "История по месяцам — с {d}", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
        debt_due: "до", debt_no_list: "Подробности пока недоступны — общий долг указан выше", purchases: "сумма покупок", bonuses: "бонусы", soon: "скоро", invest: "Инвестиции",
        invest_soon: "Раздел скоро появится", soon_pill: "Скоро ⏳", news: "📰 Новости",
        no_news: "Новостей пока нет", no_phone: "номер не указан", client: "Клиент",
@@ -6233,7 +6247,7 @@ const CL_T = {
        su_cta: "🥈 Стать Silver →",
        channel_open: "Откроется канал — нажмите «Подать заявку», бот сразу одобрит ✅",
        channel_sub: "Закрытый канал для покупателей — личная ссылка"},
-  en: {hello: "Hello, {n}! 👋", this_month: "This month", other_months: "Other months ›", bm_close: "Collapse ˄", total_buy: "Total purchases", bm_cnt: "{n} purchases", bm_ret: "return", bm_none: "No purchases this month", bm_more: "All purchases ({n})", bm_months: ["January","February","March","April","May","June","July","August","September","October","November","December"], bm_since: "Monthly history since {d}", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
+  en: {hello: "Hello, {n}! 👋", this_month: "This month", other_months: "Other months ›", bm_close: "Collapse ˄", total_buy: "Total purchases", bm_cnt: "{n} purchases", bm_ret: "return", bm_buy: "Purchase", bm_ret_t: "Return", bm_list: "Purchases ›", bm_none: "No purchases this month", bm_more: "All purchases ({n})", bm_months: ["January","February","March","April","May","June","July","August","September","October","November","December"], bm_since: "Monthly history since {d}", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
        debt_due: "due", debt_no_list: "Details are not available yet — the total debt is shown above", purchases: "total purchases", bonuses: "bonuses", soon: "soon", invest: "Investments",
        invest_soon: "This section is coming soon", soon_pill: "Soon ⏳", news: "📰 News",
        no_news: "No news yet", no_phone: "no phone number", client: "Client",
@@ -6420,8 +6434,9 @@ const BM_PAST = false;  // «Другие месяцы» (прошлые мес�
 let bmData = null, bmMonth = null, bmKey = null, bmAll = false, bmOpen = false;
 const bmSign = x => x.type === "RETURN" ? -Math.abs(x.total) : x.total;
 const curYm = () => { const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0"); };
+const bmOn = () => BM_PAST || !!data.erp_trial;  // пробно из ERP: список покупок этого месяца
 $("cl-st-month").onclick = () => {
-  if (!BM_PAST) return;
+  if (!bmOn()) return;
   bmOpen = !bmOpen; bmMonth = curYm(); bmAll = false;
   $("cl-bm").classList.toggle("hidden", !bmOpen);
   $("cl-st-month").classList.toggle("open", bmOpen);
@@ -6448,9 +6463,9 @@ function renderBuyMonth(money) {
   const mine = items.filter(x => ymOf(x.date) === cur);
   $("cl-month").textContent = money(mine.reduce((a, x) => a + bmSign(x), 0));
   $("cl-month-cnt").textContent = mine.length ? ct("bm_cnt").replace("{n}", mine.filter(x => x.type !== "RETURN").length) : ct("bm_none");
-  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
-  $("cl-st-month").querySelector(".mc-more").classList.toggle("hidden", !BM_PAST);
-  $("cl-st-month").style.cursor = BM_PAST ? "" : "default";
+  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : BM_PAST ? "other_months" : "bm_list");
+  $("cl-st-month").querySelector(".mc-more").classList.toggle("hidden", !bmOn());
+  $("cl-st-month").style.cursor = bmOn() ? "" : "default";
   if (!bmMonth) bmMonth = cur;
   const [y, m] = bmMonth.split("-").map(Number);
   $("bm-title").textContent = ct("bm_months")[m - 1] + " " + y;
@@ -6460,13 +6475,13 @@ function renderBuyMonth(money) {
   $("bm-cnt").textContent = list.length ? ct("bm_cnt").replace("{n}", cnt) : ct("bm_none");
   const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + " " + d.slice(11, 16);
   const show = bmAll ? list : list.slice(0, 5);
-  $("bm-list").innerHTML = show.map(x => `<div class="bm-row"><span>${x.type === "RETURN" ? "↩️" : "🛍"} ${dt(x.date)}${x.shop ? ` <span class="hint">· ${esc(x.shop)}</span>` : ""}${x.type === "RETURN" ? ` <span class="hint">(${ct("bm_ret")})</span>` : ""}</span>
+  $("bm-list").innerHTML = show.map(x => `<div class="bm-row"><span>${x.type === "RETURN" ? "↩️ " + ct("bm_ret_t") : "🛍 " + ct("bm_buy")} · ${dt(x.date)}${x.shop ? ` <span class="hint">· ${esc(x.shop)}</span>` : ""}</span>
       <b style="${x.type === "RETURN" ? "color:var(--red)" : ""}">${x.type === "RETURN" ? "−" : ""}${money(Math.abs(x.total))}</b></div>`).join("")
     + (list.length > 5 && !bmAll ? `<button class="link" id="bm-more" style="display:block;margin:8px auto 0;font-size:13px">${ct("bm_more").replace("{n}", list.length)}</button>` : "")
     + (bmData && bmData.since && bmMonth <= ymOf(bmData.since) ? `<div class="hint" style="font-size:11.5px;text-align:center;margin-top:6px">${ct("bm_since").replace("{d}", bmData.since.split("-").reverse().join("."))}</div>` : "");
   if ($("bm-more")) $("bm-more").onclick = e => { e.stopPropagation(); bmAll = true; renderBuyMonth(money); };
-  $("bm-prev").disabled = bmMonth <= first;
-  $("bm-next").disabled = bmMonth >= cur;
+  $("bm-prev").disabled = bmMonth <= first || !BM_PAST;
+  $("bm-next").disabled = bmMonth >= cur || !BM_PAST;
   $("bm-prev").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, -1); bmAll = false; renderBuyMonth(money); };
   $("bm-next").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, 1); bmAll = false; renderBuyMonth(money); };
 }
