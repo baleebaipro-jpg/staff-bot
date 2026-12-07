@@ -3498,6 +3498,29 @@ PAGE = r"""<!doctype html>
   .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
   .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
   .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
+  /* кнопка внизу (Новый клиент / Период) — вплотную к нижней панели, под ней ничего не просвечивает */
+  body.erp-ui:not(.erp-desk) #shop-body > .bottom-bar { bottom: 81px; padding-bottom: 8px; box-shadow: 0 48px 0 var(--bg); }
+  body.erp-ui .sd-stick .row-btn { margin: 0 !important; box-shadow: 0 4px 18px rgba(0,0,0,.07) !important; }
+  body.erp-ui #shop-body > .bottom-bar .btn-main { box-shadow: 0 8px 22px rgba(var(--ebr, 124,58,237),.32) !important; }
+  /* значимые кнопки — свой цвет */
+  body.erp-ui .btn.tone-del, body.erp-ui #view-shop .btn.tone-del { background: rgba(239,68,68,.12) !important; color: #e5484d !important; }
+  body.erp-ui .btn.tone-pay, body.erp-ui #view-shop .btn.tone-pay { background: rgba(16,185,129,.14) !important; color: #0f9f6e !important; }
+  body.erp-ui:not(.erp-light) .btn.tone-pay { color: #34d399 !important; } body.erp-ui:not(.erp-light) .btn.tone-del { color: #ff6b6b !important; }
+  body.erp-ui .btn.tone-mute { color: var(--hint) !important; }
+  body.erp-ui .row-btn.pick-on { background: rgba(var(--ebr, 124,58,237),.1) !important; box-shadow: inset 0 0 0 1.5px rgba(var(--ebr, 124,58,237),.55) !important; }
+  body.erp-ui .row-btn.pick-on b, body.erp-ui .row-btn.pick-on .ra { color: var(--blue-t, #6d28d9) !important; }
+  /* заметки клиента — прозрачно-красные карточки */
+  .cn-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+  .cn-note { background: rgba(239,68,68,.07); border: 1px solid rgba(239,68,68,.2); border-left: 4px solid #ef4444; border-radius: 16px; padding: 13px 15px 10px; }
+  body.erp-ui:not(.erp-light) .cn-note { background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.3); border-left-color: #f87171; }
+  .cn-t { white-space: pre-line; font-size: 15px; line-height: 1.45; color: var(--text); }
+  .cn-m { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; font-size: 12.5px; color: var(--hint); }
+  .cn-del { border: 0; background: none; color: #e5484d; font-weight: 600; font-size: 13px; padding: 4px 0 4px 10px; }
+  /* фильтр: строки с датами / магазин */
+  .cf-sel { margin: 0 0 8px !important; width: 100%; }
+  .cf-row { margin-bottom: 8px !important; padding: 13px 15px !important; }
+  .cf-row .ra { font-weight: 600; font-size: 13.5px; }
+  .cf-x { font-style: normal; margin-left: 6px; color: var(--hint); padding: 2px 4px; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
@@ -6747,11 +6770,19 @@ function erpCleanText(n) {
   }
   n.data = rest;
 }
+const TONE = [[/^\s*Удалить(?![а-яё])/i, "tone-del"], [/^\s*(＋\s*)?(Погасить|Массовое погашение)/, "tone-pay"],
+              [/^\s*(Отмена|Отменить|Назад|Закрыть)\s*$/, "tone-mute"]];
+function erpTone(root) {
+  const list = root.matches && root.matches(".btn") ? [root] : [];
+  list.push(...root.querySelectorAll(".btn"));
+  list.forEach(b => { if (b.classList.contains("btn-main")) return; const t = b.textContent || "";
+    TONE.forEach(([re, c]) => b.classList.toggle(c, re.test(t))); });
+}
 function erpClean(root) {
   if (!document.body.classList.contains("erp-ui") || !root) return;
   if (root.nodeType === 3) return erpCleanText(root);
   if (!root.querySelectorAll) return;
-  erpIcons(root);
+  erpIcons(root); erpTone(root);
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), list = []; let n;
   while ((n = w.nextNode())) if (EMO_HAS.test(n.data)) list.push(n);
   list.forEach(erpCleanText);
@@ -6916,7 +6947,8 @@ function dateBar() {
 function bindDateBar() {
   $("sd-range").onclick = () => rangePicker(shopDay || {from: todayISO(), to: todayISO()}, v => { shopDay = v; loadShop(); });
 }
-function rangePicker(cur, cb) {
+function rangePicker(cur, cb, opt) {
+  opt = opt || {};
   const iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
   const now = new Date(), T = iso(now), add = (x, n) => { const y = new Date(x); y.setDate(y.getDate() + n); return y; };
   const mon = add(now, -((now.getDay() + 6) % 7)), m0 = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -6924,17 +6956,18 @@ function rangePicker(cur, cb) {
     ["Прошлая неделя", iso(add(mon, -7)), iso(add(mon, -1))], ["Этот месяц", iso(m0), T],
     ["Прошлый месяц", iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))],
     ["Этот год", `${now.getFullYear()}-01-01`, T]];
+  if (opt.presets) presets.splice(0, presets.length, ...opt.presets);
   let a = cur.from, b = cur.to;
   const MN = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
   let months = "";
-  for (let k = 24; k >= 0; k--) {
+  for (let k = opt.back != null ? opt.back : 24; k >= -(opt.ahead || 0); k--) {
     const f = new Date(now.getFullYear(), now.getMonth() - k, 1), days = new Date(f.getFullYear(), f.getMonth() + 1, 0).getDate(), off = (f.getDay() + 6) % 7;
     let cells = "<i></i>".repeat(off);
     for (let dd = 1; dd <= days; dd++) { const v = iso(new Date(f.getFullYear(), f.getMonth(), dd));
-      cells += `<button data-rd="${v}" ${v > T ? "disabled" : ""} class="${v === T ? "rt-today" : ""}">${dd}</button>`; }
+      cells += `<button data-rd="${v}" ${v > T && !opt.future ? "disabled" : ""} class="${v === T ? "rt-today" : ""}">${dd}</button>`; }
     months += `<div class="rg-m"><div class="rg-mt">${MN[f.getMonth()]} ${f.getFullYear()}</div><div class="rg-grid">${cells}</div></div>`;
   }
-  invSheet(`<div class="rg-head"><button id="rg-cancel">Отменить</button><b>Выбрать дату</b><span></span></div>
+  invSheet(`<div class="rg-head"><button id="rg-cancel">Отменить</button><b>${esc(opt.title || "Выбрать дату")}</b><span></span></div>
     <div class="rg-chips">${presets.map((p, i) => `<button data-rp="${i}">${p[0]}</button>`).join("")}</div>
     <div class="rg-wd">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(x => `<span>${x}</span>`).join("")}</div>
     <div class="rg-scroll" id="rg-scroll">${months}</div>
@@ -6951,7 +6984,7 @@ function rangePicker(cur, cb) {
     if (!a || b) { a = v; b = null; } else if (v < a) { a = v; } else b = v;
     try { tg.HapticFeedback.selectionChanged(); } catch (z) {} paint(); };
   document.querySelectorAll("[data-rp]").forEach(x => x.onclick = () => { const p = presets[+x.dataset.rp]; a = p[1]; b = p[2]; paint(); show(a); });
-  $("rg-cancel").onclick = invSheetClose;
+  $("rg-cancel").onclick = () => { invSheetClose(); if (opt.onCancel) opt.onCancel(); };
   $("rg-ok").onclick = () => { if (!a) return toast("Выберите день"); invSheetClose(); cb({from: a, to: b && b >= a ? b : a}); };
   paint(); setTimeout(() => show(a || T), 20);
 }
@@ -7765,7 +7798,7 @@ function shopList() {
       <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.billz_order ? `<span class="pill" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
       ${String(shopOpenTx) === String(x.id) ? txDetail(x) : ""}</div>`).join("")}</div>`).join("")
-    : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
+    : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + `<div class="bottom-bar sd-stick" style="grid-template-columns:1fr">${dateBar()}</div>`;
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx;
@@ -8029,7 +8062,7 @@ async function shopCompanyPage() {
       staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
 }
 /* --- все клиенты --- */
-let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: []};
+let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: [], shops: []};
 const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
 const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
@@ -8046,10 +8079,19 @@ function cliFList() {  // выбранные условия — коротким
   if (f.last) out.push((CLI_LAST.find(x => x[0] === f.last) || [, ""])[1]);
   if (f.bot) out.push(f.bot === "yes" ? "В боте" : "Не в боте");
   if (f.bday) out.push("День рождения в этом месяце");
+  if (f.shop) out.push("Магазин: " + f.shop);
+  const rg = (a, b) => a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`, md = v => v ? v.split("-").reverse().join(".") : "";
+  if (f.reg_from) out.push("Регистрация " + rg(f.reg_from, f.reg_to));
+  if (f.last_from) out.push("Покупка " + rg(f.last_from, f.last_to));
+  if (f.bd_from) out.push("ДР " + (f.bd_from === f.bd_to ? md(f.bd_from) : md(f.bd_from) + " — " + md(f.bd_to)));
   return out;
 }
-function cliFilterSheet() {
-  const f = JSON.parse(JSON.stringify(cliF)); f.tier = f.tier || [];
+function cliFilterSheet(draft) {
+  const f = draft || JSON.parse(JSON.stringify(cliF)); f.tier = f.tier || [];
+  const keep = () => { ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, "")); f.manager = $("cf-mgr").value; };
+  const rgTxt = (a, b) => !a ? "" : a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`;
+  const bdTxt = (a, b) => { const m = v => v.split("-").reverse().join("."); return !a ? "" : a === b ? m(a) : `${m(a)} — ${m(b)}`; };
+  const pickRow = (id, label, val) => `<button class="card row-btn cf-row" id="${id}"><span class="rt"><b>${label}</b></span><span class="ra">${val ? esc(val) + ' <i class="cf-x" data-x="' + id + '">✕</i>' : "Выбрать ›"}</span></button>`;
   const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
   const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
   invSheet(`<h3>Фильтр клиентов</h3>
@@ -8063,18 +8105,39 @@ function cliFilterSheet() {
     <div class="cf-l">Долг</div>${chips("debt", [["", "Все"], ["yes", "Есть долг"], ["no", "Без долга"]], f.debt)}
     <div class="cf-l">Последняя покупка</div>${chips("last", CLI_LAST, f.last)}
     <div class="cf-l">День рождения</div>${chips("bday", [["", "Любой"], ["1", "В этом месяце"]], f.bday ? "1" : "")}
+    <div class="cf-l">Даты и магазин</div>
+    ${cliFacets.shops.length ? `<select id="cf-shop" class="cf-sel"><option value="">Магазин регистрации — любой</option>${cliFacets.shops.map(x => `<option ${f.shop === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>` : ""}
+    ${pickRow("cf-reg", "Дата регистрации", rgTxt(f.reg_from, f.reg_to))}
+    ${pickRow("cf-last", "Дата последней покупки", rgTxt(f.last_from, f.last_to))}
+    ${pickRow("cf-bd", "День рождения (период)", bdTxt(f.bd_from, f.bd_to))}
     <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:10px;margin-top:16px"><button class="btn btn-soft" id="cf-reset">Сбросить</button><button class="btn btn-main" id="cf-go">Показать</button></div>`);
   document.querySelectorAll(".cf-chips button").forEach(b => b.onclick = () => {
     const k = b.parentElement.dataset.f, v = b.dataset.v;
     if (k === "tier") { b.classList.toggle("on"); f.tier = [...b.parentElement.querySelectorAll(".on")].map(x => x.dataset.v); return; }
     b.parentElement.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); f[k] = v;
   });
+  if ($("cf-shop")) $("cf-shop").onchange = e => f.shop = e.target.value;
+  const back = () => cliFilterSheet(f);
+  const rng = (key, title) => { keep(); rangePicker({from: f[key + "_from"] || "", to: f[key + "_to"] || ""}, v => { f[key + "_from"] = v.from; f[key + "_to"] = v.to; back(); },
+    {title, onCancel: back}); };
+  $("cf-reg").onclick = () => rng("reg", "Дата регистрации");
+  $("cf-last").onclick = () => rng("last", "Дата последней покупки");
+  $("cf-bd").onclick = () => { keep();
+    const Y = new Date().getFullYear(), now = new Date(), iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+    const mon = new Date(now); mon.setDate(now.getDate() - (now.getDay() + 6) % 7); const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+    const ns = new Date(now); ns.setDate(now.getDate() + 7); const m1 = new Date(Y, now.getMonth() + 1, 1), m1e = new Date(Y, now.getMonth() + 2, 0);
+    const cur = f.bd_from ? {from: `${f.bd_from > f.bd_to ? Y - 1 : Y}-${f.bd_from}`, to: `${Y}-${f.bd_to}`} : {from: "", to: ""};
+    rangePicker(cur, v => { f.bd_from = v.from.slice(5); f.bd_to = v.to.slice(5); f.bday = false; back(); },
+      {title: "День рождения", onCancel: back, future: true, back: 1, ahead: 12,
+       presets: [["Сегодня", iso(now), iso(now)], ["Эта неделя", iso(mon), iso(sun)], ["Ближайшие 7 дней", iso(now), iso(ns)],
+                 ["Этот месяц", iso(new Date(Y, now.getMonth(), 1)), iso(new Date(Y, now.getMonth() + 1, 0))], ["Следующий месяц", iso(m1), iso(m1e)]]}); };
+  document.querySelectorAll(".cf-x").forEach(x => x.onclick = e => { e.stopPropagation(); keep();
+    const k = {"cf-reg": "reg", "cf-last": "last", "cf-bd": "bd"}[x.dataset.x]; delete f[k + "_from"]; delete f[k + "_to"]; back(); });
   ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => $("cf-" + k).oninput = e => {
     const d = e.target.value.replace(/\D/g, ""); e.target.value = k.startsWith("sum") && d ? (+d).toLocaleString("ru-RU") : d; });
   $("cf-reset").onclick = () => { cliF = {}; invSheetClose(); shopClients(); };
   $("cf-go").onclick = () => {
-    ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, ""));
-    f.manager = $("cf-mgr").value; f.bday = f.bday === "1" || f.bday === true;
+    keep(); f.bday = f.bday === "1" || f.bday === true;
     const nf = {}; Object.keys(f).forEach(k => { const v = f[k]; if (Array.isArray(v) ? v.length : v) nf[k] = v; });
     cliF = nf; invSheetClose(); shopClients();
   };
@@ -8088,10 +8151,10 @@ async function shopClients(more) {
   if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button></div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
-    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
+    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
-  cliFacets = {managers: r.managers || [], companies: r.companies || []};
+  cliFacets = {managers: r.managers || [], companies: r.companies || [], shops: r.shops || []};
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
@@ -8165,7 +8228,7 @@ function tierSheet(c) {  // статус клиента: меняется сра
 function managerSheet(cur, onPick) {
   const list = (shopS.staff || []).filter(x => x.role && x.role !== "none");
   invSheet(`<h3>👤 Менеджер клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Менеджер видит всех своих клиентов в «Клиенты → Мои клиенты».</div>
-    ${[[0, "— без менеджера —"], ...list.map(x => [x.id, x.name])].map(([v, t]) => `<button class="card row-btn" data-mg="${v}" style="padding:14px 16px !important">
+    ${[[0, "— без менеджера —"], ...list.map(x => [x.id, x.name])].map(([v, t]) => `<button class="card row-btn${+v === +(cur || 0) ? " pick-on" : ""}" data-mg="${v}" style="padding:14px 16px !important">
       <span class="rt"><b style="font-size:15px">${esc(t)}</b></span>${+v === +(cur || 0) ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
     <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
   $("is-cancel").onclick = invSheetClose;
@@ -8306,9 +8369,9 @@ async function shopClient() {
   }
   if (cliTab === "notes") body = `<div class="card"><textarea id="cn-text" rows="3" maxlength="1000" placeholder="Новая заметка: размер 17, любит серебро, звонить после 18:00" style="margin:0 0 10px"></textarea>
       <button class="btn btn-main" style="width:100%" id="cn-add">Добавить заметку</button></div>
-    ${(c.notes || []).length ? `<div class="card" style="padding:4px 16px">${c.notes.map(n => `<div class="sale"><div style="white-space:pre-line;font-size:15px;line-height:1.4">${esc(n.text)}</div>
-      <div class="pmeta" style="margin-top:6px"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.by ? " · " + esc(n.by) : ""}${n.billz ? ' <span class="pill" style="font-size:11px;padding:2px 7px">BILLZ</span>' : ""}</span>
-        ${n.by_uid === shopS.me.id || owner ? `<button class="btn btn-soft btn-sm" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
+    ${(c.notes || []).length ? `<div class="cn-list">${c.notes.map(n => `<div class="cn-note"><div class="cn-t">${esc(n.text)}</div>
+      <div class="cn-m"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.by ? " · " + esc(n.by) : ""}${n.billz ? " · BILLZ" : ""}</span>
+        ${n.by_uid === shopS.me.id || owner ? `<button class="cn-del" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
       : `<div class="card empty">Заметок пока нет</div>`}`;
   if (cliTab === "bonus") body = `<div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, pen: canB ? pen("cc-pts") : ""})}
