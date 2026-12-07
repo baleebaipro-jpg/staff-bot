@@ -841,6 +841,7 @@ def profile(uid: int) -> dict:
             "since": s["check_in"][11:16] if s else None,
             "came_today": bool(today),
             "rests": rests_for(uid, t.strftime("%Y-%m")),
+            "rest_stats": rest_stats(uid),
             "penalties_month": penalties_month(c, uid),
             "penalties": penalties_list(c, uid, L),
             "penalties_total": penalties_total(c, uid),
@@ -948,6 +949,8 @@ def _late_fine(c, uid: int, diff: int, t, start: str, arrived: bool) -> None:
     if not hours:
         return
     today = t.strftime("%Y-%m-%d")
+    if is_rest_day(c, uid, today):
+        return  # день отдыха — штрафы не выписываются
     if today in getattr(config, "NO_LATE_FINE_DAYS", []) or c.execute(
             "SELECT 1 FROM flags WHERE name=?", (f"no_late_fines:{today}",)).fetchone():
         return  # день без штрафов за опоздание
@@ -1081,16 +1084,31 @@ def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: st
     return True, f"{'🎁' if kind else '💵'} {name(uid)}: +{_sum(amount)} · {when}"
 
 
+def is_rest_day(c, uid: int, day: str) -> bool:
+    return bool(c.execute("SELECT 1 FROM rest_marks WHERE user_id=? AND day=?", (uid, day)).fetchone())
+
+
 def rests_for(uid: int, month: str) -> list:
     """Отметки отдыха сотрудника за календарный месяц (YYYY-MM), новые сверху."""
     with db() as c:
-        rows = c.execute("SELECT id, day FROM rest_marks WHERE user_id=? AND substr(day,1,7)=? "
+        rows = c.execute("SELECT id, day, fines FROM rest_marks WHERE user_id=? AND substr(day,1,7)=? "
                          "ORDER BY day DESC, id DESC", (uid, month)).fetchall()
-    return [{"id": r["id"], "day": r["day"]} for r in rows]
+    return [{"id": r["id"], "day": r["day"], "fines": r["fines"] or 0} for r in rows]
+
+
+def rest_stats(uid: int) -> dict:
+    """Сколько отдыхов и отменённых штрафов: за этот месяц и за всё время."""
+    month = now().strftime("%Y-%m")
+    with db() as c:
+        r = c.execute("SELECT COUNT(*) AS n, COALESCE(SUM(fines),0) AS f FROM rest_marks WHERE user_id=?", (uid,)).fetchone()
+        m = c.execute("SELECT COUNT(*) AS n, COALESCE(SUM(fines),0) AS f FROM rest_marks WHERE user_id=? "
+                      "AND substr(day,1,7)=?", (uid, month)).fetchone()
+    return {"month_days": m["n"], "month_fines": m["f"], "total_days": r["n"], "total_fines": r["f"]}
 
 
 def rest_add(uid: int, day: str):
-    """Отметить отдых на день. Только отметка для учёта, без бонуса и без влияния на прибыль."""
+    """Отметить отдых на день: отмечается день, а все неоплаченные штрафы за этот день отменяются
+    и новые за этот день не выписываются. Бонусов нет."""
     if not employee(uid):
         return False, "Сотрудник не найден."
     try:
@@ -1101,25 +1119,37 @@ def rest_add(uid: int, day: str):
         return False, "Нельзя отметить отдых на будущий день."
     ds = d.strftime("%Y-%m-%d")
     with db() as c:
-        if c.execute("SELECT 1 FROM rest_marks WHERE user_id=? AND day=?", (uid, ds)).fetchone():
+        if is_rest_day(c, uid, ds):
             return False, "Отдых на этот день уже отмечен."
-        c.execute("INSERT INTO rest_marks(user_id, day, created_at) VALUES(?, ?, ?)", (uid, ds, now().strftime(FMT)))
-    return True, f"🌴 {name(uid)}: отдых {d:%d.%m} отмечен"
+        c.execute("INSERT INTO rest_marks(user_id, day, created_at, fines) VALUES(?, ?, ?, 0)",
+                  (uid, ds, now().strftime(FMT)))
+        pids = [r["id"] for r in c.execute("SELECT id FROM penalties WHERE user_id=? AND day=? AND paid_at IS NULL",
+                                           (uid, ds)).fetchall()]
+    for pid in pids:
+        delete_penalty(pid)
+    with db() as c:
+        c.execute("UPDATE rest_marks SET fines=? WHERE user_id=? AND day=?", (len(pids), uid, ds))
+    extra = f", штрафов за этот день отменено: {len(pids)}" if pids else ""
+    return True, f"🌴 {name(uid)}: отдых {d:%d.%m} отмечен{extra}"
 
 
 def rest_undo(rest_id: int):
-    """Снять отметку отдыха."""
+    """Снять отметку отдыха. Штрафы, отменённые отдыхом, сами не возвращаются."""
     with db() as c:
         r = c.execute("SELECT * FROM rest_marks WHERE id=?", (rest_id,)).fetchone()
         if not r:
             return False, "Отметка не найдена."
         c.execute("DELETE FROM rest_marks WHERE id=?", (rest_id,))
-    return True, f"Отметка отдыха {r['day'][8:10]}.{r['day'][5:7]} снята"
+    return True, f"Отметка отдыха {r['day'][8:10]}.{r['day'][5:7]} снята (отменённые штрафы не возвращаются)"
 
 
 def _drop_rest_bonuses() -> None:
-    """Однократно: убрать бонусы, которые создавала прежняя версия отметки отдыха."""
+    """Однократно: убрать бонусы, которые создавала прежняя версия отметки отдыха.
+    И добавить колонку fines (сколько штрафов отменил отдых)."""
     with db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(rest_marks)")}
+        if "fines" not in cols:
+            c.execute("ALTER TABLE rest_marks ADD COLUMN fines INTEGER DEFAULT 0")
         c.execute("DELETE FROM earnings WHERE id IN (SELECT earning_id FROM rest_marks WHERE earning_id IS NOT NULL)")
         c.execute("UPDATE rest_marks SET earning_id=NULL WHERE earning_id IS NOT NULL")
 
