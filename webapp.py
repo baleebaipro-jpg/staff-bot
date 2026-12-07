@@ -4366,6 +4366,7 @@ function show(v, refresh = false) {
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
+  teamRender(v);
   ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
@@ -5870,31 +5871,56 @@ function brandSheet() {
   $("is-ok").onclick = () => { const body = {title: $("bs-title").value, sub: $("bs-sub").value, welcome: $("bs-wl").value, welcome_sub: $("bs-wls").value};
     invSheetClose(); action("/api/branding", body); };
 }
-async function load(fresh = false) {
+/* RADI Team (приложение): последние данные /api/me хранятся в телефоне — экран рисуется сразу, свежие приходят тихо (docs/APP_SPEED.md) */
+const TEAM_CACHE_KEY = "radi_team_state";
+let teamSig = "", teamFresh = false, teamDirty = new Set();
+// разделы: какие функции рисуют, и в каких экранах они видны; нарисованные — не трогаем, пока раздел не открыт
+const TEAM_GROUPS = [
+  {views: ["me", "history", "earn"], fn: () => { if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); } }},
+  {views: ["invest"], fn: () => { if (data.invest) renderInvestMe(); }},
+  {views: ["team", "staff", "clients", "projects", "project", "earn-admin", "invest-admin", "posting"], fn: () => {
+    if (!data.is_admin) return;
+    renderTeam(); renderNewsAdmin(); renderClientsAdmin(); if (data.invest_admin) renderInvestAdmin();
+    if (data.projects) renderProjects(); if (data.earnings_team) renderEarnAdmin(); renderDash(); }},
+  {views: ["posting", "team"], fn: () => { if (data.posting) renderPosting(); }},
+];
+function teamRender(v) {  // нарисовать непрорисованные разделы, которые нужны открытому экрану v
+  TEAM_GROUPS.forEach((g, i) => { if (teamDirty.has(i) && g.views.includes(v)) { teamDirty.delete(i); g.fn(); } });
+}
+// старт из памяти телефона: экран сразу, потом свежие данные с сервера
+function teamFastStart() {
+  let raw = null; try { raw = localStorage.getItem(TEAM_CACHE_KEY); } catch (e) {}
+  let st = null; try { st = raw && JSON.parse(raw); } catch (e) {}
+  if (!st || st.is_client || !(st.is_employee || st.is_admin)) return;
+  load(false, st); hideSplash(true);
+}
+async function load(fresh = false, cached = null) {
   try {
-    data = await api("/api/me", fresh ? {fresh: true} : {});
+    const d = cached || await api("/api/me", fresh ? {fresh: true} : {});
+    data = d; if (!cached) teamFresh = true;  // teamFresh — данные с сервера в этом запуске (для отметки прихода)
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
+    const sig = JSON.stringify(d);
+    if (!ERP_APP) {
+      if (!cached && sig === teamSig) { hideSplash(); return; }  // ничего не изменилось — экран не трогаем
+      teamSig = sig;
+      if (IS_APP && !cached && sig.length < 1500000) { try { localStorage.setItem(TEAM_CACHE_KEY, sig); } catch (e) {} }
+    }
     applyBranding(); hideSplash(ERP_APP);
     if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
       if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
       else if (view !== "shop") { view = "shop"; show(view); }
       return;
     }
-    if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); }
+    teamDirty = new Set(TEAM_GROUPS.map((_, i) => i));  // разделы нарисуются при открытии (teamRender в show)
     $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
     $("go-shop").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.shop = data.is_admin && !data.is_employee ? "team" : (view === "shop" && SUBPAGES.shop) || (data.is_employee ? "me" : "team");
-    if (data.invest) renderInvestMe();
     // руководитель без кабинета сотрудника открывает свои инвестиции с вкладки «Команда»
     $("go-inv-own").classList.toggle("hidden", !(data.invest_enabled && data.is_admin && !data.is_employee));
     if (!data.invest_enabled) investSoon();
     SUBPAGES.invest = data.is_employee ? "me" : "team";
-    if (data.is_admin) { renderTeam(); renderNewsAdmin(); renderClientsAdmin(); if (data.invest_admin) renderInvestAdmin();
-                         if (data.projects) renderProjects();
-                         if (data.earnings_team) renderEarnAdmin(); renderDash(); }
-    if (data.posting) renderPosting();
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
@@ -5912,7 +5938,7 @@ async function load(fresh = false) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
-    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); return appLogin(); }  // сессия кончилась
+    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); document.querySelectorAll('[id^="view-"]').forEach(el => el.classList.add("hidden")); return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
     $("error").textContent = e.message;
@@ -6600,7 +6626,7 @@ document.addEventListener("click", e => { if (!document.body.classList.contains(
 const ERP_CACHE_BASE = "radi_erp_state";
 let shopCo = +(localStorage.getItem("radi_erp_co") || 0);  // выбранная компания (RADI / XUPING …)
 const erpCacheKey = () => ERP_CACHE_BASE + (shopCo ? ":" + shopCo : "");
-const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); } catch (e) {} };
+const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); localStorage.removeItem("radi_team_state"); } catch (e) {} };
 let shopSig = "", shopSeq = 0;
 const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
 async function loadShop(quiet) {
@@ -8559,7 +8585,7 @@ function renderBossDay() {
     <span style="color:var(--muted)">${r.in} – ${r.out || "сейчас"}${r.auto ? " (авто)" : ""}</span><b>${hm(r.h)}</b></div>`).join("")
     : `<div class="empty">Смен пока нет</div>`;
 }
-$("bd-btn").onclick = async () => action(data.boss_day.on_site ? "/api/checkout" : "/api/checkin", {geo: await getGeo()});
+$("bd-btn").onclick = async () => { if (!teamFresh) await load(true); return action(data.boss_day.on_site ? "/api/checkout" : "/api/checkin", {geo: await getGeo()}); };
 /* Микрофон «как есть»: без шумо- и эхоподавления и автоусиления браузера — они глушат начало и рвут голос */
 const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1};
 /* Видео-подтверждение прихода прямо в кабинете: камера на экране, человек говорит вслух число */
@@ -9457,7 +9483,8 @@ $("cl-file").onchange = async (ev) => {
 };
 $("btn-mark").onclick = async () => {  // кружок — прямо в кабинете; геолокация — сама, сотрудник ничего не отправляет
   const b = $("btn-mark"); if (b.disabled) return; b.disabled = true;
-  try { await action(data.profile.on_site ? "/api/checkout" : "/api/checkin", {video: 1, geo: await getGeo()}); }
+  try { if (!teamFresh) await load(true);  // после запуска из памяти — сначала свежие данные
+        await action(data.profile.on_site ? "/api/checkout" : "/api/checkin", {video: 1, geo: await getGeo()}); }
   finally { b.disabled = false; }
 };
 let tRepeat = "once";
@@ -9514,7 +9541,7 @@ function erpFastStart() {
   if (st && st.me) loadShop(true);  // без сохранённого — как раньше, через load()
 }
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
-if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); else teamFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
