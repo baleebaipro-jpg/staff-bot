@@ -397,6 +397,22 @@ def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
         b = str(r.get("birth") or "")
         if len(b) < 10 or b[5:7] != core.now().strftime("%m"):
             return False
+    if f.get("shop") and (x.get("shop") or "") != f["shop"]:
+        return False
+    for key, val in (("reg", (x.get("reg") or "")[:10]), ("last", (a["last"] or "")[:10])):  # периоды «с … по …» (ГГГГ-ММ-ДД)
+        lo, hi = str(f.get(key + "_from") or ""), str(f.get(key + "_to") or "")
+        if (lo or hi) and not val:
+            return False
+        if (lo and val < lo) or (hi and val > hi):
+            return False
+    lo, hi = str(f.get("bd_from") or ""), str(f.get("bd_to") or "")  # день рождения: «ММ-ДД» … «ММ-ДД», через Новый год тоже
+    if lo or hi:
+        b = str(r.get("birth") or "")
+        if len(b) < 10:
+            return False
+        md, lo, hi = b[5:10], lo or "01-01", hi or "12-31"
+        if not ((lo <= md <= hi) if lo <= hi else (md >= lo or md <= hi)):
+            return False
     return True
 
 
@@ -423,6 +439,10 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
         tbot, tstore = _tier_maps(c)
         bx = _bx_info(c)
+        pt_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_points")}
+        first_pt = {}  # магазин первой покупки — «магазин регистрации» у клиентов, созданных в ERP
+        for cid_, pid_ in c.execute("SELECT client_id, point_id FROM shop_sales WHERE status='ok' ORDER BY created_at DESC, id DESC"):
+            first_pt[cid_] = pid_
         cos_of = {}  # в каких компаниях клиент покупал (пометка XUPING / RADI)
         for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok'"):
             cos_of.setdefault(cid_, set()).add(co_ or 1)
@@ -436,7 +456,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                 hay_extra[s["client_id"]] = (hay_extra.get(s["client_id"], "") + f" #{s['id']} {s['id']} "
                                              f"{s.get('contract') or ''} {s.get('note') or ''}")
     owner = _owner_view(uid)
-    out, mgr_ids = [], set()
+    out, mgr_ids, shops = [], set(), set()
     for r in rows:
         a = agg.get(r["id"])
         if mine and r["id"] not in my:
@@ -452,24 +472,27 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
         tier = _tier_of(r, tbot, tstore)
         cos = cos_of.get(r["id"]) or set()
-        ib = shop._tail(r["phone"]) in in_bot or shop._tail(r.get("phone2")) in in_bot
-        if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib}, a, r, cos):
-            continue
         b = bx.get(r.get("billz_id") or "") or {}
         reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
+        shop_n = b.get("shop") or pt_title.get(first_pt.get(r["id"])) or ""
+        if shop_n:
+            shops.add(shop_n)
+        ib = shop._tail(r["phone"]) in in_bot or shop._tail(r.get("phone2")) in in_bot
+        if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib, "shop": shop_n, "reg": reg}, a, r, cos):
+            continue
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
                     "manager": manager_name(r.get("manager_id")), "tier": tier, "in_bot": ib,
                     "cos": [co_title.get(k, "") for k in sorted(cos) if co_title.get(k)],
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
-                    "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": b.get("shop") or "",
+                    "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": shop_n,
                     "_reg": reg, "_id": r["id"]})
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     for o in out:
         o.pop("_reg"); o.pop("_id")
     mgrs = sorted(({"id": m, "name": manager_name(m)} for m in mgr_ids if manager_name(m)), key=lambda x: x["name"])
     return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my),
-            "managers": mgrs, "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
+            "managers": mgrs, "shops": sorted(shops), "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
 
 
 def _billz_history(c, r) -> list:
