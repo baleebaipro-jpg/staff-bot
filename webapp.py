@@ -3500,7 +3500,15 @@ PAGE = r"""<!doctype html>
   .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
   /* кнопка внизу (Новый клиент / Период) — вплотную к нижней панели, под ней ничего не просвечивает */
   body.erp-ui:not(.erp-desk) #shop-body > .bottom-bar { bottom: 81px; padding-bottom: 8px; box-shadow: 0 48px 0 var(--bg); }
-  body.erp-ui .sd-stick .row-btn { margin: 0 !important; box-shadow: 0 4px 18px rgba(0,0,0,.07) !important; }
+  body.erp-ui .sd-stick .row-btn { margin: 0 !important; }
+  /* кнопки-строки «Период» / «Дата … Выбрать ›» — прозрачно-фиолетовые */
+  body.erp-ui .row-btn.tint-row, body.erp-ui #view-shop .row-btn.tint-row { background: rgba(var(--ebr, 124,58,237),.1) !important;
+    box-shadow: inset 0 0 0 1px rgba(var(--ebr, 124,58,237),.3) !important; border: 0 !important; }
+  body.erp-ui .sd-stick .row-btn.tint-row { background: color-mix(in srgb, rgb(var(--ebr, 124,58,237)) 10%, var(--bg)) !important; }
+  body.erp-ui .row-btn.tint-row .ri, body.erp-ui .row-btn.tint-row .ri svg { color: var(--blue-t, #6d28d9) !important; }
+  body.erp-ui .row-btn.tint-row .ri { background: rgba(var(--ebr, 124,58,237),.14) !important; }
+  body.erp-ui .row-btn.tint-row .ra { color: var(--blue-t, #6d28d9) !important; font-weight: 600 !important; }
+  body.erp-ui .row-btn.tint-row .rt b { color: var(--text) !important; }
   body.erp-ui #shop-body > .bottom-bar .btn-main { box-shadow: 0 8px 22px rgba(var(--ebr, 124,58,237),.32) !important; }
   /* значимые кнопки — свой цвет */
   body.erp-ui .btn.tone-del, body.erp-ui #view-shop .btn.tone-del { background: rgba(239,68,68,.12) !important; color: #e5484d !important; }
@@ -6945,7 +6953,8 @@ const dmy = v => v ? v.split("-").reverse().join(".") : "";
 function dateBar() {
   const d = shopDay || {from: todayISO(), to: todayISO()}, t = todayISO();
   const txt = d.from === t && d.to === t ? "Сегодня" : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
-  return `<button class="card row-btn" id="sd-range"><span class="ri">${ERP_ICONS.cal}</span><span class="rt"><b>Период</b></span><span class="ra">${txt} ›</span></button>`;
+  const btn = `<button class="card row-btn tint-row" id="sd-range"><span class="ri">${ERP_ICONS.cal}</span><span class="rt"><b>Период</b></span><span class="ra">${txt} ›</span></button>`;
+  return isDesk() ? btn : `<div class="bottom-bar sd-stick" style="grid-template-columns:1fr">${btn}</div>`;  // телефон — закреплён внизу
 }
 function bindDateBar() {
   $("sd-range").onclick = () => rangePicker(shopDay || {from: todayISO(), to: todayISO()}, v => { shopDay = v; loadShop(); });
@@ -7801,7 +7810,7 @@ function shopList() {
       <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.billz_order ? `<span class="pill" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
       ${String(shopOpenTx) === String(x.id) ? txDetail(x) : ""}</div>`).join("")}</div>`).join("")
-    : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + `<div class="bottom-bar sd-stick" style="grid-template-columns:1fr">${dateBar()}</div>`;
+    : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx;
@@ -8094,7 +8103,7 @@ function cliFilterSheet(draft) {
   const keep = () => { ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, "")); f.manager = $("cf-mgr").value; };
   const rgTxt = (a, b) => !a ? "" : a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`;
   const bdTxt = (a, b) => { const m = v => v.split("-").reverse().join("."); return !a ? "" : a === b ? m(a) : `${m(a)} — ${m(b)}`; };
-  const pickRow = (id, label, val) => `<button class="card row-btn cf-row" id="${id}"><span class="rt"><b>${label}</b></span><span class="ra">${val ? esc(val) + ' <i class="cf-x" data-x="' + id + '">✕</i>' : "Выбрать ›"}</span></button>`;
+  const pickRow = (id, label, val) => `<button class="card row-btn cf-row tint-row" id="${id}"><span class="rt"><b>${label}</b></span><span class="ra">${val ? esc(val) + ' <i class="cf-x" data-x="' + id + '">✕</i>' : "Выбрать ›"}</span></button>`;
   const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
   const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
   invSheet(`<h3>Фильтр клиентов</h3>
