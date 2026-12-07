@@ -381,6 +381,8 @@ def init_db():
             CREATE TABLE IF NOT EXISTS client_imports(
                 id INTEGER PRIMARY KEY, at TEXT, filename TEXT, by_uid INTEGER, total INTEGER,
                 added INTEGER, updated INTEGER, existing INTEGER, bad INTEGER, undone_at TEXT, note TEXT);
+            CREATE TABLE IF NOT EXISTS rest_marks(
+                id INTEGER PRIMARY KEY, user_id INTEGER, day TEXT, amount INTEGER, earning_id INTEGER, created_at TEXT);
             CREATE TABLE IF NOT EXISTS client_import_rows(
                 import_id INTEGER, user_id INTEGER, action TEXT, old_phone TEXT,
                 PRIMARY KEY(import_id, user_id));
@@ -837,6 +839,8 @@ def profile(uid: int) -> dict:
             "on_site": bool(s),
             "since": s["check_in"][11:16] if s else None,
             "came_today": bool(today),
+            "rests": rests_for(uid, t.strftime("%Y-%m")),
+            "rest_default": rest_default(),
             "penalties_month": penalties_month(c, uid),
             "penalties": penalties_list(c, uid, L),
             "penalties_total": penalties_total(c, uid),
@@ -1075,6 +1079,73 @@ def add_earning(uid: int, amount, month: str = "", note: str = "", date_from: st
                    d1 and d1.strftime("%Y-%m-%d"), d2 and d2.strftime("%Y-%m-%d"), kind))
     when = _period_title(d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")) if d1 else _month_title(month)
     return True, f"{'🎁' if kind else '💵'} {name(uid)}: +{_sum(amount)} · {when}"
+
+
+REST_NOTE = "🌴 Отдых"
+
+
+def rest_default() -> int:
+    """Сумма бонуса за один отдых по умолчанию (запоминается при отметке)."""
+    v = flag_json("rest_bonus")
+    try:
+        return int(v) if v else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def rests_for(uid: int, month: str) -> list:
+    """Отметки отдыха сотрудника за календарный месяц (YYYY-MM), новые сверху."""
+    with db() as c:
+        rows = c.execute("SELECT id, day, amount FROM rest_marks WHERE user_id=? AND substr(day,1,7)=? "
+                         "ORDER BY day DESC, id DESC", (uid, month)).fetchall()
+    return [{"id": r["id"], "day": r["day"], "amount": r["amount"]} for r in rows]
+
+
+def rest_add(uid: int, day: str, amount=None, save_default: bool = False):
+    """Отметить отдых: бонус в прибыль сотрудника за этот день и запись в счётчик месяца."""
+    if not employee(uid):
+        return False, "Сотрудник не найден."
+    try:
+        d = datetime.strptime(str(day)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return False, "Неверная дата."
+    if d > now().date():
+        return False, "Нельзя отметить отдых на будущий день."
+    if amount in (None, ""):
+        amount = rest_default()
+    try:
+        amount = int(str(amount).replace(" ", "").replace("\u00a0", "").replace(",", "").replace(".", ""))
+    except ValueError:
+        return False, "Введите сумму числом."
+    if amount <= 0:
+        return False, "Укажите сумму бонуса за отдых."
+    ds = d.strftime("%Y-%m-%d")
+    with db() as c:
+        if c.execute("SELECT 1 FROM rest_marks WHERE user_id=? AND day=?", (uid, ds)).fetchone():
+            return False, "Отдых на этот день уже отмечен."
+    ok, msg = add_earning(uid, amount, note=REST_NOTE, date_from=ds, date_to=ds, kind="bonus")
+    if not ok:
+        return False, msg
+    with db() as c:
+        er = c.execute("SELECT id FROM earnings WHERE user_id=? AND note=? AND date_from=? AND kind='bonus' "
+                       "ORDER BY id DESC LIMIT 1", (uid, REST_NOTE, ds)).fetchone()
+        c.execute("INSERT INTO rest_marks(user_id, day, amount, earning_id, created_at) VALUES(?, ?, ?, ?, ?)",
+                  (uid, ds, amount, er["id"] if er else None, now().strftime(FMT)))
+    if save_default:
+        flag_json("rest_bonus", amount)
+    return True, f"🌴 {name(uid)}: отдых {d:%d.%m} · бонус +{_sum(amount)}"
+
+
+def rest_undo(rest_id: int):
+    """Отменить отметку отдыха: убрать и отметку, и бонус за неё."""
+    with db() as c:
+        r = c.execute("SELECT * FROM rest_marks WHERE id=?", (rest_id,)).fetchone()
+        if not r:
+            return False, "Отметка не найдена."
+        if r["earning_id"]:
+            c.execute("DELETE FROM earnings WHERE id=?", (r["earning_id"],))
+        c.execute("DELETE FROM rest_marks WHERE id=?", (rest_id,))
+    return True, f"Отдых {r['day'][8:10]}.{r['day'][5:7]} отменён, бонус убран"
 
 
 def delete_earning(eid: int):
