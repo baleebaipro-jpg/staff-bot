@@ -245,7 +245,7 @@ def summary() -> str:
 
 
 # ---------- карточка клиента ERP: «🧊 Исправить бонус» — все договоры клиента сразу ----------
-_CONTRACT_RE = re.compile(r"(?:shartnoma|shartnomа|договор|dogovor|contract)\D{0,6}(\d{5,})", re.I)
+_CONTRACT_RE = re.compile(r"(?:shartnoma|shartnomа|договор|dogovor|contract)[\s:№#]{0,6}([A-Za-z]{0,5}-?\d{5,})", re.I)
 
 
 def _contract_in(text: str) -> str:
@@ -253,7 +253,22 @@ def _contract_in(text: str) -> str:
     return m.group(1) if m else ""
 
 
-def client_plan(cid: int) -> dict:
+def _note_info(note: str) -> dict:
+    """Сообщение из группы в заметке продажи BILLZ (одной строкой): «… Shartnoma 68065180 1.800.000 Bonus omagan Dum yoq …»."""
+    low = (note or "").lower()
+    out = {"contract": _contract_in(note), "bonus": None, "uzum": "uzum" in low or "узум" in low, "dumbor": bool(savdo.is_debt_case(note)),
+           "other": bool(re.search(r"variant|alif|anor|iman|вариант|алиф|анор|иман", low))}
+    m = re.search(r"(?:bonus|бонус)\s+([^\s,.;]+)", low)
+    if m:
+        w = m.group(1)
+        if re.search(r"ma.?g?.?an|magan|yo.?q|нет|не", w):
+            out["bonus"] = True
+        elif re.search(r"beril|o.?l?gan|oldi|bor|получ|дали", w):
+            out["bonus"] = False
+    return out
+
+
+def client_plan(cid: int, _msgs=None) -> dict:
     """Все рассрочки клиента: сообщения из группы (по номеру) + продажи ERP с оплатой рассрочкой. Ничего не меняет.
     status: freeze — «omagan», заморозить; oldi — бонус уже получил; done — уже разложено; ask — неизвестно (решает владелец);
     other — не Uzum Nasiya (пока не разбираем)."""
@@ -263,8 +278,7 @@ def client_plan(cid: int) -> dict:
         if not cl:
             return {"items": [], "balance": 0}
         tails = {shop._tail(p) for p in (cl["phone"], cl["phone2"] if "phone2" in cl.keys() else "") if p and len(shop._tail(p)) == 9}
-        msgs = [dict(r) for r in c.execute("SELECT text, created_at FROM chat_sales WHERE status<>'cancel' ORDER BY id")] + \
-               [dict(r) for r in c.execute("SELECT text, created_at FROM bonus_fix WHERE status<>'skip' ORDER BY id")]
+        msgs = _msgs if _msgs is not None else _all_msgs(c)
         nas = {r[0] for r in c.execute("SELECT id FROM shop_pay_types WHERE kind='nasiya'")}
         sales = [dict(r) for r in c.execute(
             "SELECT id, created_at, amount, discount, contract, note FROM shop_sales WHERE client_id=? AND status='ok' ORDER BY created_at",
@@ -292,6 +306,36 @@ def client_plan(cid: int) -> dict:
             dm = 0
         items[key] = {"key": key, "contract": p.get("contract") or "", "total": p.get("total") or 0, "date": (mm["created_at"] or "")[:10],
                       "sale_id": None, "text": t, "bonus": p.get("bonus"), "uzum": _uzum(p), "dum": dm, "src": "группа"}
+    # заметки клиента (из BILLZ, из группы, старое поле «заметка»): те же сообщения о продажах — договор, «omagan / oldi», сумма
+    with core.db() as c:
+        ntexts = [r[0] or "" for r in c.execute("SELECT text FROM shop_client_notes WHERE client_id=?", (int(cid),))]
+    old = cl["note"] or ""
+    ntexts += [x for x in re.split(r"\n\s*\n|(?=\[\d{2}\.\d{2}\.\d{4}\])|(?=BILLZ \d{4}-\d{2}-\d{2}:)", old) if x.strip()]
+    for t in ntexts:
+        if t in seen_txt or not re.search(r"bonus|бонус|shartnoma|договор", t, re.I):
+            continue
+        seen_txt.add(t)
+        multi = "\n" in t.strip()
+        p = savdo.parse(t) if multi else {}
+        ni = _note_info(t)
+        ctr = (p.get("contract") or ni["contract"] or "") if multi else ni["contract"]
+        bonus = p.get("bonus") if multi and p.get("bonus") is not None else ni["bonus"]
+        total = p.get("total") or 0
+        if not total:
+            mt = re.search(r"(\d{1,3}(?:[.\s,]\d{3}){1,3})(?!\d)", t)
+            total = savdo._num(mt.group(1)) if mt else 0
+        it = items.get(ctr) if ctr else next((x for x in items.values() if x["total"] and abs(x["total"] - total) < 1), None)
+        if it:  # уже есть (сообщение из группы) — только дополнить
+            if it.get("bonus") is None:
+                it["bonus"] = bonus
+            it["dumbor"] = it.get("dumbor") or ni["dumbor"]
+            continue
+        if bonus is None and not ctr:
+            continue
+        key = ctr or f"note{len(items)}"
+        items[key] = {"key": key, "contract": ctr, "total": total, "date": "", "sale_id": None, "text": "", "bonus": bonus,
+                      "uzum": (_uzum(p) if multi else False) or (ni["uzum"] and not ni["other"]), "dum": 0, "dumbor": ni["dumbor"],
+                      "src": "заметка клиента", "from_note": True}
     for s in sales:  # продажи ERP с оплатой рассрочкой
         sp = pays.get(s["id"]) or []
         if not any(t in nas for t, _ in sp):
@@ -305,19 +349,33 @@ def client_plan(cid: int) -> dict:
         if it:
             it["sale_id"], it["date"] = s["id"], (s["created_at"] or "")[:10]
             it["contract"] = it["contract"] or ctr
+            it["total"] = it["total"] or net
+            if it.get("bonus") is None:  # нет «omagan / oldi» в сообщении — может быть в заметке продажи
+                ni = _note_info(s["note"])
+                it["bonus"], it["dumbor"] = ni["bonus"], it.get("dumbor") or ni["dumbor"]
+            if it.get("from_note"):  # из заметки клиента: Uzum ли — смотрим и по оплате продажи
+                it["uzum"] = it["uzum"] or any("uzum" in (n or "").lower() for _, n in sp)
             continue
         key = ctr or f"sale{s['id']}"
+        ni = _note_info(s["note"])  # в заметке BILLZ часто лежит само сообщение из группы — «omagan / oldi» берём оттуда
+        uz = (any("uzum" in (n or "").lower() for _, n in sp) or ni["uzum"]) and not (ni["other"] and not ni["uzum"])
         items[key] = {"key": key, "contract": ctr, "total": net, "date": (s["created_at"] or "")[:10], "sale_id": s["id"], "text": "",
-                      "bonus": None, "uzum": any("uzum" in (n or "").lower() for _, n in sp), "dum": 0, "src": "продажа",
-                      "pay": ", ".join(n for _, n in sp)}
+                      "bonus": ni["bonus"], "uzum": uz, "dum": 0, "dumbor": ni["dumbor"],
+                      "src": "заметка BILLZ" if ni["bonus"] is not None or ni["dumbor"] else "продажа", "pay": ", ".join(n for _, n in sp)}
     out = []
     for it in sorted(items.values(), key=lambda x: x["date"] or ""):
         it["frozen"] = round(it["total"] * PCT / 100)
         b = next((x for x in bon if (it["contract"] and x["contract"] == it["contract"]) or (it["sale_id"] and x["sale_id"] == it["sale_id"])), None)
         if b:
             it["status"], it["frozen"] = "done", b["amount"]
-        elif it["text"] and not it["uzum"]:
-            it["status"] = "other"
+        elif not it["total"]:
+            it["status"], it["why"] = "other", "нет суммы — проверьте вручную"
+        elif it.get("from_note") and not it["sale_id"] and not it["uzum"] and it["bonus"] is not None:
+            it["status"], it["why"] = "other", "из заметки, продажа не найдена и не видно, что Uzum"
+        elif it.get("dumbor") or (it["text"] and savdo.is_debt_case(it["text"])):
+            it["status"], it["why"] = "other", "dumi bor — пока не разбираю"
+        elif (it["text"] or it["src"] == "заметка BILLZ") and not it["uzum"]:
+            it["status"], it["why"] = "other", "не Uzum Nasiya — пока не разбираю"
         elif it["bonus"] is True:
             it["status"] = "freeze"
         elif it["bonus"] is False:
@@ -378,3 +436,60 @@ def client_run(uid: int, cid: int, picks=()):
     if skipped:
         msg += "\n⚠️ Не хватило баллов: " + "; ".join(skipped)
     return bool(done), msg
+
+
+def _all_msgs(c) -> list:
+    return [dict(r) for r in c.execute("SELECT text, created_at FROM chat_sales WHERE status<>'cancel' ORDER BY id")] + \
+           [dict(r) for r in c.execute("SELECT text, created_at FROM bonus_fix WHERE status<>'skip' ORDER BY id")]
+
+
+def all_plan() -> dict:
+    """ERP → Бонусы → «Разобрать все»: все клиенты с рассрочками (продажи с оплатой рассрочкой) — одной таблицей. Ничего не меняет."""
+    init()
+    with core.db() as c:
+        ids = [r[0] for r in c.execute(
+            "SELECT DISTINCT s.client_id FROM shop_sales s JOIN shop_sale_pay p ON p.sale_id=s.id JOIN shop_pay_types t ON t.id=p.pay_type_id "
+            "WHERE t.kind='nasiya' AND s.status='ok' AND s.client_id IS NOT NULL")]
+        # + клиенты, у которых договор только в заметках (продажи в ERP может не быть) — чтобы попали все
+        ids += [r[0] for r in c.execute(
+            "SELECT DISTINCT client_id FROM shop_client_notes WHERE lower(text) LIKE '%shartnoma%' OR text LIKE '%договор%' "
+            "UNION SELECT id FROM shop_clients WHERE lower(COALESCE(note, '')) LIKE '%shartnoma%'") if r[0] and r[0] not in ids]
+        names = {r[0]: (r[1] or "", r[2] or "") for r in c.execute("SELECT id, name, phone FROM shop_clients")}
+        msgs = _all_msgs(c)
+    rows, tot = [], {"freeze": 0, "ask": 0, "done": 0, "oldi": 0, "other": 0, "sum": 0, "short": 0}
+    for cid in ids:
+        pl = client_plan(cid, msgs)
+        need = sum(x["frozen"] for x in pl["items"] if x["status"] == "freeze")
+        for x in pl["items"]:
+            x["client_id"], (x["name"], x["phone"]) = cid, names.get(cid, ("", ""))
+            x["short"] = x["status"] == "freeze" and need > pl["balance"] + 0.5
+            tot[x["status"]] = tot.get(x["status"], 0) + 1
+            if x["status"] == "freeze":
+                tot["sum"] += x["frozen"]
+                tot["short"] += x["short"]
+            x.pop("text", None)  # полный текст не нужен в таблице
+            rows.append(x)
+    order = {"freeze": 0, "ask": 1, "oldi": 2, "other": 3, "done": 4}
+    rows.sort(key=lambda x: (order.get(x["status"], 9), x["name"]))
+    return {"rows": rows, "total": tot}
+
+
+def all_run(uid: int, picks=()):
+    """Разложить все «omagan» + отмеченные «ask» (picks: ["<client_id>:<key>", …]). (ok, текст)."""
+    if not shop.can(uid, "bonus_edit"):
+        return False, "Исправлять бонусы может только владелец."
+    by = {}
+    for p in picks or []:
+        a, _, k = str(p).partition(":")
+        if a.isdigit():
+            by.setdefault(int(a), []).append(k)
+    pl = all_plan()
+    cids = sorted({x["client_id"] for x in pl["rows"] if x["status"] == "freeze"} | set(by))
+    n, bad = 0, []
+    for cid in cids:
+        ok, msg = client_run(uid, cid, by.get(cid, []))
+        if ok:
+            n += 1
+        if "⚠️" in msg or not ok and "Нечего" not in msg:
+            bad.append(msg.replace("\n", " "))
+    return n > 0, f"✅ Исправлено клиентов: {n}" + (f"\n⚠️ {len(bad)}: " + " | ".join(bad[:10]) if bad else "")
