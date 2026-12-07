@@ -301,6 +301,40 @@ def _hit(q: str, r: dict, extra: str, tbot, tstore) -> bool:
     return len(digits) >= 3 and digits in phones and all(w in hay for w in words)
 
 
+_BX_INFO = {"key": None, "map": {}}
+
+
+def _bx_info(c) -> dict:
+    """Из скачанной копии BILLZ: дата регистрации, группа (level 1…), теги, магазин — по billz_id. Кэш, пока копия та же."""
+    try:
+        key = (c.execute("SELECT COUNT(*) FROM bx_clients").fetchone()[0],
+               c.execute("SELECT COUNT(*), MAX(at) FROM bx_cards").fetchone()[:])
+    except Exception:  # noqa: BLE001 — переноса из BILLZ ещё не было
+        return {}
+    if _BX_INFO["key"] == key:
+        return _BX_INFO["map"]
+    m = {}
+    for bid, data in c.execute("SELECT id, data FROM bx_clients"):
+        try:
+            x = json.loads(data or "{}")
+        except ValueError:
+            continue
+        m[bid] = {"reg": str(x.get("created_at") or "")[:19].replace("T", " ")}
+    for bid, data in c.execute("SELECT id, data FROM bx_cards"):
+        try:
+            x = json.loads(data or "{}")
+        except ValueError:
+            continue
+        d = m.setdefault(bid, {"reg": ""})
+        gn = x.get("group_names") or [g.get("name") for g in (x.get("groups") or []) if isinstance(g, dict) and g.get("name")]
+        d["groups"] = [str(g) for g in (gn or []) if g][:4]
+        d["tags"] = [str(t) for t in (x.get("tag_names") or []) if t][:6]
+        rs = x.get("registered_shop") if isinstance(x.get("registered_shop"), dict) else {}
+        d["shop"] = x.get("registered_shop_name") or rs.get("name") or ""
+    _BX_INFO.update(key=key, map=m)
+    return m
+
+
 def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False) -> dict:
     q = str(q or "").strip().lower()
     digits = "".join(ch for ch in q if ch.isdigit())
@@ -322,6 +356,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         rows = [dict(r) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC")]
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
         tbot, tstore = _tier_maps(c)
+        bx = _bx_info(c)
         hay_extra = {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes"):
@@ -342,13 +377,17 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
             continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
+        b = bx.get(r.get("billz_id") or "") or {}
+        reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
                     "manager": manager_name(r.get("manager_id")), "tier": _tier_of(r, tbot, tstore),
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
-                    "_last": a["last"] or r["created_at"] or ""})
-    out.sort(key=lambda x: x["_last"], reverse=True)
+                    "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
+                    "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": b.get("shop") or "",
+                    "_reg": reg, "_id": r["id"]})
+    out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     for o in out:
-        o.pop("_last")
+        o.pop("_reg"); o.pop("_id")
     return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my)}
 
 
