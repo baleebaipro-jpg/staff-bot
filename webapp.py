@@ -2679,6 +2679,21 @@ PAGE = r"""<!doctype html>
   .crm-photo span { flex: 1; }
   .crm-photo button { background: none; border: 0; color: inherit; font-size: 18px; }
   #splash.out { opacity: 0; visibility: hidden; }
+  /* заставка RADI ERP: белый фон; логотип проявляется из размытия → фиолетовый блик по буквам → плавный уход */
+  #splash.erp-sp { background: #fff; gap: 34px; transition: opacity .55s ease, visibility .55s, transform .55s ease; }
+  #splash.erp-sp.out { transform: scale(1.04); }
+  .esp-logo { position: relative; width: 72%; max-width: 380px; aspect-ratio: 1130 / 209; }
+  .esp-logo img { width: 100% !important; max-width: none !important; height: 100%; display: block;
+    animation: espIn 1s cubic-bezier(.2,.8,.2,1) both !important; }
+  .esp-shine { position: absolute; inset: 0; pointer-events: none;
+    -webkit-mask: url(/static/radi-erp-logo.png) center / contain no-repeat; mask: url(/static/radi-erp-logo.png) center / contain no-repeat;
+    background: linear-gradient(105deg, transparent 35%, rgba(167,139,250,.95) 48%, #7c3aed 52%, transparent 65%) no-repeat;
+    background-size: 260% 100%; background-position: 130% 0; animation: espShine 1s ease-in-out .85s both; }
+  .esp-line { opacity: 0; animation: espLate .4s ease 2.2s forwards; background: rgba(0,0,0,.07) !important; }
+  .esp-line i { background: linear-gradient(90deg, transparent, #7c3aed, transparent) !important; }
+  @keyframes espIn { from { opacity: 0; transform: scale(.9); filter: blur(12px); letter-spacing: .2em; } to { opacity: 1; transform: none; filter: blur(0); } }
+  @keyframes espShine { from { background-position: 130% 0; } to { background-position: -30% 0; } }
+  @keyframes espLate { to { opacity: 1; } }
   #splash img { width: 70%; max-width: 360px; animation: spIn 1.1s cubic-bezier(.2,.8,.2,1) both, spGlow 2.4s ease-in-out 1.1s infinite; }
   .sp-line { width: 120px; height: 2px; border-radius: 2px; background: rgba(var(--wr, 255,255,255),.08); overflow: hidden; }
   .sp-line i { display: block; width: 40%; height: 100%; background: linear-gradient(90deg, transparent, var(--eb, #c4b5fd), transparent);
@@ -3477,6 +3492,10 @@ PAGE = r"""<!doctype html>
   <button class="rec-x" id="rec-x">Отмена</button>
 </div>
 <div id="splash"><img src="/static/radi-logo.png" alt="RADI &amp; CO."><div class="sp-line"><i></i></div></div>
+<script>/* RADI ERP: своя заставка — белый фон, логотип RADI & CO. (анимация всегда целиком, не зависит от загрузки) */
+(function () { if (!/[?&]app=erp\b/.test(location.search)) return;
+  var s = document.getElementById("splash"); s.className = "erp-sp";
+  s.innerHTML = '<div class="esp-logo"><img src="/static/radi-erp-logo.png" alt="RADI &amp; CO."><i class="esp-shine"></i></div><div class="sp-line esp-line"><i></i></div>'; })();</script>
 <div class="wrap">
   <div class="brand brand-c hidden" id="brand">
     <img class="brand-logo" src="/static/radi-logo.png" alt="RADI &amp; CO.">
@@ -5896,6 +5915,8 @@ let openedShop = false;
 const splashT0 = Date.now();
 function hideSplash(fast = false) {
   const s = document.getElementById("splash"); if (!s || s.classList.contains("out")) return;
+  if (s.classList.contains("erp-sp")) {  // RADI ERP: анимация логотипа всегда целиком (~1.9 с), потом плавный уход
+    if (s._t) return; s._t = setTimeout(() => s.classList.add("out"), Math.max(0, 1900 - (Date.now() - splashT0))); return; }
   if (fast) { s.style.transition = "opacity .25s ease, visibility .25s"; s.classList.add("out"); return; }  // клиентам — сразу
   setTimeout(() => s.classList.add("out"), Math.max(0, 700 - (Date.now() - splashT0)));  // сотрудникам — минимум ~0.7 с
 }
