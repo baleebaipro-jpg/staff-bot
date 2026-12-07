@@ -995,7 +995,7 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         rows = [dict(r) for r in c.execute(
             "SELECT s.*, sc.name AS client_name, sc.phone AS client_phone, p.title AS point FROM shop_sales s "
             "LEFT JOIN shop_clients sc ON sc.id=s.client_id LEFT JOIN shop_points p ON p.id=s.point_id "
-            "WHERE s.company_id=? AND substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT ?",
+            "WHERE s.company_id=? AND substr(s.created_at, 1, 10) BETWEEN ? AND ? ORDER BY s.created_at DESC, s.id DESC LIMIT ?",
             (company(), day_from, day_to, limit))]
         pays = {}
         for r in c.execute("SELECT sp.*, t.title, t.icon, t.kind FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
@@ -1047,8 +1047,7 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         if q and q not in f"{r['sale_id']} {r['client_name'] or ''} {r['client_phone'] or ''} {r['seller']} долг погашение".lower():
             continue
         out.append(r)
-    if repays:
-        out.sort(key=lambda r: r["created_at"], reverse=True)
+    out.sort(key=lambda r: r["created_at"] or "", reverse=True)  # строго по времени, как в BILLZ (одна минута — больший номер выше)
     return out
 
 
