@@ -1701,8 +1701,11 @@ def api_add_penalty(uid, data):
     reason = str(data.get("reason", "")).strip()
     if not core.employee(target) or not reason:
         return jsonify(ok=False, msg="Выберите сотрудника и укажите причину.")
-    core.add_penalty(target, reason, str(data.get("amount", "")))
-    return jsonify(ok=True, msg=f"Штраф выписан: {core.name(target)}")
+    peni = bool(data.get("peni"))
+    if peni and not core._digits(data.get("amount")):
+        return jsonify(ok=False, msg="Для штрафа «с пеней» укажите сумму.")
+    core.add_penalty(target, reason, str(data.get("amount", "")), peni=peni)
+    return jsonify(ok=True, msg=f"Штраф выписан: {core.name(target)}" + (" (с пеней)" if peni else ""))
 
 
 @app.post("/api/pay_penalty")
@@ -2230,6 +2233,14 @@ PAGE = r"""<!doctype html>
 
   /* списки */
   .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .emp-sec { margin-bottom: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 20px; }
+  .emp-sec > summary { list-style: none; cursor: pointer; padding: 14px 16px; font-weight: 700; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .emp-sec > summary::-webkit-details-marker { display: none; }
+  .emp-sec > summary::after { content: "▾"; color: var(--hint); transition: transform .2s; }
+  .emp-sec[open] > summary::after { transform: rotate(180deg); }
+  .emp-sec > .card { border: 0; margin: 0; border-radius: 0; padding: 0 16px 16px; background: none; }
+  .emp-sec > .card > .head h3 { display: none; }
+  .emp-sec > .card > .head > .hint { display: none; }
   .head h3 { margin: 0; display: flex; align-items: center; gap: 8px; }
   .link { background: none; color: var(--ea, #8b7bff); font-weight: 600; padding: 0; }
   .visit { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -4912,6 +4923,30 @@ $("as-add").onclick = () => {
   if (!title) return toast(uz ? "Vazifani yozing" : "Напишите задачу");
   action("/api/add_task", {user_ids: [...asSel], title}).then(() => { $("as-text").value = ""; asSel.clear(); renderAssign(); });
 };
+/* Штрафы: одна строка на день (опоздания по часам — внутри), пеня — с количеством дней */
+function penLine(x) {
+  const peni = x.peni ? ` <span style="color:var(--red);font-size:12px">⚡ с пеней · ${x.peni_days} дн. пени</span>` : "";
+  return `<div class="pen pen-act"><div class="tt"><span style="color:var(--red)">🔴 ${x.date}</span> · ${esc(x.reason)}${x.amount ? ` · <b>${esc(x.amount)}</b>` : ""}${peni}</div>
+    <div class="pen-btns"><button class="btn btn-main btn-sm" data-paypen="${x.id}">💸 Оплачено</button>
+    <button class="btn btn-soft btn-sm" data-delpen="${x.id}">Отменить</button></div></div>`;
+}
+function penGroups(list) {
+  if (!list.length) return `<div class="empty">Активных штрафов нет 👍</div>`;
+  const days = {};
+  list.forEach(x => { (days[x.day_iso || x.date] = days[x.day_iso || x.date] || []).push(x); });
+  return Object.keys(days).sort().reverse().map(k => {
+    const g = days[k];
+    if (g.length === 1) return penLine(g[0]);
+    const sum = g.reduce((a, x) => a + (parseInt(String(x.amount).replace(/\D/g, ""), 10) || 0), 0);
+    return `<details class="pen-day"><summary><span style="color:var(--red)">🔴 ${g[0].date}</span> · ${g.length} шт. · <b>${sum.toLocaleString("ru-RU")} сум</b></summary>
+      ${g.map(penLine).join("")}</details>`;
+  }).join("");
+}
+/* Свёрнутый блок в карточке сотрудника: заголовок — в строке, содержимое — по нажатию */
+function secBox(title, html, open = false) {
+  if (!html) return "";
+  return `<details class="emp-sec" ${open ? "open" : ""}><summary>${title}</summary>${html}</details>`;
+}
 function renderEmp() {
   const e = data.team.find(x => x.id === empId);
   if (!e) { $("emp-body").innerHTML = `<div class="card empty">Сотрудник не найден</div>`; return; }
@@ -4934,12 +4969,12 @@ function renderEmp() {
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button>
       <button class="card" id="ec-rest" style="grid-column:1/-1"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rest_stats || {}).month_days || 0} в этом месяце · штрафов отменено: ${(e.rest_stats || {}).month_fines || 0}</div></button></div>
-    <div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>
-    ${teamCardAdmin(e)}
-    ${packCardAdmin(e)}
-    ${kpiCardAdmin(e)}
-    ${dmCard("staff", e.id, "")}
-    <div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
+    ${secBox("🗓 График на неделю", `<div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>`)}
+    ${secBox("👥 Команда", teamCardAdmin(e))}
+    ${secBox("📦 Упаковка", packCardAdmin(e))}
+    ${secBox("🧾 Касса · KPI", kpiCardAdmin(e))}
+    ${secBox("✉️ Сообщение в бот", dmCard("staff", e.id, ""))}
+    ${secBox("📋 Задачи", `<div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
       ${e.tasks.length ? e.tasks.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
           ? `<div style="font-size:12px" class="hint">📅 на ${t.due}</div>`
           : t.status === "review" ? `<div style="font-size:12px;color:var(--orange)">⏳ ждёт вашей проверки</div>` : ""}</div>
@@ -4949,19 +4984,15 @@ function renderEmp() {
         ${t.status === "review" ? "" : `<button class="btn btn-soft btn-sm" data-del="${t.id}">✕</button>`}</div>`).join("") : `<div class="empty">Открытых задач нет</div>`}
       ${(e.recurring || []).length ? `<div class="hint" style="font-size:12.5px;margin-top:8px">🔁 Повторяющиеся:</div>` +
         e.recurring.map(r => `<div class="task"><div class="tt">🔁 ${esc(r.title)}<div style="font-size:12px" class="hint">${esc(r.when)}</div></div>
-          <button class="btn btn-soft btn-sm" data-stoprep="${r.id}" title="Остановить повтор">✕</button></div>`).join("") : ""}</div>
-    <div class="card"><div class="head"><h3>🔴 Штрафы</h3></div>
+          <button class="btn btn-soft btn-sm" data-stoprep="${r.id}" title="Остановить повтор">✕</button></div>`).join("") : ""}</div>`, true)}
+    ${secBox("🔴 Штрафы", `<div class="card"><div class="head"><h3>🔴 Штрафы</h3></div>
       <div class="pen-stats three">
         <div><b style="color:${e.penalties_active ? "var(--red)" : "var(--green)"}">${e.penalties_active || 0}</b><span>активные</span></div>
         <div><b>${e.penalties_month}</b><span>за месяц</span></div><div><b>${e.penalties_total}</b><span>за всё время</span></div></div>
-      ${(() => { const act = e.penalties.filter(x => !x.paid);
-        return act.length ? act.map(x => `<div class="pen pen-act"><div class="tt"><span style="color:var(--red)">🔴 ${x.date}</span> · ${esc(x.reason)}${x.amount ? ` · <b>${esc(x.amount)}</b>` : ""}</div>
-        <div class="pen-btns"><button class="btn btn-main btn-sm" data-paypen="${x.id}">💸 Оплачено</button>
-        <button class="btn btn-soft btn-sm" data-delpen="${x.id}">Отменить</button></div></div>`).join("")
-        : `<div class="empty">Активных штрафов нет 👍</div>`; })()}
+      ${penGroups(e.penalties.filter(x => !x.paid))}
       ${(e.penalties_history || []).length ? `<details class="pen-hist"><summary>📜 История штрафов (${e.penalties_history.length}) ›</summary>
         ${e.penalties_history.map(x => `<div class="pen ${x.paid ? "paid" : ""}"><div class="tt">${x.paid ? "✅" : "🔴"} ${x.date} · ${esc(x.reason)}${x.amount ? ` · <b>${esc(x.amount)}</b>` : ""}</div>
-          ${x.paid ? `<span class="pen-tag">оплачен ${x.paid_at}</span>` : `<span class="pen-tag" style="color:var(--red)">не оплачен</span>`}</div>`).join("")}</details>` : ""}</div>`;
+          ${x.paid ? `<span class="pen-tag">оплачен ${x.paid_at}</span>` : `<span class="pen-tag" style="color:var(--red)">не оплачен</span>`}</div>`).join("")}</details>` : ""}</div>`)}`;
   $("ec-week").onclick = $("ec-week2").onclick = () => openWeek(e.id);
   bindKpiAdmin(e);
   bindPackAdmin(e);
@@ -5002,11 +5033,20 @@ function renderEmp() {
       invSheetClose(); action("/api/add_task", body); };
   };
   $("ec-fine").onclick = () => {
-    invSheet(`<h3>🔴 Штраф — ${esc(e.name)}</h3><input id="efn-amount" maxlength="50" placeholder="Сумма, например 50 000 сум (можно пусто)">
+    invSheet(`<h3>🔴 Штраф — ${esc(e.name)}</h3>
+      <div class="kpi-seg" id="efn-kind" style="margin-bottom:10px"><button data-k="0" class="on">Без пени</button><button data-k="1">С пеней</button></div>
+      <div class="hint" id="efn-hint" style="font-size:12.5px;margin:-4px 0 10px">Без пени: сумма фиксирована.</div>
+      <input id="efn-amount" maxlength="50" placeholder="Сумма, например 50 000 сум (можно пусто)">
       <input id="efn-reason" maxlength="300" placeholder="Причина">${sheetBtns("Выписать")}`);
+    let peni = false;
+    document.querySelectorAll("#efn-kind [data-k]").forEach(b => b.onclick = () => {
+      peni = b.dataset.k === "1";
+      document.querySelectorAll("#efn-kind [data-k]").forEach(x => x.classList.toggle("on", x === b));
+      $("efn-hint").textContent = peni ? "С пеней: со следующего дня сумма растёт на 10% в сутки (сложный процент), пока не оплачен." : "Без пени: сумма фиксирована.";
+    });
     $("is-cancel").onclick = invSheetClose;
     $("is-ok").onclick = () => { const reason = $("efn-reason").value.trim(); if (!reason) return toast("Укажите причину");
-      const amount = $("efn-amount").value.trim(); invSheetClose(); action("/api/add_penalty", {user_id: e.id, reason, amount}); };
+      const amount = $("efn-amount").value.trim(); invSheetClose(); action("/api/add_penalty", {user_id: e.id, reason, amount, peni}); };
   };
   document.querySelectorAll("#emp-body [data-review]").forEach(b => b.onclick = () =>
     action("/api/task_review", {id: +b.dataset.review, action: b.dataset.act}));

@@ -1,7 +1,9 @@
 """Общая логика: база данных, приход/уход, часы, задачи, уведомления.
 Этот файл используют и бот, и мини-апп."""
 import json
+import logging
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -512,6 +514,7 @@ def init_db():
     migrate_teams()  # команды: лидер и старшие из config.TEAM_LEADS (один раз)
     adopt_legacy_imports()  # клиенты из прежних импортов — в журнал импортов (один раз)
     _drop_rest_bonuses()  # отдых — только отметка, без бонусов (однократно)
+    _penalty_migrate()  # штрафы: «с пеней» / «без пени» (колонки добавляются один раз)
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -1799,9 +1802,61 @@ def shift_reminders() -> int:
     return sent
 
 
+PENI_RATE = 0.10  # пеня: +10% от текущей суммы каждые сутки (сложный процент)
+
+
+def _penalty_migrate() -> None:
+    with db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(penalties)")}
+        for col, ddl in (("kind", "TEXT DEFAULT 'plain'"), ("base", "INTEGER"), ("peni_days", "INTEGER DEFAULT 0")):
+            if col not in cols:
+                c.execute(f"ALTER TABLE penalties ADD COLUMN {col} {ddl}")
+
+
+def _digits(text) -> int:
+    return int(re.sub(r"\D", "", str(text or "")) or 0)
+
+
+def peni_tick() -> int:
+    """Пеня по штрафам «с пеней». День 1 — со следующего дня после штрафа: если сотрудник нажал «Ушёл»
+    в этот день или уже 18:00 — начисляется первый процент. Дальше — каждый день в 18:00 (сложный процент),
+    пока штраф не оплачен. Сумма в колонке amount меняется, в reason ничего не пишется. Возвращает число изменений."""
+    t = now()
+    today = t.date()
+    changed = 0
+    with db() as c:
+        rows = c.execute("SELECT * FROM penalties WHERE kind='peni' AND paid_at IS NULL AND base > 0").fetchall()
+        for r in rows:
+            start = datetime.strptime(r["day"], "%Y-%m-%d").date() + timedelta(days=1)
+            if today < start:
+                continue
+            done = r["peni_days"] or 0
+            if done == 0:
+                out_today = c.execute("SELECT 1 FROM sessions WHERE user_id=? AND check_out IS NOT NULL "
+                                      "AND substr(check_out,1,10)=?", (r["user_id"], today.isoformat())).fetchone()
+                if not (out_today or t.hour >= 18):
+                    continue
+                target = 1 if today == start else (today - start).days + 1
+            else:
+                target = (today - start).days + (1 if t.hour >= 18 else 0)
+            if target <= done:
+                continue
+            amount = float(r["base"])
+            for _ in range(target):
+                amount *= 1 + PENI_RATE
+            amount = round(amount)
+            c.execute("UPDATE penalties SET peni_days=?, amount=? WHERE id=?", (target, _money(amount), r["id"]))
+            changed += 1
+    return changed
+
+
 def check_penalties():
     """Штраф тем, кто не отметил приход до конца окна (например до 09:15).
     Вызывается ботом раз в минуту."""
+    try:
+        peni_tick()  # пеня по штрафам «с пеней»
+    except Exception:
+        logging.exception("Ошибка при начислении пени")
     t = now()
     today = t.strftime("%Y-%m-%d")
     with db() as c:
@@ -1866,15 +1921,17 @@ def _announce(c, uid, title_key, reason, amount, reason_emp=None):
     notify(c, uid, mine)
 
 
-def add_penalty(uid: int, reason: str, amount: str = "") -> None:
-    """Ручной штраф от руководителя."""
+def add_penalty(uid: int, reason: str, amount: str = "", peni: bool = False) -> None:
+    """Ручной штраф от руководителя. peni=True — «с пеней»: со следующего дня сумма растёт на 10% в сутки."""
     t = now()
     reason = reason.strip()[:300]
     amount = amount.strip()[:50]
+    base = _digits(amount) if peni else None
     with db() as c:
         c.execute(
-            "INSERT INTO penalties(user_id, day, reason, amount, note) VALUES(?, ?, ?, ?, ?)",
-            (uid, t.strftime("%Y-%m-%d"), f"manual:{t.strftime(FMT)}:{os.urandom(3).hex()}", amount, reason),
+            "INSERT INTO penalties(user_id, day, reason, amount, note, kind, base, peni_days) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
+            (uid, t.strftime("%Y-%m-%d"), f"manual:{t.strftime(FMT)}:{os.urandom(3).hex()}", amount, reason,
+             "peni" if peni else "plain", base),
         )
         _announce(c, uid, "penalty", reason, amount)
 
@@ -1947,6 +2004,7 @@ def penalties_list(c, uid, lang=None, history: bool = False) -> list:
         {"id": r["id"], "date": datetime.strptime(r["day"], "%Y-%m-%d").strftime("%d.%m.%y" if history else "%d.%m"),
          "reason": _penalty_reason(r, lang), "amount": r["amount"] or "",
          "auto": (r["reason"] or "").startswith("late"), "paid": bool(r["paid_at"]),
+         "day_iso": r["day"], "peni": (r["kind"] or "") == "peni", "peni_days": r["peni_days"] or 0,
          "paid_at": parse(r["paid_at"]).strftime("%d.%m") if r["paid_at"] else ""}
         for r in rows
     ]
