@@ -3332,6 +3332,23 @@ PAGE = r"""<!doctype html>
   .dst-r span { color: var(--hint); }
   button.dst-r { cursor: pointer; }
   .db-stat svg { width: 22px; height: 22px; stroke-width: 2.4; }
+
+  /* ERP: список клиентов — таблица на компьютере, отдельные карточки на телефоне */
+  .cl-tw { padding: 0 !important; overflow-x: auto; }
+  .cl-tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .cl-tbl th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--hint); padding: 14px 14px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .cl-tbl td { padding: 13px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .cl-tbl tbody tr { cursor: pointer; }
+  .cl-tbl tbody tr:nth-child(even) td { background: rgba(118,118,128,.06); }
+  .cl-tbl tbody tr:hover td { background: rgba(var(--ebr, 124,58,237),.10); }
+  .cl-tbl tbody tr:last-child td { border-bottom: 0; }
+  .cl-tbl .num { text-align: right; white-space: nowrap; }
+  .cl-tbl .nw { white-space: nowrap; }
+  .cl-cards { display: grid; gap: 10px; }
+  .cl-card { margin: 0 !important; padding: 14px 16px !important; cursor: pointer; }
+  .cl-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .cl-pills .pill { margin: 0; }
+  .pill.cl-dt, body.erp-ui #view-shop .pill.cl-dt { color: var(--red) !important; }
 </style>
 </head>
 <body>
@@ -7587,14 +7604,23 @@ async function shopClients(more) {
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
-  const html = r.items.map(x => `<div class="tx" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+  const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
+  const pills = x => (x.points ? `<span class="pill cl-pt">Баллы ${sm(x.points)}</span>` : "") + (x.debt ? `<span class="pill cl-dt">Долг ${sm(x.debt)}</span>` : "");
+  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td><b>${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b></td><td class="nw">${esc(x.phone)}</td>
+      <td>${esc(x.manager || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.count ? sm(x.total) : "—"}</td>
+      <td class="num">${x.points ? sm(x.points) : "—"}</td><td class="num" style="${x.debt ? "color:var(--red);font-weight:700" : ""}">${x.debt ? sm(x.debt) : "—"}</td>
+      <td class="nw">${x.last || "—"}</td></tr>`).join("")
+    : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
       <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
-      ${x.manager && !cliMine ? `<div class="hint" style="font-size:12px;margin-top:3px">👤 ${esc(x.manager)}</div>` : ""}
-      ${x.debt ? `<div style="margin-top:6px"><span class="pill" style="color:var(--red)">📝 долг ${sm(x.debt)}</span>${x.points ? ` <span class="pill">🎁 ${sm(x.points)}</span>` : ""}</div>` : x.points ? `<div style="margin-top:6px"><span class="pill">🎁 ${sm(x.points)}</span></div>` : ""}</div>`).join("");
+      ${x.manager && !cliMine ? `<div class="hint" style="font-size:12.5px;margin-top:3px">Менеджер: ${esc(x.manager)}</div>` : ""}
+      ${x.points || x.debt ? `<div class="cl-pills">${pills(x)}</div>` : ""}</div>`).join("");
   const list = $("cl-list");
-  if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div><div class="card" style="padding:4px 16px" id="cl-rows">${html || '<div class="empty">Никого не нашли</div>'}</div>`;
-  else $("cl-rows").insertAdjacentHTML("beforeend", html);
+  if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div>` + (!html ? `<div class="card empty">Никого не нашли</div>`
+    : desk ? `<div class="card cl-tw"><table class="cl-tbl"><thead><tr><th>Клиент</th><th>Телефон</th><th>Менеджер</th><th class="num">Покупок</th><th class="num">На сумму</th>
+        <th class="num">Баллы</th><th class="num">Долг</th><th>Последняя покупка</th></tr></thead><tbody id="cl-rows">${html}</tbody></table></div>`
+    : `<div class="cl-cards" id="cl-rows">${html}</div>`);
+  else if ($("cl-rows")) $("cl-rows").insertAdjacentHTML("beforeend", html);
   if ($("cl-more")) $("cl-more").remove();
   if (r.more) list.insertAdjacentHTML("beforeend", `<button class="btn btn-soft" style="width:100%" id="cl-more">Показать ещё</button>`);
   if ($("cl-more")) $("cl-more").onclick = () => shopClients(true);
