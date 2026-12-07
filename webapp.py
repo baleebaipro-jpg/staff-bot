@@ -3438,11 +3438,11 @@ PAGE = r"""<!doctype html>
   .db-pg span { color: var(--hint); padding: 0 4px; }
   .db-per { display: flex; align-items: center; gap: 8px; color: var(--hint); font-size: 13.5px; }
   .db-per select { margin: 0; width: auto; padding: 6px 10px; }
-  /* ===== RADI ERP: синий акцент (как в BILLZ) и заметные линии. Цвет — в переменных: ночь / день ===== */
-  body.erp-ui { --line: rgba(255,255,255,.15); --blue: #3b82f6; --blue-t: #6ea8ff; --eb: #3b82f6; --ebr: 59,130,246; --ea: #6ea8ff; --ear: 110,168,255;
-    --on-bg: #3b82f6; --on-t: #fff; }
-  body.erp-ui.erp-light { --line: rgba(0,0,0,.12); --blue: #2f6fed; --blue-t: #1f62e0; --eb: #2f6fed; --ebr: 47,111,237; --ea: #1f62e0; --ear: 31,98,224;
-    --on-bg: #2f6fed; --on-t: #fff; }
+  /* ===== RADI ERP: фиолетовый акцент (цвет RADI; переменные --blue* исторически) и заметные линии. Цвет — в переменных: ночь / день ===== */
+  body.erp-ui { --line: rgba(255,255,255,.15); --blue: #8b5cf6; --blue-t: #b49cff; --eb: #8b5cf6; --ebr: 139,92,246; --ea: #b49cff; --ear: 180,156,255;
+    --on-bg: #8b5cf6; --on-t: #fff; }
+  body.erp-ui.erp-light { --line: rgba(0,0,0,.12); --blue: #7c3aed; --blue-t: #6d28d9; --eb: #7c3aed; --ebr: 124,58,237; --ea: #6d28d9; --ear: 109,40,217;
+    --on-bg: #7c3aed; --on-t: #fff; }
   body.erp-ui.erp-light #view-shop .card, body.erp-ui.erp-light .dk-in { border-color: rgba(0,0,0,.09) !important; }
   body.erp-ui .kv, body.erp-ui .tx, body.erp-ui .sale { border-top: 1px solid var(--line) !important; }
   body.erp-ui .mod-h, body.erp-ui .dk-dh, body.erp-ui .ch-items > div, body.erp-ui .dk-tbl th, body.erp-ui .dk-tbl td { border-bottom: 1px solid var(--line) !important; }
@@ -6631,6 +6631,7 @@ function erpTheme(v) {
   const on = document.body.classList.contains("erp-ui"), light = erpThemeGet() === "light";
   document.body.classList.toggle("erp-light", on && light);
   try { const c = on ? (light ? "#f5f5f7" : "#000000") : "#0d0e1c"; tg.setHeaderColor(c); tg.setBackgroundColor(c); } catch (e) {}
+  try { if (on && window.RadiApp && window.RadiApp.setBars) window.RadiApp.setBars(light ? "#f5f5f7" : "#000000", light); } catch (e) {}  // полосы Android — цвета приложения
   document.querySelectorAll("[data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (light ? "light" : "dark")));
   if (on && v) erpClean(document.body);
 }
