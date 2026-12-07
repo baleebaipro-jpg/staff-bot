@@ -510,4 +510,7 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   сотрудника; хранится в `localStorage["radi_team_token"]`, открывается `/?app=team` (кабинет RADI Team внутри RADI ERP).
 - Назад в кассу: плавающая кнопка «🧾 Касса» (`#to-erp`, справа внизу) или «назад» на Android → `/?app=erp`.
   Выход из аккаунта удаляет и ERP-, и Team-токен. В Telegram/браузере кнопка просто открывает раздел сотрудника.
+- **Переход без заставки** (`xfGo`): экран кассы уходит вглубь с размытием, фиолетовое свечение (`#xfade`, `.xf-orb`),
+  в RADI Team вместо заставки с логотипом — то же свечение (`#splash.tm-sp`), потом кабинет проявляется по карточкам (`body.xf-in`).
+  Назад в кассу — так же, в цвет темы ERP (`sessionStorage["radi_xf"]`, `#splash.xf-quick`). Полосы Android — в цвет экрана.
 - APK пересобирать не нужно.
