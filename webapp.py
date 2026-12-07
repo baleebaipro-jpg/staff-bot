@@ -386,6 +386,22 @@ def api_msgr_admin(uid, data):
                    numbers_enabled=tgnumbers.enabled())
 
 
+@app.post("/api/app/team_token")
+def api_app_team_token():
+    """RADI ERP → RADI Team без второго входа: по сессии приложения ERP выдаётся сессия кабинета сотрудника
+    (platform «team-erp» — как у приложения RADI Team). Только для тех, кто в команде (сотрудник или руководитель)."""
+    tok = (request.get_json(silent=True) or {}).get("appToken")
+    uid = appauth.session_user(tok)
+    if not uid or not appauth.session_platform(tok).startswith("erp"):
+        return jsonify(ok=False, msg="Войдите в RADI ERP заново"), 403
+    if not (core.employee(uid) or core.is_admin(uid)):
+        return jsonify(ok=False, msg="Вас нет в команде RADI Team"), 403
+    with core.db() as c:  # одна такая сессия на человека — старые (прошлые нажатия) убираем
+        c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform='team-erp' AND last_seen < ?",
+                  (uid, (core.now() - timedelta(days=1)).strftime(core.FMT)))
+    return jsonify(ok=True, token=appauth.new_session(uid, "team-erp"))
+
+
 @app.post("/api/app/logout")
 def api_app_logout():
     appauth.logout((request.get_json(silent=True) or {}).get("appToken"))
@@ -959,6 +975,7 @@ def api_shop_state(uid, data):
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
     co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
+                  "ava_v": ava_version(uid), "team": bool(core.employee(uid) or core.is_admin(uid)),
                   "point_id": me.get("point_id"), "name": core.name(uid), "login": shop.my_login(uid),
                   "edit_sale": shop.can_edit_sale(uid)},
            "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
@@ -3368,6 +3385,11 @@ PAGE = r"""<!doctype html>
   .sh-btns { display: flex; align-items: center; gap: 10px; }
   .sh-ava { width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--eb, #7c3aed); color: var(--on-t, #fff); font-weight: 800; font-size: 15px; flex: none; cursor: pointer; padding: 0; }
   body.erp-desk .sh-ava { display: none; }
+  .sh-ava { overflow: hidden; } .sh-ava img, .pf-ava img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+  .pf-ava { overflow: hidden; }
+  .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
+  #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
+    background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
   .pf-top { text-align: center; padding: 8px 0 16px; }
   .pf-ava { width: 92px; height: 92px; border-radius: 50%; background: var(--eb, #7c3aed); color: var(--on-t, #fff); display: flex; align-items: center; justify-content: center; font-size: 34px; font-weight: 800; margin: 0 auto 12px; }
   .pf-top b { display: block; font-size: 21px; }
@@ -4144,8 +4166,10 @@ const APP = new URLSearchParams(location.search).get("app") || (window.RadiApp ?
 const realTg = window.Telegram && window.Telegram.WebApp;
 const IS_APP = !!APP && !(realTg && realTg.initData);
 const ERP_APP = IS_APP && APP === "erp";  // приложение RADI ERP — только раздел «Продажи» (ERP)
-const appToken = { get: () => { try { return localStorage.getItem("radi_app_token") || ""; } catch (e) { return ""; } },
-  set: v => { try { v ? localStorage.setItem("radi_app_token", v) : localStorage.removeItem("radi_app_token"); } catch (e) {} } };
+// ?app=team — кабинет RADI Team, открытый из приложения RADI ERP (свой вход, выданный по входу в ERP)
+const TOK_KEY = APP === "team" ? "radi_team_token" : "radi_app_token";
+const appToken = { get: () => { try { return localStorage.getItem(TOK_KEY) || ""; } catch (e) { return ""; } },
+  set: v => { try { v ? localStorage.setItem(TOK_KEY, v) : localStorage.removeItem(TOK_KEY); } catch (e) {} } };
 const appBackState = {on: false, cb: null};
 const vib = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 const tg = IS_APP ? {
@@ -4281,7 +4305,7 @@ document.addEventListener("click", e => {
 }, true);
 if (IS_APP) {
   document.documentElement.classList.add("app");
-  window.appBack = radiBack;
+  window.appBack = () => radiBack() || (APP === "team" ? (location.replace("/?app=erp"), true) : false);  // RADI Team из ERP: «назад» — в кассу
   if (appOutdated()) setTimeout(appUpdatePrompt, 1500);  // кнопка «Назад» Android: true — обработали, false — свернуть приложение
   document.addEventListener("contextmenu", e => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
   document.addEventListener("copy", e => { if (!/INPUT|TEXTAREA/.test((e.target || {}).tagName || "")) e.preventDefault(); });
@@ -6042,6 +6066,9 @@ async function appLogin() {
 function appLogout() {
   tg.showConfirm("Ilovadan chiqish? / Выйти из приложения?", ok => { if (!ok) return;
     fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: appToken.get()})});
+    let tt = ""; try { tt = localStorage.getItem("radi_team_token") || ""; localStorage.removeItem("radi_team_token"); } catch (e) {}
+    if (tt && APP !== "team") fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: tt})});
+    if (APP === "team") return location.replace("/?app=erp");
     appToken.set(""); erpCacheClear(); location.reload(); });
 }
 
@@ -6752,7 +6779,8 @@ function renderShop() {
     + esc(`${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все филиалы"}`);
   $("shop-sub").onclick = shopS.companies && shopS.companies.length > 1 ? () => companyPicker(false) : null;
   if (shopS.points && shopPoint && !shopS.points.some(p => p.id === shopPoint)) setPoint(null);  // магазин другой компании
-  $("sh-ava").textContent = erpInit(shopS.me.name); $("sh-ava").onclick = profileSheet;
+  $("sh-ava").innerHTML = shopS.me.ava_v ? `<img src="/avatar/${shopS.me.id}.jpg?v=${shopS.me.ava_v}" alt="" onerror="this.outerHTML='${esc(erpInit(shopS.me.name))}'">` : esc(erpInit(shopS.me.name));
+  $("sh-ava").onclick = profileSheet;
   setTimeout(backTrap.sync, 0);
   if (shopTab === "home") return shopHome();
   if (shopTab === "sell") return shopSell();
@@ -8598,18 +8626,34 @@ async function bfixAll() {
 /* --- профиль (кружок сверху): имя, компания, магазин; сменить магазин / компанию, настройки, помощь, выйти --- */
 function erpInit(n) { const w = String(n || "?").trim().split(/\s+/); return ((w[0] || "?")[0] + (w[1] ? w[1][0] : "")).toUpperCase(); }
 const ptTitle = id => ((shopS.points || []).find(p => p.id === id) || {}).title || "";
+/* RADI ERP → RADI Team (кабинет сотрудника) без второго входа. В Telegram — тот же кабинет, просто другой раздел. */
+async function openTeam() {
+  if (!IS_APP) { invSheetClose(); return show(data && data.is_employee ? "me" : "team"); }
+  let t = ""; try { t = localStorage.getItem("radi_team_token") || ""; } catch (e) {}
+  if (!t) {
+    const b = $("pf-team"); if (b) { b.disabled = true; b.textContent = "Открываю…"; }
+    try { const r = await (await fetch("/api/app/team_token", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({appToken: appToken.get()})})).json();
+      if (!r.ok) { if (b) { b.disabled = false; b.textContent = "👥 Войти в RADI Team"; } return toast(r.msg || "Не получилось"); }
+      t = r.token; localStorage.setItem("radi_team_token", t);
+    } catch (e) { if (b) { b.disabled = false; b.textContent = "👥 Войти в RADI Team"; } return toast("Нет связи"); }
+  }
+  location.href = "/?app=team";
+}
 function profileSheet() {
   const me = shopS.me, cos = shopS.companies || [], pts = (shopS.points || []).filter(p => p.active);
   const coT = (cos.find(x => x.id === shopS.company) || {}).title || "";
   const where = me.point_id ? ptTitle(me.point_id) : (shopPoint ? ptTitle(shopPoint) : "все магазины");
-  invSheet(`<div class="pf-top"><div class="pf-ava">${esc(erpInit(me.name))}</div><b>${esc(me.name || "")}</b><span>${esc(coT)}${coT ? " · " : ""}${esc(where)}</span>
+  invSheet(`<div class="pf-top"><div class="pf-ava">${me.ava_v ? `<img src="/avatar/${me.id}.jpg?v=${me.ava_v}" alt="">` : esc(erpInit(me.name))}</div><b>${esc(me.name || "")}</b><span>${esc(coT)}${coT ? " · " : ""}${esc(where)}</span>
       <span style="font-size:13px">${esc(me.role_title || "")}</span></div>
+    ${me.team ? `<button class="btn btn-main pf-team" id="pf-team">👥 Войти в RADI Team</button>` : ""}
     ${!me.point_id && pts.length > 1 ? `<button class="pf-btn" id="pf-pt">Сменить магазин</button>` : ""}
     ${cos.length > 1 ? `<button class="pf-btn" id="pf-co">Сменить компанию</button>` : ""}
     <button class="pf-btn" id="pf-set">Настройки</button>
     <button class="pf-btn" id="pf-help">Нужна помощь?</button>
     ${IS_APP ? `<button class="pf-btn red" id="pf-out">Выйти из аккаунта</button>` : ""}`);
   if ($("pf-pt")) $("pf-pt").onclick = pointPicker;
+  if ($("pf-team")) $("pf-team").onclick = openTeam;
   if ($("pf-co")) $("pf-co").onclick = () => { invSheetClose(); companyPicker(false); };
   $("pf-set").onclick = () => { invSheetClose(); shopTab = "menu"; shopSub = "set"; shopSubPrev = null; setSec = null; shopGo(); };
   $("pf-help").onclick = helpSheet;
@@ -9723,7 +9767,12 @@ function erpFastStart() {
   if (st && st.me) loadShop(true);  // без сохранённого — как раньше, через load()
 }
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
-if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+if (IS_APP && APP === "team" && !appToken.get()) location.replace("/?app=erp");  // вход в RADI Team — только из RADI ERP
+else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+if (IS_APP && APP === "team") {  // кнопка «Касса» — вернуться в RADI ERP
+  const kb = document.createElement("button"); kb.id = "to-erp"; kb.textContent = "🧾 Касса";
+  kb.onclick = () => location.replace("/?app=erp"); document.body.appendChild(kb);
+}
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
