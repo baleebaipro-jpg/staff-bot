@@ -3438,6 +3438,26 @@ PAGE = r"""<!doctype html>
   .db-pg span { color: var(--hint); padding: 0 4px; }
   .db-per { display: flex; align-items: center; gap: 8px; color: var(--hint); font-size: 13.5px; }
   .db-per select { margin: 0; width: auto; padding: 6px 10px; }
+  /* ===== RADI ERP: синий акцент (как в BILLZ) и заметные линии. Цвет — в переменных: ночь / день ===== */
+  body.erp-ui { --line: rgba(255,255,255,.15); --blue: #3b82f6; --blue-t: #6ea8ff; --eb: #3b82f6; --ebr: 59,130,246; --ea: #6ea8ff; --ear: 110,168,255;
+    --on-bg: #3b82f6; --on-t: #fff; }
+  body.erp-ui.erp-light { --line: rgba(0,0,0,.12); --blue: #2f6fed; --blue-t: #1f62e0; --eb: #2f6fed; --ebr: 47,111,237; --ea: #1f62e0; --ear: 31,98,224;
+    --on-bg: #2f6fed; --on-t: #fff; }
+  body.erp-ui.erp-light #view-shop .card, body.erp-ui.erp-light .dk-in { border-color: rgba(0,0,0,.09) !important; }
+  body.erp-ui .kv, body.erp-ui .tx, body.erp-ui .sale { border-top: 1px solid var(--line) !important; }
+  body.erp-ui .mod-h, body.erp-ui .dk-dh, body.erp-ui .ch-items > div, body.erp-ui .dk-tbl th, body.erp-ui .dk-tbl td { border-bottom: 1px solid var(--line) !important; }
+  body.erp-ui .tx-a, body.erp-ui a.tx-a, body.erp-ui .kv b.tx-a { color: var(--blue-t); }  /* без !important — возвраты остаются красными */
+  body.erp-ui .seg button.on, body.erp-ui .chips button.on { background: var(--blue) !important; color: #fff !important; }
+  body.erp-ui #shop-nav button.on { color: var(--blue-t) !important; background: rgba(var(--ebr),.14) !important; }
+  body.erp-ui .pay-tile.on { border-color: var(--blue) !important; background: rgba(var(--ebr),.12) !important; }
+  body.erp-ui #view-shop input:focus, body.erp-ui .sheet input:focus, body.erp-ui .sheet textarea:focus, body.erp-ui .dk-in input:focus { box-shadow: 0 0 0 1.5px var(--blue) !important; }
+  body.erp-ui .sh-icon { color: var(--blue-t); }
+  /* переход внутрь (продажа) — страница выезжает справа; назад — слева */
+  body.erp-ui #shop-body.anim-push { animation: erpPush .42s cubic-bezier(.2,.85,.25,1) both; }
+  body.erp-ui #shop-body.anim-pop { animation: erpPopBack .36s cubic-bezier(.2,.85,.25,1) both; }
+  @keyframes erpPush { from { transform: translate3d(38%, 0, 0); opacity: 0; } 40% { opacity: 1; } to { transform: none; opacity: 1; } }
+  @keyframes erpPopBack { from { transform: translate3d(-22%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+  #view-shop { overflow-x: clip; }
 </style>
 </head>
 <body>
@@ -4125,7 +4145,7 @@ function radiBack() {
       if (shopTab === "catalog" && catEdit) { catEdit = null; renderShop(); return true; }
       if (shopTab === "sell" && cart.step !== "amount" && !(cart.step === "details" && sellDeskOn())) { cart.step = cart.step === "details" ? "amount" : "details"; shopSell(); return true; }
       if (shopTab === "menu" && shopSub) { menuBack(); return true; }
-      if (shopTab === "list" && shopOpenTx && !isDesk()) { shopOpenTx = null; shopList(); return true; }
+      if (shopTab === "list" && shopOpenTx && !isDesk()) { shopOpenTx = null; shopDir = "pop"; renderShop(); return true; }
       if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
       if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
@@ -6493,6 +6513,7 @@ function langSwitch(id, langs, cur, onPick) {
   box.querySelectorAll("[data-lng]").forEach(b => b.onclick = () => { if (b.dataset.lng !== cur) onPick(b.dataset.lng); });
 }
 /* ================= ERP: продажи ================= */
+let shopDir = "";  // направление перехода: push — внутрь (продажа), pop — назад
 let shopS = null, shopTab = "home", shopSub = null, shopDay = null, shopQ = "", shopOpenTx = null, shopSource = "erp";
 let shopPoint = (() => { try { return +(localStorage.getItem("radi_erp_pt") || 0) || null; } catch (e) { return null; } })();  // выбранный магазин («Сменить магазин»)
 function setPoint(v) { shopPoint = v ? +v : null; try { shopPoint ? localStorage.setItem("radi_erp_pt", shopPoint) : localStorage.removeItem("radi_erp_pt"); } catch (e) {} }
@@ -6689,9 +6710,11 @@ function renderShop() {
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
   const scr = document.body.dataset.stab + ":" + (shopSub === "client" ? shopCid : "") + ":" + (shopTab === "sell" ? cart.step : "") + ":" + (shopTab === "catalog" && catEdit ? catEdit.id : "") + ":" + (shopSub === "set" ? setSec || "" : "") + ":" + (shopTab === "list" && !isDesk() ? shopOpenTx || "" : "");
   if (scr !== shopScreen) {  // новый экран — мягкое появление; обновление того же экрана — без анимации
-    shopScreen = scr; const sb = $("shop-body"); sb.classList.remove("anim"); void sb.offsetWidth; sb.classList.add("anim");
-    clearTimeout(sb._an); sb._an = setTimeout(() => sb.classList.remove("anim"), 400);
+    shopScreen = scr; const sb = $("shop-body"), cls = shopDir ? "anim-" + shopDir : "anim"; shopDir = "";
+    sb.classList.remove("anim", "anim-push", "anim-pop"); void sb.offsetWidth; sb.classList.add(cls);
+    clearTimeout(sb._an); sb._an = setTimeout(() => sb.classList.remove(cls), 460);
   }
+  shopDir = "";
   if (isDesk()) erpSide();
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title;
@@ -7604,7 +7627,8 @@ function shopList() {
     : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
-  document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx; shopList(); });
+  document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx;
+    if (!isDesk() && shopOpenTx && shopS.source !== "billz") { shopDir = "push"; window.scrollTo(0, 0); renderShop(); } else shopList(); });
   document.querySelectorAll("[data-txdel]").forEach(b => b.onclick = e => { e.stopPropagation(); saleDelete(+b.dataset.txdel, +b.dataset.am, () => { shopOpenTx = null; if (shopTab === "list") shopList(); }); });
   bindSaleActs();
 }
@@ -7643,7 +7667,7 @@ function saleMenu(x) {
 function saleView(x) {
   const net = x.amount - (x.discount || 0);
   $("sh-title").textContent = txType(x) + " #" + x.id;
-  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { shopOpenTx = null; shopList(); window.scrollTo(0, 0); };
+  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { shopOpenTx = null; shopDir = "pop"; renderShop(); window.scrollTo(0, 0); };
   const kv = (k, v) => v === "" || v == null ? "" : `<div class="kv"><span class="hint">${k}</span><b style="text-align:right">${v}</b></div>`;
   const items = x.items || [];
   $("shop-body").innerHTML = `<div class="card sv-top"><div><div class="hint" style="font-size:13px">${esc(x.date)} · ${esc(x.time)}</div>
