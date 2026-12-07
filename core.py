@@ -383,6 +383,7 @@ def init_db():
                 added INTEGER, updated INTEGER, existing INTEGER, bad INTEGER, undone_at TEXT, note TEXT);
             CREATE TABLE IF NOT EXISTS rest_marks(
                 id INTEGER PRIMARY KEY, user_id INTEGER, day TEXT, created_at TEXT, amount INTEGER, earning_id INTEGER);
+            CREATE TABLE IF NOT EXISTS stat_topics(user_id INTEGER PRIMARY KEY, thread_id INTEGER);
             CREATE TABLE IF NOT EXISTS client_import_rows(
                 import_id INTEGER, user_id INTEGER, action TEXT, old_phone TEXT,
                 PRIMARY KEY(import_id, user_id));
@@ -1443,6 +1444,131 @@ def _num(v) -> int:
         return 0
 
 
+# ---------- посещаемость: часы, опоздания, пропуски, отдых и оценка ----------
+
+STAT_CHAT_ID = getattr(config, "STAT_CHAT_ID", None)  # группа «RADI Статистика» (темы по сотрудникам)
+EARLY_MIN = 10  # пришёл раньше смены больше чем на столько минут — «раньше»
+
+
+def stat_thread(uid: int):
+    with db() as c:
+        r = c.execute("SELECT thread_id FROM stat_topics WHERE user_id=?", (uid,)).fetchone()
+    return r["thread_id"] if r else None
+
+
+def save_stat_thread(uid: int, thread_id: int) -> None:
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO stat_topics(user_id, thread_id) VALUES(?, ?)", (uid, thread_id))
+
+
+def stat_missing_topics() -> list:
+    """Сотрудники, у которых ещё нет темы в группе статистики."""
+    with db() as c:
+        have = {r["user_id"] for r in c.execute("SELECT user_id FROM stat_topics")}
+    return [(uid, name(uid)) for uid in config.EMPLOYEES if uid not in have]
+
+
+def period_stats(uid: int, a, b) -> dict:
+    """Статистика сотрудника за период [a, b] (даты, включительно):
+    часы, вовремя / раньше / опоздал / не пришёл, отдыхи и оценка 1–10 (только если были рабочие дни).
+    Оценка: 10 − 1 за каждое опоздание − 2 за каждый пропущенный рабочий день; отдых не снижает оценку."""
+    emp = employee(uid) or {}
+    t = now()
+    today = t.date()
+    lo, hi = a.strftime("%Y-%m-%d"), (b + timedelta(days=1)).strftime("%Y-%m-%d")
+    with db() as c:
+        rows = c.execute("SELECT check_in, check_out, late_min FROM sessions WHERE user_id=? AND check_in >= ? "
+                         "AND check_in < ? ORDER BY check_in", (uid, lo, hi)).fetchall()
+        rest_days = {r["day"] for r in c.execute("SELECT day FROM rest_marks WHERE user_id=? AND day>=? AND day<=?",
+                                                 (uid, lo, b.strftime("%Y-%m-%d")))}
+        first = c.execute("SELECT MIN(check_in) FROM sessions WHERE user_id=?", (uid,)).fetchone()[0]
+    # пропуски считаем только с первого дня, когда сотрудник начал отмечаться (до этого учёта не было)
+    since = parse(first).date() if first else None
+    hours = 0.0
+    first_by_day = {}
+    for r in rows:
+        first_by_day.setdefault(r["check_in"][:10], r)
+        end = parse(r["check_out"]) if r["check_out"] else t
+        hours += max(0, (end - parse(r["check_in"])).total_seconds()) / 3600
+    late = early = ontime = absent = workdays = 0
+    d = a
+    while d <= b:
+        iso = d.isoformat()
+        wd = workday(emp, d)
+        counted = since is not None and d >= since
+        if wd and d <= today and counted:
+            workdays += 1
+        if wd and iso in first_by_day:
+            r = first_by_day[iso]
+            cin = parse(r["check_in"])
+            if (r["late_min"] or 0) > 0:
+                late += 1
+            elif cin < at(d, shift_start(emp, d)) - timedelta(minutes=EARLY_MIN):
+                early += 1
+            else:
+                ontime += 1
+        elif wd and counted and d < today and iso not in rest_days:
+            absent += 1
+        d += timedelta(days=1)
+    score = max(1, min(10, 10 - late - 2 * absent)) if workdays else None
+    return {"from": a, "to": b, "hours": round(hours, 1), "late": late, "early": early, "ontime": ontime,
+            "absent": absent, "rests": len(rest_days), "workdays": workdays, "score": score}
+
+
+def score_line(uid: int, a, b) -> str:
+    """Строка с оценкой для отчёта «ISH NATIJALARI» (по-узбекски, как шаблон)."""
+    s = period_stats(uid, a, b)
+    if s["score"] is None:
+        return ""
+    return (f"⭐ <b>Baho:</b> {s['score']}/10\n"
+            f"⏰ Kechikish: {s['late']} · ✅ Vaqtida: {s['ontime']} · ⏩ Erta: {s['early']} · "
+            f"❌ Kelmagan: {s['absent']} · 🌴 Dam olish: {s['rests']}\n"
+            f"⏱ Ishlagan soat: {s['hours']}\n\n")
+
+
+def stat_report_text(uid: int, title: str, a, b, monthly: bool) -> str:
+    """Отчёт в тему сотрудника: часы, опоздания, вовремя / раньше, пропуски, отдыхи (и оценка — за месяц)."""
+    s = period_stats(uid, a, b)
+    lines = [f"📊 <b>{title}</b>", f"👤 <b>{name(uid)}</b>", "",
+             f"⏱ Отработано: <b>{s['hours']} ч</b> (рабочих дней: {s['workdays']})",
+             f"✅ Вовремя: {s['ontime']} · ⏩ Раньше: {s['early']}",
+             f"⏰ Опоздал: {s['late']}",
+             f"❌ Не пришёл: {s['absent']}",
+             f"🌴 Отдыхов: {s['rests']}"]
+    if monthly and s["score"] is not None:
+        lines += ["", f"⭐ <b>Оценка за месяц: {s['score']} / 10</b>"]
+    return "\n".join(lines)
+
+
+def stat_reports_tick() -> int:
+    """Отчёты в темы группы статистики: неделя — по понедельникам в 10:00, месяц с оценкой — 1-го числа в 10:00.
+    Каждый отчёт сотрудника уходит один раз; если у сотрудника ещё нет темы, отчёт уйдёт, когда тема появится."""
+    if not STAT_CHAT_ID:
+        return 0
+    t = now()
+    if t.hour < 10:
+        return 0
+    jobs = []  # (ключ, заголовок, начало, конец, месячный)
+    if t.weekday() == 0:
+        mon = (t - timedelta(days=7)).date()
+        sun = mon + timedelta(days=6)
+        jobs.append((f"w:{mon.isoformat()}", f"Неделя {mon:%d.%m}–{sun:%d.%m.%Y}", mon, sun, False))
+    if t.day == 1:
+        last = (t.replace(day=1) - timedelta(days=1)).date()
+        jobs.append((f"m:{last:%Y-%m}", f"Месяц {last:%m.%Y}", last.replace(day=1), last, True))
+    n = 0
+    for key, title, a, b, monthly in jobs:
+        for uid in config.EMPLOYEES:
+            th = stat_thread(uid)
+            if not th or not flag_once(f"stat_rep:{uid}:{key}"):
+                continue
+            with db() as c:
+                c.execute("INSERT INTO outbox(chat_id, text, thread_id) VALUES(?, ?, ?)",
+                          (STAT_CHAT_ID, "HTML:" + stat_report_text(uid, title, a, b, monthly), th))
+            n += 1
+    return n
+
+
 def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_total: int, prev_days: int) -> str:
     """Текст «ISH NATIJALARI» по шаблону руководителя."""
     emp = employee(uid) or {}
@@ -1458,7 +1584,7 @@ def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_tot
     elif len(earn_slot(uid)) > 1:
         head += "\n🗓 Oylik natija (barcha bosqichlar)"
     text = (f"{head}\n\n👤 {who}: <b>{first}</b>\n📅 Davr: {dt(per['from'])} — {dt(per['to'])}\n"
-            f"📆 Ish kunlari: {days} kun\n\n"
+            f"📆 Ish kunlari: {days} kun\n\n" + score_line(uid, per["from"], per["to"]) +
             f"💎 <b>ASOSIY DAROMAD:</b>\n{_uzs(sales)}\n\n🎁 <b>BONUS:</b>\n{_uzs(bonus)}\n\n{line}\n\n"
             f"💰 <b>JAMI DAROMAD:</b>\n\n<b>{_uzs(total)}</b>\n\n"
             f"📅 Bir kunlik o‘rtacha daromad:\n{_uzs(avg)}\n\n{line}\n\n📊 <b>TAQQOSLASH</b>\n\n")

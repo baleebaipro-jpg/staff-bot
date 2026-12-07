@@ -726,7 +726,11 @@ async def got_video_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if late:
         note += f"\n⚠️ Опоздание: {core.fmt_min(late)}"
     note += core.geo_line(uid, "in")
-    targets = [(PROOF_CHAT_ID, PROOF_THREAD_ID)] if PROOF_CHAT_ID else [(a, None) for a in config.ADMINS]
+    if core.STAT_CHAT_ID:  # видео прихода — в тему сотрудника в группе статистики (нет темы — в общую)
+        th = await stat_thread_for(context.bot, uid)
+        targets = [(core.STAT_CHAT_ID, th)]
+    else:
+        targets = [(PROOF_CHAT_ID, PROOF_THREAD_ID)] if PROOF_CHAT_ID else [(a, None) for a in config.ADMINS]
     for chat_id, thread in targets:
         try:
             copied = await context.bot.copy_message(chat_id, uid, update.message.message_id, message_thread_id=thread)
@@ -1151,6 +1155,7 @@ def _periodic_sync() -> list:
         core.spawn_recurring()  # утром — повторяющиеся задачи сотрудникам
         core.shift_reminders()  # за 15 мин до начала и конца смены — напомнить отметиться
         core.report_reminders()  # утром после конца этапа / месяца — напомнить руководителю про отчёты
+        core.stat_reports_tick()  # группа статистики: недельный и месячный отчёт в тему каждого сотрудника
     except Exception:
         logging.exception("Ошибка повторяющихся задач")
     try:
@@ -1216,9 +1221,37 @@ async def auto_backup(bot) -> None:
             os.remove(path)
 
 
+async def ensure_stat_topics(bot) -> None:
+    """Создать тему в группе статистики для каждого сотрудника, у которого её ещё нет."""
+    if not core.STAT_CHAT_ID:
+        return
+    for uid, name in core.stat_missing_topics():
+        try:
+            topic = await bot.create_forum_topic(core.STAT_CHAT_ID, name[:128])
+            core.save_stat_thread(uid, topic.message_thread_id)
+        except TelegramError as e:
+            logging.warning("Тема для %s в группе статистики не создана: %s", name, e)
+
+
+async def stat_thread_for(bot, uid: int):
+    """Тема сотрудника в группе статистики; если её нет — создаёт сразу."""
+    th = core.stat_thread(uid)
+    if th or not core.STAT_CHAT_ID:
+        return th
+    await ensure_stat_topics(bot)
+    return core.stat_thread(uid)
+
+
 async def outbox_loop(app: Application, client_app: Application = None) -> None:
     last = 0.0
+    last_topics = 0.0
     while True:
+        if time.monotonic() - last_topics >= 600:
+            last_topics = time.monotonic()
+            try:
+                await ensure_stat_topics(app.bot)
+            except Exception:
+                logging.exception("Ошибка при создании тем статистики")
         if time.monotonic() - last >= PERIODIC_EVERY:
             last = time.monotonic()
             try:

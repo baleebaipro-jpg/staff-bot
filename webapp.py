@@ -770,7 +770,10 @@ def api_proof_video(uid, data):
             note += f"\n⚠️ Опоздание: {core.fmt_min(late)}"
         note += core.geo_line(uid, "in")
         chat = getattr(config, "PROOF_CHAT_ID", None)
-        targets = [(chat, getattr(config, "PROOF_THREAD_ID", None))] if chat else [(a, None) for a in config.ADMINS]
+        if core.STAT_CHAT_ID:  # видео из приложения — в тему сотрудника в группе статистики (нет темы — в общую)
+            targets = [(core.STAT_CHAT_ID, core.stat_thread(uid))]
+        else:
+            targets = [(chat, getattr(config, "PROOF_THREAD_ID", None))] if chat else [(a, None) for a in config.ADMINS]
         with core.db() as c:
             for chat_id, thread in targets:
                 c.execute("INSERT INTO outbox(chat_id, text, photo, thread_id) VALUES(?, ?, ?, ?)",
