@@ -1482,6 +1482,20 @@ async def _sale_from_message(m, context, text: str) -> None:
     await _react(context.bot, m.chat.id, m.message_id, "👀")
     ok = savdo.can_run(p)
     mention = getattr(config, "SALE_CONFIRM_MENTION", "")
+    if getattr(config, "SALE_3IN1", True):  # «3 в 1»: BILLZ · RADI ERP · Разбор RADI ERP — три отдельных подтверждения
+        import sale3
+        import savdo_erp
+        try:
+            sale3.save(sid, await asyncio.to_thread(savdo_erp.plan, text, poster))
+        except Exception as e:  # noqa: BLE001
+            logging.exception("3 в 1: план ERP")
+            sale3.save(sid, {"problems": [f"ERP: {str(e)[:150]}"]})
+        try:
+            await m.reply_text(sale3.preview(sid, pname) + (f"\n\n{mention} — подтвердите" if mention else ""),
+                               parse_mode="HTML", reply_markup=_s3_buttons(sid))
+        except TelegramError as e:
+            logging.warning("Предпросмотр продажи 3 в 1: %s", e)
+        return
     try:  # предпросмотр — сразу в группе, ответом на сообщение менеджера, с отметкой руководителя
         stuck = ("\n\n⚠️ Прошлая попытка прервалась (бот перезапускался). Сначала проверьте в BILLZ, нет ли уже этой продажи "
              "и клиента, — только потом «Пробить»." if savdo.was_stuck(m.chat.id, m.message_id) else "")
@@ -1569,9 +1583,17 @@ async def bonus_fix_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             pass
         return await q.message.reply_text(f"✅ Разложено: {ok_n}" + (f"\n⚠️ Не получилось: {len(bad)}\n" + "\n".join(bad[:15]) if bad else ""))
     fid = int(fid)
+    f = bonus_fix.get(fid) or {}
+    src = (f.get("chat_id"), f.get("msg_id")) if f.get("msg_id") else None  # пересланное сообщение в теме разбора
     if act == "no":
         bonus_fix.skip(fid)
         await q.answer("Пропущено")
+        if src:  # как в теме продаж: 👎 на сообщении, запрос бота удаляется
+            await _react(context.bot, src[0], src[1], "👎")
+            try:
+                return await q.message.delete()
+            except TelegramError:
+                pass
         try:
             await q.edit_message_text(q.message.text_html + "\n\n⏭ Пропущено", parse_mode="HTML")
         except TelegramError:
@@ -1579,7 +1601,14 @@ async def bonus_fix_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     ok, msg = await asyncio.to_thread(bonus_fix.run, fid, uid)
     await q.answer(msg[:180], show_alert=not ok)
-    try:
+    if src:
+        await _react(context.bot, src[0], src[1], "👍" if ok else "🤔")
+        if ok:  # разложено: 👍 на сообщении, запрос бота удаляется (чат не засоряется)
+            try:
+                return await q.message.delete()
+            except TelegramError:
+                pass
+    try:  # ошибка — причина остаётся в сообщении
         await q.edit_message_text(q.message.text_html + "\n\n" + msg, parse_mode="HTML")
     except TelegramError:
         pass
@@ -1655,6 +1684,102 @@ async def savdo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     raise ApplicationHandlerStop
 
 
+def _s3_buttons(sid: int):
+    import savdo
+    import sale3
+    st = sale3.state(sid)
+    rows = []
+    if st["billz"][0] == "wait" and savdo.can_run(savdo.get(sid).get("plan") or {}):
+        rows.append([InlineKeyboardButton("1️⃣ ✅ BILLZ", callback_data=f"s3:b:{sid}")])
+    if st["erp"][0] in ("wait", "fail"):
+        rows.append([InlineKeyboardButton("2️⃣ ✅ RADI ERP", callback_data=f"s3:e:{sid}")])
+    if st["fix"][0] in ("wait", "fail"):
+        rows.append([InlineKeyboardButton("3️⃣ ✅ Разбор RADI ERP", callback_data=f"s3:f:{sid}")])
+    if all(v[0] in ("wait", "fail", "cancel") for v in st.values()):
+        rows.append([InlineKeyboardButton("🔄 Проверить снова", callback_data=f"s3:re:{sid}"),
+                     InlineKeyboardButton("✖️ Отмена", callback_data=f"s3:no:{sid}")])
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def sale3_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Тема продаж «3 в 1»: 1) BILLZ, 2) RADI ERP, 3) Разбор RADI ERP — каждое своей кнопкой."""
+    import savdo
+    import savdo_erp
+    import sale3
+    q = update.callback_query
+    uid = q.from_user.id
+    if uid not in (getattr(config, "SALE_CONFIRMERS", None) or config.ADMINS):
+        return await q.answer("Подтверждать может только " + getattr(config, "SALE_CONFIRM_MENTION", "руководитель"), show_alert=True)
+    _, act, sid = q.data.split(":")
+    sid = int(sid)
+    s = savdo.get(sid)
+    if not s or not sale3.get(sid):
+        return await q.answer("Продажа не найдена", show_alert=True)
+
+    async def refresh():
+        try:
+            await q.edit_message_text(sale3.preview(sid, s["poster_name"]), parse_mode="HTML", reply_markup=_s3_buttons(sid))
+        except BadRequest:
+            pass
+
+    if act == "no":
+        if any(v[0] == "ok" for v in sale3.state(sid).values()) or not savdo.take(sid, "cancel"):
+            return await q.answer("Уже начато — отменить нельзя", show_alert=True)
+        await q.answer("Отменено")
+        await _react(context.bot, s["chat_id"], s["msg_id"], "👎")
+        try:
+            await q.message.delete()
+        except TelegramError:
+            await refresh()
+        return
+    if act == "re":
+        if s["status"] != "wait":
+            return await q.answer("Уже обработана", show_alert=True)
+        savdo._cache.clear()
+        savdo.update_plan(sid, await asyncio.to_thread(savdo.plan, s["text"], s["poster"]))
+        sale3.update_eplan(sid, await asyncio.to_thread(savdo_erp.plan, s["text"], s["poster"]))
+        await q.answer("Обновлено")
+        return await refresh()
+    step = {"b": "billz", "e": "erp", "f": "fix"}.get(act)
+    if not step:
+        return await q.answer()
+    if step == "billz":
+        if not savdo.take(sid, "run"):
+            return await q.answer("Уже обработано", show_alert=True)
+    elif not sale3.take(sid, step):
+        return await q.answer("Уже сделано", show_alert=True)
+    await q.answer("Выполняю…")
+    await refresh()
+    try:
+        if step == "billz":
+            ok, msg = await asyncio.wait_for(asyncio.to_thread(savdo.run, sid), timeout=400)
+            await asyncio.to_thread(sale3.after_billz, sid)
+        elif step == "erp":
+            ok, msg = await asyncio.to_thread(sale3.run_erp, sid, uid)
+        else:
+            ok, msg = await asyncio.to_thread(sale3.run_fix, sid, uid)
+    except Exception as e:  # noqa: BLE001
+        logging.exception("3 в 1: %s %s", step, sid)
+        ok, msg = False, f"⚠️ Сбой ({type(e).__name__}). Проверьте, прежде чем повторять."
+        if step == "billz":
+            savdo.finish(sid, "stuck", msg)
+        else:
+            sale3._set(sid, step, "fail", msg)
+    if sale3.all_ok(sid):  # все три сделаны: 👍 на сообщении менеджера, своё сообщение бот удаляет
+        await _react(context.bot, s["chat_id"], s["msg_id"], "👍")
+        try:
+            return await q.message.delete()
+        except TelegramError:
+            pass
+    elif not ok:
+        await _react(context.bot, s["chat_id"], s["msg_id"], "🤔")
+        try:
+            await q.answer(msg[:180], show_alert=True)
+        except TelegramError:
+            pass
+    await refresh()
+
+
 async def savdo_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     import savdo
     q = update.callback_query
@@ -1691,6 +1816,21 @@ async def savdo_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await q.message.delete()
         except TelegramError:
             await q.edit_message_text((q.message.text or "") + "\n\n✖️ Отменено")
+        return
+    if act == "ok" and not erp_sale and s["status"] == "wait" and getattr(config, "SALE_3IN1", True):
+        # старый предпросмотр (до «3 в 1»): не пробиваем сразу — превращаем в три кнопки BILLZ · RADI ERP · Разбор
+        import sale3
+        if not sale3.get(sid):
+            try:
+                sale3.save(sid, await asyncio.to_thread(savdo_erp.plan, s["text"], s["poster"]))
+            except Exception as e:  # noqa: BLE001
+                logging.exception("3 в 1: план ERP (старая кнопка)")
+                sale3.save(sid, {"problems": [f"ERP: {str(e)[:150]}"]})
+        await q.answer("Теперь три шага — нажмите нужные")
+        try:
+            await q.edit_message_text(sale3.preview(sid, s["poster_name"]), parse_mode="HTML", reply_markup=_s3_buttons(sid))
+        except BadRequest:
+            pass
         return
     if not savdo.take(sid, "run"):
         return await q.answer("Уже обработана", show_alert=True)
@@ -1971,6 +2111,7 @@ def main() -> None:
     app.add_handler(CommandHandler("shop_geo_clear", shop_geo_clear))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.LOCATION, shop_location))
     app.add_handler(CallbackQueryHandler(savdo_button, pattern=r"^sv:(ok|no|re):\d+$"))
+    app.add_handler(CallbackQueryHandler(sale3_button, pattern=r"^s3:(b|e|f|re|no):\d+$"))
     app.add_handler(CallbackQueryHandler(bonus_fix_button, pattern=r"^bf:(ok|no|all):\d+$"))
     app.add_handler(CommandHandler(["bonus_fix", "bonus_fix_itog", "bonus_fix_chat"], bonus_fix_cmd))
     app.add_handler(CommandHandler("billz", billz_cmd))

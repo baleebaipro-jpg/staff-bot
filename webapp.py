@@ -1099,6 +1099,15 @@ def api_shop_clients(uid, data):
     if a == "frozen":  # замороженный бонус: изменить сумму / отменить
         ok, msg = ec.frozen_edit(uid, int(data.get("bonus_id") or 0), data.get("op") or "", data.get("amount"), data.get("reason") or "")
         return jsonify(ok=ok, msg=msg)
+    if a == "bfix_plan":  # «🧊 Исправить бонус»: все договоры клиента — что будет сделано
+        import bonus_fix
+        if not shop.can(uid, "bonus_edit"):
+            return jsonify(ok=False, msg="Исправлять бонусы может только владелец."), 403
+        return jsonify(ok=True, **bonus_fix.client_plan(int(data.get("id") or 0)))
+    if a == "bfix_run":
+        import bonus_fix
+        ok, msg = bonus_fix.client_run(uid, int(data.get("id") or 0), data.get("picks") or [])
+        return jsonify(ok=ok, msg=msg)
     if a == "delete":
         ok, msg = ec.delete_client(uid, int(data.get("id") or 0))
         return jsonify(ok=ok, msg=msg)
@@ -3205,12 +3214,10 @@ PAGE = r"""<!doctype html>
   .ds-ch { transition: transform .26s cubic-bezier(.2,.8,.2,1) !important; }
   /* сетка на компьютере: содержимое по центру свободного места, одна ширина у заголовка и страницы */
   body.erp-desk .wrap { padding: 30px 40px 48px !important; }
-  body.erp-desk #view-shop .sh-head, body.erp-desk #shop-body { max-width: 1180px !important; margin-left: auto !important; margin-right: auto !important; }
-  body.erp-desk[data-stab="home"] #view-shop .sh-head, body.erp-desk[data-stab="home"] #shop-body,
-  body.erp-desk[data-stab="catalog"] #view-shop .sh-head, body.erp-desk[data-stab="catalog"] #shop-body,
-  body.erp-desk[data-stab="sell"] #view-shop .sh-head, body.erp-desk[data-stab="sell"] #shop-body:has(> .sell2) { max-width: 1440px !important; }
-  body.erp-desk[data-stab="sell"] #shop-body:not(:has(> .sell2)) { max-width: 680px !important; }
-  body.erp-desk[data-stab="sell"]:not(:has(.sell2)) #view-shop .sh-head { max-width: 680px !important; }
+  /* на компьютере — во всю ширину экрана (как в BILLZ), без пустых полей по краям */
+  body.erp-desk #view-shop .sh-head, body.erp-desk #shop-body { max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; }
+  body.erp-desk[data-stab="sell"] #shop-body:not(:has(> .sell2)) { max-width: 680px !important; margin-left: auto !important; margin-right: auto !important; }
+  body.erp-desk[data-stab="sell"]:not(:has(.sell2)) #view-shop .sh-head { max-width: 680px !important; margin-left: auto !important; margin-right: auto !important; }
   body.erp-desk #view-shop .card { margin-bottom: 12px; }
   body.erp-desk #shop-body .kv { padding: 13px 0; }
   /* «Новая продажа»: две колонки одной высоты, низ на одной линии */
@@ -3345,16 +3352,22 @@ PAGE = r"""<!doctype html>
   .db-stat svg { width: 22px; height: 22px; stroke-width: 2.4; }
 
   /* ERP: список клиентов — таблица на компьютере, отдельные карточки на телефоне */
-  .cl-tw { padding: 0 !important; overflow-x: auto; }
-  .cl-tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
-  .cl-tbl th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--hint); padding: 14px 14px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  .cl-tbl td { padding: 13px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  .cl-tbl tbody tr { cursor: pointer; }
-  .cl-tbl tbody tr:nth-child(even) td { background: rgba(118,118,128,.06); }
-  .cl-tbl tbody tr:hover td { background: rgba(var(--ebr, 124,58,237),.10); }
-  .cl-tbl tbody tr:last-child td { border-bottom: 0; }
-  .cl-tbl .num { text-align: right; white-space: nowrap; }
-  .cl-tbl .nw { white-space: nowrap; }
+  /* ОБЩАЯ ТЕМА СПИСКОВ: все списки на компьютере — таблица (.tbl), строки через одну с фоном; меняется здесь — меняется везде */
+  .cl-tw, .tbl-w { padding: 0 !important; overflow-x: auto; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .tbl th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--hint); padding: 14px 14px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .tbl td { padding: 13px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .tbl tbody tr { cursor: pointer; }
+  .tbl tbody tr:nth-child(even) td { background: rgba(118,118,128,.06); }
+  .tbl tbody tr:hover td { background: rgba(var(--ebr, 124,58,237),.10); }
+  .tbl tbody tr:last-child td { border-bottom: 0; }
+  .tbl .num { text-align: right; white-space: nowrap; }
+  .tbl .nw { white-space: nowrap; }
+  .tbl tbody tr.tbl-x td { background: rgba(var(--ebr, 124,58,237),.06) !important; cursor: default; }
+  .tbl .sub { display: block; font-size: 12px; color: var(--hint); margin-top: 2px; font-weight: 400; }
+  .tbl .tag { display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 8px; background: rgba(var(--ebr, 124,58,237),.12); margin: 1px 4px 1px 0; white-space: nowrap; }
+  .tbl .red { color: var(--red); font-weight: 700; } .tbl .grn { color: var(--green); font-weight: 700; }
+  .tbl-date td { font-weight: 700; background: transparent !important; padding-top: 18px !important; cursor: default; }
   .cl-cards { display: grid; gap: 10px; }
   .cl-card { margin: 0 !important; padding: 14px 16px !important; cursor: pointer; }
   .cl-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
@@ -7503,24 +7516,40 @@ async function postpone() {
     if (r.ok) { cart = newCart(); loadShop(); } } catch (e) { toast(e.message); }
 }
 /* --- транзакции --- */
+const txType = x => x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : x.status === "repay" ? "💳 Погашение долга" : "Продажа";
+const txNet = x => x.status === "return" ? -(x.amount - (x.discount || 0)) : x.status === "exchange" ? 0 : x.net !== undefined ? x.net : x.amount - (x.discount || 0);
+const txDot = x => `<span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>`;
+function txDetail(x) { return `<div class="tot">${(x.items || []).map(it => `🛍 ${esc(it.name)}${it.sku ? " · " + esc(it.sku) : ""}: <b>${sm(it.price)}${it.qty > 1 ? " × " + it.qty : ""}</b>`).join("<br>")}${(x.items || []).length ? "<br>" : ""}${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
+        ${x.points_spent ? `<br>🎁 Баллами: <b>${sm(x.points_spent)}</b>` : ""}${x.discount ? `<br>％ Скидка: <b>${sm(x.discount)}</b> (сумма ${sm(x.amount)})` : ""}
+        <br>🧑‍💼 Продавец: <b>${esc(x.seller)}</b> · касса: ${esc(x.cashier)}
+        ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.contract ? `<br>📄 Договор: <b>${esc(x.contract)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
+        ${x.note ? `<br>📝 ${esc(x.note)}` : ""}
+        ${shopS.source !== "billz" && x.status === "ok" && shopS.me.perms.includes("delete") ? `<br><button class="btn btn-soft btn-sm cc-red" style="margin-top:8px" data-txdel="${x.id}" data-am="${x.amount - (x.discount || 0)}">Удалить продажу</button>` : ""}</div>`; }
+/* «Все продажи» на компьютере — одна таблица как в BILLZ (нажатие на строку — подробности) */
+function txTable(list) {
+  return `<div class="card tbl-w"><table class="tbl"><thead><tr><th>№</th><th>Дата</th><th>Время</th><th>Тип</th><th>Филиал</th><th>Клиент</th><th>Продавец</th><th>Оплата</th><th class="num">Сумма</th><th></th></tr></thead><tbody>
+    ${list.map(x => `<tr data-tx="${esc(String(x.id))}"><td class="nw"><b>${x.status === "repay" ? "№" + esc(String(x.sale_id)) : "#" + esc(String(x.id))}</b></td><td class="nw">${esc(x.date)}</td><td class="nw">${esc(x.time)}</td>
+      <td class="nw${x.status === "return" ? " red" : x.status === "repay" ? " grn" : ""}">${txType(x)}</td><td class="nw">${txDot(x)}${esc(x.point || "—")}</td>
+      <td>${esc(x.client_name || x.client_phone || "—")}${x.client_name && x.client_phone ? `<span class="sub">${esc(x.client_phone)}</span>` : ""}</td>
+      <td>${esc(x.seller || "—")}</td><td>${(x.pays || []).map(p => esc(p.title)).join(", ") || "—"}</td>
+      <td class="num${x.status === "return" ? " red" : ""}"><b>${sm(x.amount - (x.discount || 0))}</b></td>
+      <td class="nw">${x.billz_order ? `<span class="tag" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.bonus_frozen && x.bonus_amount ? `<span class="tag">🧊 ${sm(x.bonus_amount)}</span>` : ""}</td></tr>
+      ${String(shopOpenTx) === String(x.id) ? `<tr class="tbl-x"><td colspan="10">${txDetail(x)}</td></tr>` : ""}`).join("")}</tbody></table></div>`;
+}
 function shopList() {
   $("sh-title").textContent = "Транзакции";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = shopS.summary.count; head.onclick = null;
   const groups = {};
   shopS.sales.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
   $("shop-body").innerHTML = sourceSwitch("ts") + `<div class="card" style="padding:10px 12px"><input id="tx-q" placeholder="🔍 ID, клиент, продавец" value="${esc(shopQ)}" style="margin:0"></div>`
-    + pointChips("tp") + (Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -(x.amount - (x.discount || 0)) : x.status === "exchange" ? 0 : x.net !== undefined ? x.net : x.amount - (x.discount || 0)), 0))}</span></div>
+    + pointChips("tp") + (Object.keys(groups).length && isDesk() ? `<div class="tx-date"><span>${shopS.sales.length} ${shopS.sales.length === 1 ? "операция" : "операций"}</span><span class="hint" style="font-size:13px">${sm(shopS.sales.reduce((a, x) => a + txNet(x), 0))} UZS</span></div>` + txTable(shopS.sales)
+    : Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -(x.amount - (x.discount || 0)) : x.status === "exchange" ? 0 : x.net !== undefined ? x.net : x.amount - (x.discount || 0)), 0))}</span></div>
     <div class="card" style="padding:4px 16px">${list.map(x => `<div class="tx" data-tx="${esc(String(x.id))}">
       <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : x.status === "repay" ? "color:var(--green)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : x.status === "repay" ? "💳 Погашение долга" : "Продажа"} ${x.status === "repay" ? "· продажа №" + esc(String(x.sale_id)) + " от " + esc(x.sale_date.slice(0, 5)) : "#" + esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
       <div class="inv-top" style="margin-top:6px"><b>${x.time}</b><span class="hint" style="font-size:13px"><span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>${esc(x.point || "—")}</span></div>
       <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.billz_order ? `<span class="pill" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
         ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
-      ${String(shopOpenTx) === String(x.id) ? `<div class="tot">${(x.items || []).map(it => `🛍 ${esc(it.name)}${it.sku ? " · " + esc(it.sku) : ""}: <b>${sm(it.price)}${it.qty > 1 ? " × " + it.qty : ""}</b>`).join("<br>")}${(x.items || []).length ? "<br>" : ""}${x.pays.map(p => `${p.icon} ${esc(p.title)}: <b>${sm(p.amount)}</b>`).join("<br>")}
-        ${x.points_spent ? `<br>🎁 Баллами: <b>${sm(x.points_spent)}</b>` : ""}${x.discount ? `<br>％ Скидка: <b>${sm(x.discount)}</b> (сумма ${sm(x.amount)})` : ""}
-        <br>🧑‍💼 Продавец: <b>${esc(x.seller)}</b> · касса: ${esc(x.cashier)}
-        ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.contract ? `<br>📄 Договор: <b>${esc(x.contract)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
-        ${x.note ? `<br>📝 ${esc(x.note)}` : ""}
-        ${shopS.source !== "billz" && x.status === "ok" && shopS.me.perms.includes("delete") ? `<br><button class="btn btn-soft btn-sm cc-red" style="margin-top:8px" data-txdel="${x.id}" data-am="${x.amount - (x.discount || 0)}">Удалить продажу</button>` : ""}</div>` : ""}</div>`).join("")}</div>`).join("")
+      ${String(shopOpenTx) === String(x.id) ? txDetail(x) : ""}</div>`).join("")}</div>`).join("")
     : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
@@ -7675,10 +7704,12 @@ async function shopClients(more) {
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
   const pills = x => (x.points ? `<span class="pill cl-pt">Баллы ${sm(x.points)}</span>` : "") + (x.debt ? `<span class="pill cl-dt">Долг ${sm(x.debt)}</span>` : "");
-  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td><b>${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b></td><td class="nw">${esc(x.phone)}</td>
-      <td>${esc(x.manager || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.count ? sm(x.total) : "—"}</td>
-      <td class="num">${x.points ? sm(x.points) : "—"}</td><td class="num" style="${x.debt ? "color:var(--red);font-weight:700" : ""}">${x.debt ? sm(x.debt) : "—"}</td>
-      <td class="nw">${x.last || "—"}</td></tr>`).join("")
+  const tags = l => (l || []).map(t => `<span class="tag">${esc(t)}</span>`).join("") || "—";
+  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td><b>${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b></td><td class="nw">${esc(x.phone)}</td>
+      <td>${tags(x.groups)}</td><td>${tags(x.tags)}</td><td class="nw">${x.gender || "—"}</td>
+      <td class="num">${x.count ? sm(x.total) + " UZS" : "—"}</td><td class="nw">${x.last || "—"}</td><td class="nw">${x.birth || "—"}</td><td class="nw">${x.reg || "—"}</td>
+      <td class="nw">${esc(x.shop || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.points ? sm(x.points) : "—"}</td>
+      <td class="num${x.debt ? " red" : ""}">${x.debt ? sm(x.debt) : "—"}</td><td class="nw">${esc(x.manager || "—")}</td></tr>`).join("")
     : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
       <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
@@ -7686,8 +7717,8 @@ async function shopClients(more) {
       ${x.points || x.debt ? `<div class="cl-pills">${pills(x)}</div>` : ""}</div>`).join("");
   const list = $("cl-list");
   if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div>` + (!html ? `<div class="card empty">Никого не нашли</div>`
-    : desk ? `<div class="card cl-tw"><table class="cl-tbl"><thead><tr><th>Клиент</th><th>Телефон</th><th>Менеджер</th><th class="num">Покупок</th><th class="num">На сумму</th>
-        <th class="num">Баллы</th><th class="num">Долг</th><th>Последняя покупка</th></tr></thead><tbody id="cl-rows">${html}</tbody></table></div>`
+    : desk ? `<div class="card tbl-w"><table class="tbl"><thead><tr><th>№</th><th>ФИО</th><th>Телефон</th><th>Группы</th><th>Теги</th><th>Пол</th><th class="num">Сумма покупок</th>
+        <th>Последняя покупка</th><th>День рождения</th><th>Дата регистрации</th><th>Магазин</th><th class="num">Покупок</th><th class="num">Баллы</th><th class="num">Долг</th><th>Менеджер</th></tr></thead><tbody id="cl-rows">${html}</tbody></table></div>`
     : `<div class="cl-cards" id="cl-rows">${html}</div>`);
   else if ($("cl-rows")) $("cl-rows").insertAdjacentHTML("beforeend", html);
   if ($("cl-more")) $("cl-more").remove();
@@ -7838,7 +7869,8 @@ async function shopClient() {
       ${tile("Средний чек", sm(c.avg) + " UZS")}
       ${tile("Кол-во визитов", c.count, {sub: c.last ? "последний " + c.last : ""})}
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
-      ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>`;
+      ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>
+    ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
   if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}</div>`;
   if (cliTab === "hist") {
     const H = c.history || [], key = h => h.src + ":" + h.id;
@@ -7880,6 +7912,7 @@ async function shopClient() {
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length + " шт"})}
       ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}</div>
+    ${canB ? `<button class="btn btn-main" style="width:100%;margin:0 0 12px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}
     ${(c.frozen_list || []).length ? `<div class="tx-date"><span>❄︎ Замороженные бонусы</span><span class="hint" style="font-size:13px">${sm(c.frozen)}</span></div>
       <div class="card" style="padding:4px 16px">${frozenRows()}</div>` : ""}
     <div class="tx-date"><span>История бонусов</span><span class="hint" style="font-size:13px">${(c.bonus_hist || []).length}</span></div>
@@ -7917,6 +7950,7 @@ async function shopClient() {
   if ($("cc-debt")) $("cc-debt").onclick = () => { cliTab = "debt"; shopClient(); };
   document.querySelectorAll("[data-cunf]").forEach(b => b.onclick = () => tg.showConfirm("Разморозить бонус и перевести в активные баллы клиента? Клиенту придёт сообщение.", ok => ok &&
     api("/api/shop/unfreeze", {id: +b.dataset.cunf}).then(r => { toast(r.msg); if (r.ok) { shopClient(); loadShop(true); } }).catch(e => toast(e.message))));
+  if ($("cc-bfix")) $("cc-bfix").onclick = () => bfixSheet(c);
   document.querySelectorAll("[data-cfa]").forEach(b => b.onclick = () => amountSheet("Замороженный бонус", "Новая сумма бонуса", +b.dataset.am, (v, why) =>
     cpost({action: "frozen", bonus_id: +b.dataset.cfa, op: "amount", amount: v, reason: why})));
   document.querySelectorAll("[data-cfc]").forEach(b => b.onclick = () => tg.showConfirm(`Отменить замороженный бонус ${sm(+b.dataset.am)}? Клиент его не получит.`, ok => ok &&
@@ -7930,6 +7964,33 @@ async function shopClient() {
     try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); });
 }
 /* сумма + причина (баланс, замороженный бонус) */
+/* «🧊 Исправить бонус»: все договоры клиента — сначала список, потом «✅ Исправить» */
+async function bfixSheet(c) {
+  invSheet(`<h3>🧊 Исправить бонус</h3><div class="empty">Собираю договоры…</div>`);
+  let r; try { r = await cpost({action: "bfix_plan", id: c.id}); } catch (e) { invSheetClose(); return toast(e.message); }
+  const ST = {freeze: ["❄️ в замороженный", "var(--ea, #7c3aed)"], oldi: ["бонус уже получил — пропускаю", "var(--hint)"], done: ["✔️ уже разложено", "var(--green)"],
+    ask: ["нет сообщения из группы — решите сами", "#f59e0b"], other: ["не Uzum Nasiya — пока не разбираю", "var(--hint)"]};
+  const it = r.items || [];
+  const sum = () => it.filter(x => x.status === "freeze" || (x.status === "ask" && document.querySelector(`[data-bfk="${CSS.escape(x.key)}"]:checked`))).reduce((a, x) => a + x.frozen, 0);
+  invSheet(`<h3>🧊 Исправить бонус · ${esc(c.name || c.phone)}</h3>
+    <div class="hint" style="font-size:12.5px;margin-bottom:8px">Все рассрочки клиента: сообщения из группы и продажи с оплатой рассрочкой. «omagan» — 29% из баллов в замороженный по договору. Сразу ничего не меняется.</div>
+    ${it.length ? it.map(x => `<div class="sale"><div class="inv-top"><b>${x.contract ? "Договор " + esc(x.contract) : "Продажа №" + x.sale_id}</b><b>${sm(x.total)}</b></div>
+      <div class="pmeta"><span>${esc(x.date || "")} · ${x.src}${x.sale_id ? " · продажа №" + x.sale_id : ""}</span>
+        <span style="color:${ST[x.status][1]};font-weight:600">${ST[x.status][0]}${x.status === "freeze" || x.status === "done" ? " " + sm(x.frozen) : ""}</span></div>
+      ${x.status === "ask" ? `<label class="chk" style="margin:6px 0 0"><input type="checkbox" data-bfk="${esc(x.key)}">заморозить ${sm(x.frozen)} (29%)</label>` : ""}</div>`).join("")
+      : `<div class="empty">Рассрочек у клиента не нашёл</div>`}
+    <div class="kv" style="margin-top:8px"><span>Баллы сейчас</span><b>${sm(r.balance)}</b></div>
+    <div class="kv"><span>В замороженный</span><b id="bf-sum">${sm(sum())}</b></div>
+    <div class="kv"><span>Баллы станут</span><b id="bf-left">${sm(r.balance - sum())}</b></div>
+    <div class="bottom-bar" style="grid-template-columns:1fr 1fr;position:static;padding:10px 0 0"><button class="btn btn-soft" id="is-cancel">Закрыть</button><button class="btn btn-main" id="bf-run">✅ Исправить</button></div>`);
+  const upd = () => { $("bf-sum").textContent = sm(sum()); $("bf-left").textContent = sm(r.balance - sum()); };
+  document.querySelectorAll("[data-bfk]").forEach(i => i.onchange = upd);
+  $("is-cancel").onclick = invSheetClose;
+  $("bf-run").onclick = async () => {
+    const picks = [...document.querySelectorAll("[data-bfk]:checked")].map(i => i.dataset.bfk);
+    if (!sum()) return toast("Нечего исправлять — отметьте договоры или всё уже на месте");
+    try { const res = await cpost({action: "bfix_run", id: c.id, picks}); toast(res.msg); if (res.ok) { invSheetClose(); shopClient(); } } catch (e) { toast(e.message); } };
+}
 function amountSheet(title, label, cur, send, extra = "") {
   invSheet(`<h3>${title}</h3>${extra}<div class="f-lbl">${label}</div><input id="as-v" inputmode="decimal" value="${cur !== null && cur !== undefined ? cur : ""}" autocomplete="off">
     <div class="f-lbl">Причина (необязательно)</div><input id="as-why" maxlength="200" placeholder="подарок, ошибка кассира…">
@@ -7975,6 +8036,9 @@ async function shopDeleted() {
   $("shop-body").innerHTML = `<div class="card empty">Загрузка…</div>`;
   let r; try { r = await api("/api/shop/sale_delete", {action: "list"}); } catch (e) { return toast(e.message); }
   if (shopSub !== "deleted") return;
+  if (isDesk() && r.items.length) { $("shop-body").innerHTML = `<div class="card tbl-w"><table class="tbl"><thead><tr><th>№</th><th>Дата продажи</th><th>Клиент</th><th>Товары</th><th class="num">Сумма</th><th>Удалил</th><th>Когда</th><th>Причина</th></tr></thead><tbody>
+    ${r.items.map(x => `<tr><td class="nw"><b>#${x.sale_id}</b></td><td class="nw">${esc(x.sale_date)}</td><td>${esc(x.client)}</td><td>${x.items.map(esc).join(", ") || "—"}</td>
+      <td class="num"><b>${sm(x.amount)}</b></td><td>${esc(x.by || "—")}</td><td class="nw">${esc(x.at)}</td><td>${esc(x.reason || "—")}</td></tr>`).join("")}</tbody></table></div>`; return; }
   $("shop-body").innerHTML = r.items.length ? `<div class="card" style="padding:4px 16px">${r.items.map(x => `<div class="sale">
       <div class="inv-top"><b>Продажа №${x.sale_id} · ${esc(x.client)}</b><b>${sm(x.amount)}</b></div>
       <div class="pmeta"><span>продажа ${esc(x.sale_date)}</span><span>удалил ${esc(x.by || "—")} · ${esc(x.at)}</span></div>
@@ -8213,12 +8277,24 @@ async function shopReport(kind) {
       <div class="pmeta"><span>${esc(x.sku || "")}</span><span>${x.qty} шт.</span></div></div>`).join("") : '<div class="empty">Товаров из каталога за период не продавали</div>'}
       ${r.repaid ? `<div class="sale"><div class="inv-top"><b>💳 Погашения долгов</b><b class="tx-a">${sm(r.repaid)}</b></div></div>` : ""}
       ${r.free.qty ? `<div class="sale"><div class="inv-top"><b>Без товара (ввод суммой)</b><b class="tx-a">${sm(r.free.sum)}</b></div><div class="pmeta"><span>${r.free.qty} продаж</span></div></div>` : ""}</div>`;
+  if (isDesk() && kind === "sellers" && r.items.length) h = `<div class="card tbl-w"><table class="tbl"><thead><tr><th>#</th><th>Продавец</th><th class="num">Продаж</th><th class="num">Средний чек</th><th class="num">Клиентов</th><th class="num">Погашения долгов</th><th class="num">В долг</th><th class="num">Сумма</th></tr></thead><tbody>
+    ${r.items.map((x, i) => `<tr><td class="hint">${i + 1}</td><td><b>${esc(x.name)}</b></td><td class="num">${x.count}</td><td class="num">${sm(x.avg)}</td><td class="num">${x.clients}</td>
+      <td class="num${x.repaid ? " grn" : ""}">${x.repaid ? sm(x.repaid) : "—"}</td><td class="num${x.debt ? " red" : ""}">${x.debt ? sm(x.debt) : "—"}</td><td class="num"><b>${sm(x.total)}</b></td></tr>`).join("")}</tbody></table></div>`;
+  if (isDesk() && kind === "clients" && r.items.length) h = h.slice(0, h.indexOf('<div class="card" style="padding:4px 16px">')) + `<div class="card tbl-w"><table class="tbl"><thead><tr><th>#</th><th>Клиент</th><th>Телефон</th><th class="num">Покупок</th><th class="num">Средний чек</th><th class="num">Сумма</th></tr></thead><tbody>
+    ${r.items.map((x, i) => `<tr data-rcid="${x.id}"><td class="hint">${i + 1}</td><td><b>${esc(x.name || "—")}</b></td><td class="nw">${esc(x.phone)}</td><td class="num">${x.count}</td><td class="num">${sm(x.avg)}</td><td class="num"><b>${sm(x.total)}</b></td></tr>`).join("")}</tbody></table></div>`;
+  if (isDesk() && kind === "items" && r.items.length) h = h.slice(0, h.indexOf('<div class="card" style="padding:4px 16px">')) + `<div class="card tbl-w"><table class="tbl"><thead><tr><th>#</th><th>Товар</th><th>Артикул</th><th class="num">Кол-во</th><th class="num">Сумма</th></tr></thead><tbody>
+    ${r.items.map((x, i) => `<tr><td class="hint">${i + 1}</td><td><b>${esc(x.name)}</b></td><td class="nw">${esc(x.sku || "—")}</td><td class="num">${x.qty} шт.</td><td class="num"><b>${sm(x.sum)}</b></td></tr>`).join("")}
+    ${r.repaid ? `<tr><td></td><td><b>💳 Погашения долгов</b></td><td></td><td></td><td class="num"><b>${sm(r.repaid)}</b></td></tr>` : ""}
+    ${r.free.qty ? `<tr><td></td><td><b>Без товара (ввод суммой)</b></td><td></td><td class="num">${r.free.qty} продаж</td><td class="num"><b>${sm(r.free.sum)}</b></td></tr>` : ""}</tbody></table></div>`;
   $("rp-body").innerHTML = h;
   document.querySelectorAll("[data-rcid]").forEach(b => b.onclick = () => openClient(+b.dataset.rcid));
 }
 function shopDrafts() {
   const list = shopS.drafts;
-  $("shop-body").innerHTML = `<div class="card">${list.length ? list.map(d => `<div class="sale"><div class="inv-top"><b>${esc(d.title)}</b><span class="hint" style="font-size:12.5px">${d.when}</span></div>
+  $("shop-body").innerHTML = isDesk() && list.length ? `<div class="card tbl-w"><table class="tbl"><thead><tr><th>Продажа</th><th>Когда</th><th>Касса</th><th></th></tr></thead><tbody>
+    ${list.map(d => `<tr><td><b>${esc(d.title)}</b></td><td class="nw">${d.when}</td><td>${esc(d.cashier)}</td>
+      <td class="nw" style="text-align:right"><button class="btn btn-main btn-sm" data-dopen="${d.id}">Открыть</button> <button class="btn btn-soft btn-sm" data-ddel="${d.id}">Удалить</button></td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="card">${list.length ? list.map(d => `<div class="sale"><div class="inv-top"><b>${esc(d.title)}</b><span class="hint" style="font-size:12.5px">${d.when}</span></div>
       <div class="pmeta"><span>касса: ${esc(d.cashier)}</span></div>
       <div class="inv-act"><button class="btn btn-main btn-sm" data-dopen="${d.id}">Открыть</button><button class="btn btn-soft btn-sm" data-ddel="${d.id}">Удалить</button></div></div>`).join("")
     : `<div class="empty">Отложенных продаж нет</div>`}</div>`;
@@ -8231,7 +8307,12 @@ function shopDrafts() {
 function shopBonus() {
   const list = shopS.bonuses || [], now = new Date().toISOString().slice(0, 10);
   $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за рассрочку (Uzum Nasiya, Iman, Variant, Anor Bank), срок — 210 дней. Размораживаете только вы и только после срока: бонус перейдёт в активные баллы, клиенту придёт сообщение.</div>
-    ${list.length ? list.map(b => { const due = b.unfreeze_at.slice(0, 10) <= now; return `<div class="sale"><div class="inv-top"><b>${esc(b.name || b.phone)}</b><b>${sm(b.amount)}</b></div>
+    ${list.length && isDesk() ? `</div><div class="card tbl-w"><table class="tbl"><thead><tr><th>Клиент</th><th>Телефон</th><th>Договор</th><th>Продажа</th><th class="num">Бонус</th><th>Срок</th><th></th></tr></thead><tbody>
+      ${list.map(b => { const due = b.unfreeze_at.slice(0, 10) <= now, dd = b.unfreeze_at.slice(0, 10).split("-").reverse().join(".");
+        return `<tr><td><b>${esc(b.name || "—")}</b></td><td class="nw">${esc(b.phone || "")}</td><td class="nw">${esc(b.contract || "—")}</td><td class="nw">${b.sale_id ? "#" + b.sale_id : "—"}</td>
+        <td class="num"><b>${sm(b.amount)}</b></td><td class="nw${due ? " grn" : ""}">${due ? "✅ наступил" : "🧊 до"} ${dd}</td>
+        <td class="nw" style="text-align:right">${due ? `<button class="btn btn-main btn-sm" data-unf="${b.id}">🔓 Разморозить</button>` : `<button class="btn btn-soft btn-sm" style="opacity:.55;cursor:not-allowed" disabled>🔒 Разморозить с ${dd}</button>`}</td></tr>`; }).join("")}</tbody></table>`
+    : list.length ? list.map(b => { const due = b.unfreeze_at.slice(0, 10) <= now; return `<div class="sale"><div class="inv-top"><b>${esc(b.name || b.phone)}</b><b>${sm(b.amount)}</b></div>
       <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${due ? "color:var(--green);font-weight:700" : ""}">${due ? "✅ срок наступил" : "🧊 до"} ${b.unfreeze_at.slice(0, 10).split("-").reverse().join(".")}</span></div>
       ${b.contract ? `<div class="hint" style="font-size:12.5px">договор ${esc(b.contract)}</div>` : ""}
       ${due ? `<button class="btn btn-main btn-sm" style="margin-top:6px" data-unf="${b.id}">🔓 Разморозить</button>` : `<button class="btn btn-soft btn-sm" style="margin-top:6px;opacity:.55;cursor:not-allowed" disabled>🔒 Разморозить с ${b.unfreeze_at.slice(0, 10).split("-").reverse().join(".")}</button>`}</div>`; }).join("")

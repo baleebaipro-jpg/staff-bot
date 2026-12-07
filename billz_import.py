@@ -321,8 +321,11 @@ def _clients(c, cid: int) -> dict:
         if add:
             c.execute("UPDATE shop_clients SET note=? WHERE id=?", (("\n".join(([old] if old else []) + add))[:4000], sid))
         bal = float(x.get("balance") if x.get("balance") is not None else card.get("balance") or 0)
-        # баллы в ERP = баланс BILLZ: то, что уже начислено в ERP (продажи из чата), не удваиваем
-        bal -= float(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=? AND kind!='import'", (sid,)).fetchone()[0])
+        # баллы в ERP = баланс BILLZ: то, что уже начислено в ERP (продажи из чата), не удваиваем.
+        # Только ERP — не вычитаем (остаются после переноса): 'to_frozen' (бонус ушёл в замороженный — в BILLZ он в балансе),
+        # 'dum' (хвост — BILLZ его не начисляет). 'billz_bonus' вычитается: это то, что начислил BILLZ (sale3.py).
+        bal -= float(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=? AND kind NOT IN ('import', 'to_frozen', 'dum')",
+                               (sid,)).fetchone()[0])
         imp = c.execute("SELECT id FROM shop_loyalty WHERE client_id=? AND kind='import'", (sid,)).fetchone()
         if imp:
             c.execute("UPDATE shop_loyalty SET amount=? WHERE id=?", (bal, imp["id"]))
