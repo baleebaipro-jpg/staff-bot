@@ -423,7 +423,7 @@ def client(uid: int, cid: int):
                 spay.setdefault(pp["sale_id"], []).append({"title": pp["title"] or "—", "amount": pp["amount"] or 0})
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
-    sales.sort(key=lambda s: s["id"], reverse=True)
+    sales.sort(key=lambda s: (s["created_at"] or "", s["id"]), reverse=True)
     debts = [_debt_row(s, paid, pts, r) for s in ok if (s["debt_amount"] or 0) > 0]
     fb = shop.frozen_bonuses(int(cid))
     nl = notes(int(cid))
@@ -662,13 +662,13 @@ def _debt_row(s, paid, pts, cl=None) -> dict:
     today = core.now().strftime("%Y-%m-%d")
     state = "paid" if left < 0.5 else "overdue" if due and due < today else "partial" if p > 0.5 else "open"
     d = {"sale_id": s["id"], "client_id": s["client_id"], "amount": amt, "paid": round(p, 2), "left": left, "due": _dmy(due),
-         "due_iso": due, "state": state, "date": _dmy(s["created_at"]), "point": pts.get(s["point_id"], "")}
+         "due_iso": due, "state": state, "date": _dmy(s["created_at"]), "created": s.get("created_at") or "", "point": pts.get(s["point_id"], "")}
     if cl is not None:
         d["name"], d["phone"] = cl["name"] or "", cl["phone"] or ""
     return d
 
 
-def debts(uid: int, flt: str = "all", q: str = "") -> dict:
+def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int = 300) -> dict:
     """flt: all — все непогашенные и погашенные, overdue — просроченные, open — не погашенные, partial — частично, paid — погашенные."""
     q = str(q or "").strip().lower()
     with core.db() as c:
@@ -687,9 +687,10 @@ def debts(uid: int, flt: str = "all", q: str = "") -> dict:
         rows = [r for r in rows if r["state"] == "paid"]
     if q:
         rows = [r for r in rows if q in f"{r['name']} {r['phone']} {r['point']} {r['sale_id']}".lower()]
-    rows.sort(key=lambda r: (r["state"] == "paid", r["due_iso"]))
+    rows.sort(key=lambda r: (r["created"], r["sale_id"]), reverse=True)  # как в BILLZ: сверху самые новые по дате выдачи
     open_rows = [r for r in rows if r["state"] != "paid"]
-    return {"items": rows[:300], "left": round(sum(r["left"] for r in open_rows), 2), "count": len(open_rows),
+    offset, limit = max(0, int(offset or 0)), max(1, min(500, int(limit or 300)))
+    return {"items": rows[offset:offset + limit], "n": len(rows), "offset": offset, "limit": limit, "left": round(sum(r["left"] for r in open_rows), 2), "count": len(open_rows),
             "overdue": round(sum(r["left"] for r in open_rows if r["state"] == "overdue"), 2)}
 
 
@@ -717,7 +718,7 @@ def repayments(uid: int, day_from: str = None, day_to: str = None) -> dict:
         ok_ids = {s["id"] for s in _visible_sales(c, uid, "debt_amount>0")}
         rows = [dict(r) for r in c.execute(
             "SELECT d.*, t.title, t.icon, sc.name, sc.phone FROM shop_debt_pays d LEFT JOIN shop_pay_types t ON t.id=d.pay_type_id "
-            "LEFT JOIN shop_clients sc ON sc.id=d.client_id WHERE substr(d.created_at, 1, 10) BETWEEN ? AND ? ORDER BY d.id DESC",
+            "LEFT JOIN shop_clients sc ON sc.id=d.client_id WHERE substr(d.created_at, 1, 10) BETWEEN ? AND ? ORDER BY d.created_at DESC, d.id DESC",
             (day_from, day_to))]
     rows = [r for r in rows if r["sale_id"] in ok_ids]
     items = [{"id": r["id"], "sale_id": r["sale_id"], "client_id": r["client_id"], "name": r["name"] or "", "phone": r["phone"] or "",

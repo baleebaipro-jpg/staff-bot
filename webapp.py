@@ -1108,7 +1108,7 @@ def api_shop_clients(uid, data):
     if a == "debt_stats":
         return jsonify(ec.debt_stats(uid))
     if a == "debts":
-        return jsonify(ec.debts(uid, data.get("filter") or "all", data.get("q") or ""))
+        return jsonify(ec.debts(uid, data.get("filter") or "all", data.get("q") or "", data.get("offset") or 0, data.get("limit") or 300))
     if a == "repayments":
         return jsonify(ec.repayments(uid, data.get("from") or None, data.get("to") or None))
     if a == "repay":
@@ -3349,6 +3349,33 @@ PAGE = r"""<!doctype html>
   .cl-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
   .cl-pills .pill { margin: 0; }
   .pill.cl-dt, body.erp-ui #view-shop .pill.cl-dt { color: var(--red) !important; }
+
+  /* ERP: долги как в BILLZ — строки (сумма · клиент · «Погасить»), справа итоги, внизу страницы */
+  .db-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
+  .db-side { position: sticky; top: 16px; display: grid; gap: 12px; }
+  .db-sbtn { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+  .db-st { margin: 0 !important; }
+  .db-st .dst-h { justify-content: space-between; }
+  .db-st .big { font-size: 22px; }
+  .dbr-list { display: grid; gap: 8px; margin-bottom: 12px; }
+  .dbr { display: grid; grid-template-columns: 12px minmax(150px, 1fr) minmax(160px, 1.3fr) 120px 30px; gap: 16px; align-items: center;
+    padding: 14px 16px; border-radius: 16px; background: var(--card, rgba(118,118,128,.08)); border: 1px solid var(--line); cursor: pointer; }
+  .dbr:hover { background: rgba(var(--ebr, 124,58,237),.08); }
+  .dbr .dot-c { width: 10px; height: 10px; border-radius: 50%; margin: 0; }
+  .dbr-a b, .dbr-c b { display: block; font-size: 15px; }
+  .dbr-a span, .dbr-c span { display: block; color: var(--hint); font-size: 13px; margin-top: 3px; }
+  .dbr-a b { color: var(--ea, #a78bfa); }
+  .dbr-pay { border: 0; border-radius: 10px; background: var(--eb, #7c3aed); color: var(--on-t, #fff); font-weight: 700; padding: 10px 18px; cursor: pointer; }
+  .dbr-pay, .dbr-paid { width: 100%; text-align: center; box-sizing: border-box; }
+  .dbr-paid { border: 1px solid var(--line); border-radius: 10px; color: var(--hint); padding: 9px 16px; font-weight: 600; }
+  .dbr-go { width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(118,118,128,.16); color: var(--text); font-size: 17px; cursor: pointer; padding: 0; }
+  .db-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 14px; }
+  .db-pg { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .db-pg button { min-width: 36px; height: 36px; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--text); cursor: pointer; font-weight: 600; }
+  .db-pg button.on { border-color: var(--line); background: rgba(118,118,128,.14); }
+  .db-pg span { color: var(--hint); padding: 0 4px; }
+  .db-per { display: flex; align-items: center; gap: 8px; color: var(--hint); font-size: 13.5px; }
+  .db-per select { margin: 0; width: auto; padding: 6px 10px; }
 </style>
 </head>
 <body>
@@ -7462,6 +7489,8 @@ function shopList() {
 }
 /* --- меню «Все модули» (как в BILLZ) --- */
 let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debtQ = "", cliQ = "", cliTab = "dash";
+const DEBT_PER = [20, 50, 100];
+let debtPage = 0, debtPer = (() => { try { return DEBT_PER.includes(+localStorage.getItem("radi_debt_per")) ? +localStorage.getItem("radi_debt_per") : 20; } catch (e) { return 20; } })();
 const MOD_SOON = "скоро";
 function shopMenu() {
   const p = shopS.me.perms, owner = shopS.me.role === "owner" || p.includes("settings");
@@ -7974,20 +8003,57 @@ async function shopDebts() {
     bindDateBar(); document.querySelectorAll("[data-pcid]").forEach(b => b.onclick = () => openClient(+b.dataset.pcid));
     return;
   }
-  let r; try { r = await cpost({action: "debts", filter: debtFlt, q: debtQ}); } catch (e) { return toast(e.message); }
-  if (shopSub !== "debts" || debtTab !== "debts") return;
-  $("db-body").innerHTML = `<div class="cl-stats" style="grid-template-columns:1fr 1fr"><div class="card"><div class="hint">Всего долгов</div><b style="color:var(--red)">${sm(r.left)}</b><div class="hint" style="font-size:12px">${r.count} шт.</div></div>
-      <div class="card"><div class="hint">Просрочено</div><b style="color:${r.overdue ? "var(--red)" : "var(--green)"}">${sm(r.overdue)}</b></div></div>
+  const desk = isDesk(), canPay = shopS.me.perms.includes("debts");
+  const [r, stt] = await Promise.all([cpost({action: "debts", filter: debtFlt, q: debtQ, offset: debtPage * debtPer, limit: debtPer}),
+    desk ? cpost({action: "debt_stats"}).catch(() => null) : null]).catch(e => { toast(e.message); return []; });
+  if (!r || shopSub !== "debts" || debtTab !== "debts") return;
+  const pages = Math.max(1, Math.ceil(r.n / debtPer));
+  if (debtPage >= pages && debtPage) { debtPage = pages - 1; return shopDebts(); }
+  const pnums = [...new Set([0, 1, 2, 3, 4, debtPage - 1, debtPage, debtPage + 1, pages - 1])].filter(i => i >= 0 && i < pages).sort((a, b) => a - b);
+  const pager = r.n > Math.min(...DEBT_PER) ? `<div class="db-pager"><div class="db-pg">${debtPage ? `<button data-pg="${debtPage - 1}">‹</button>` : ""}
+      ${pnums.map((i, k) => (k && i - pnums[k - 1] > 1 ? `<span>…</span>` : "") + `<button data-pg="${i}" class="${i === debtPage ? "on" : ""}">${i + 1}</button>`).join("")}
+      ${debtPage < pages - 1 ? `<button data-pg="${debtPage + 1}">›</button>` : ""}</div>
+    <label class="db-per">Показать по <select id="db-per">${DEBT_PER.map(n => `<option ${n === debtPer ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>` : "";
+  const deskRow = d => `<div class="dbr" data-debt="${d.sale_id}" data-left="${d.left}" data-dn="${esc(d.name || d.phone || "")}">
+      <span class="dot-c" style="background:${DEBT_DOT[d.state]}"></span>
+      <div class="dbr-a"><b>${sm(d.state === "paid" ? d.amount : d.left)} UZS</b><span>до ${d.due}${d.paid && d.state !== "paid" ? ` · из ${sm(d.amount)}` : ""}</span></div>
+      <div class="dbr-c"><b>${esc(d.name || d.phone || "—")}</b><span>${esc(d.point || "")}${d.point ? " · " : ""}№${d.sale_id}</span></div>
+      ${d.state === "paid" ? `<span class="dbr-paid">Погашен</span>` : canPay ? `<button class="dbr-pay" data-dpay="${d.sale_id}">Погасить</button>` : `<span></span>`}
+      <button class="dbr-go" data-dcl="${d.client_id}" title="Карточка клиента">›</button></div>`;
+  const n = (v, one, few, many) => { const a = Math.abs(v) % 100, b = a % 10; return `${v} ${a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many}`; };
+  const side = desk ? `<aside class="db-side">
+      ${canPay && r.count ? `<button class="btn btn-main db-sbtn" id="db-mass">Массовое погашение <span>→</span></button>` : ""}
+      ${stt ? `<div class="card db-st"><div class="dst-h"><div><span class="hint">Сумма долгов</span><div class="big">${sm(stt.total)} <small>UZS</small></div></div><span class="dst-ic">${ERP_ICONS.cash}</span></div>
+        <div class="dst-r"><span>Сумма погашений</span><b style="color:var(--green)">${sm(stt.repaid)}</b></div>
+        <div class="dst-r"><span>Остаток долгов</span><b>${sm(stt.left)}</b></div>
+        <div class="dst-r"><span>Из них просрочено</span><b style="color:${stt.overdue ? "var(--red)" : ""}">${sm(stt.overdue)}</b></div></div>
+      <div class="card db-st"><div class="dst-h"><div><span class="hint">Кол-во должников</span><div class="big">${n(stt.debtors, "клиент", "клиента", "клиентов")}</div></div><span class="dst-ic">${ERP_ICONS.person}</span></div>
+        <button class="dst-r" data-dsf="paid"><span>Погашенные</span><b>${n(stt.paid_n, "долг", "долга", "долгов")}</b></button>
+        <button class="dst-r" data-dsf="open"><span>Непогашенные</span><b>${n(stt.open_n, "долг", "долга", "долгов")}</b></button>
+        <button class="dst-r" data-dsf="overdue"><span>Просроченные</span><b style="color:${stt.overdue_n ? "var(--red)" : ""}">${n(stt.overdue_n, "долг", "долга", "долгов")}</b></button></div>` : ""}</aside>` : "";
+  const main = `${desk ? "" : `<div class="cl-stats" style="grid-template-columns:1fr 1fr"><div class="card"><div class="hint">Всего долгов</div><b style="color:var(--red)">${sm(r.left)}</b><div class="hint" style="font-size:12px">${r.count} шт.</div></div>
+      <div class="card"><div class="hint">Просрочено</div><b style="color:${r.overdue ? "var(--red)" : "var(--green)"}">${sm(r.overdue)}</b></div></div>`}
     <div class="chips" style="margin-bottom:8px">${flts.map(([k, t]) => `<button data-df="${k}" class="${debtFlt === k ? "on" : ""}">${t}</button>`).join("")}</div>
-    <div class="card" style="padding:10px 12px"><input id="db-q" placeholder="🔍 Клиент, магазин" value="${esc(debtQ)}" style="margin:0"></div>
-    <div class="card" style="padding:4px 16px">${r.items.length ? r.items.map(debtRow).join("") : '<div class="empty">Долгов нет ✅</div>'}</div>
-    ${shopS.me.perms.includes("debts") && r.count ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="db-mass">＋ Массовое погашение</button></div>` : ""}`;
-  document.querySelectorAll("[data-df]").forEach(b => b.onclick = () => { debtFlt = b.dataset.df; shopDebts(); });
-  let t = null; $("db-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { debtQ = e.target.value.trim(); shopDebts().then(() => { const q = $("db-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 400); };
+    <div class="card" style="padding:10px 12px"><input id="db-q" placeholder="🔍 Клиент, магазин, № чека" value="${esc(debtQ)}" style="margin:0"></div>
+    ${!r.items.length ? `<div class="card empty">Долгов нет ✅</div>` : desk ? `<div class="dbr-list">${r.items.map(deskRow).join("")}</div>`
+      : `<div class="card" style="padding:4px 16px">${r.items.map(debtRow).join("")}</div>`}
+    ${pager}`;
+  $("db-body").innerHTML = desk ? `<div class="db-wrap"><div class="db-main">${main}</div>${side}</div>`
+    : main + (canPay && r.count ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="db-mass">＋ Массовое погашение</button></div>` : "");
+  if ($("db-stat")) $("db-stat").style.display = desk ? "none" : "";
+  document.querySelectorAll("[data-df]").forEach(b => b.onclick = () => { debtFlt = b.dataset.df; debtPage = 0; shopDebts(); });
+  document.querySelectorAll("[data-dsf]").forEach(b => b.onclick = () => { debtFlt = b.dataset.dsf; debtPage = 0; shopDebts(); });
+  document.querySelectorAll("[data-pg]").forEach(b => b.onclick = () => { debtPage = +b.dataset.pg; shopDebts().then(() => window.scrollTo(0, 0)); });
+  if ($("db-per")) $("db-per").onchange = e => { debtPer = +e.target.value; debtPage = 0; try { localStorage.setItem("radi_debt_per", debtPer); } catch (x) {} shopDebts(); };
+  let t = null; $("db-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { debtQ = e.target.value.trim(); debtPage = 0; shopDebts().then(() => { const q = $("db-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 400); };
   bindDebtRows(shopDebts);
-  if ($("db-mass")) $("db-mass").onclick = () => {  // клиент → все его долги одной оплатой (сначала самые старые)
+  document.querySelectorAll("[data-dpay]").forEach(b => b.onclick = e => { e.stopPropagation(); const d = r.items.find(x => x.sale_id === +b.dataset.dpay);
+    if (d) repaySheet({sale_id: d.sale_id, left: d.left, title: d.name || d.phone}, shopDebts); });
+  document.querySelectorAll("[data-dcl]").forEach(b => b.onclick = e => { e.stopPropagation(); openClient(+b.dataset.dcl); });
+  if ($("db-mass")) $("db-mass").onclick = async () => {  // клиент → все его долги одной оплатой (сначала самые старые)
+    let all; try { all = await cpost({action: "debts", filter: "open", limit: 500}); } catch (e) { return toast(e.message); }
     const by = {};
-    r.items.filter(x => x.state !== "paid").forEach(x => { const k = x.client_id; by[k] = by[k] || {client_id: k, title: x.name || x.phone, left: 0, n: 0}; by[k].left += x.left; by[k].n++; });
+    all.items.forEach(x => { const k = x.client_id; by[k] = by[k] || {client_id: k, title: x.name || x.phone, left: 0, n: 0}; by[k].left += x.left; by[k].n++; });
     invSheet(`<h3>＋ Массовое погашение</h3><div class="hint" style="margin:-6px 0 10px">Выберите клиента — оплата закроет его долги по порядку, начиная с самого старого.</div>
       <div style="max-height:55vh;overflow-y:auto">${Object.values(by).sort((a, b) => b.left - a.left).map(x => `<button class="card row-btn" data-mc="${x.client_id}" style="padding:12px 14px !important;margin-bottom:8px">
         <span class="rt"><b style="font-size:15px">${esc(x.title)}</b><span style="color:var(--hint)">${x.n} долг(а)</span></span><span class="ra" style="color:var(--red)">${sm(x.left)}</span></button>`).join("")}</div>
