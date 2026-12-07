@@ -572,3 +572,10 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   XUPING Bonus — пока как были (BILLZ). Выключить — снять галочку.
 - **Вид кабинета:** в XUPING Bonus (пробно, `/erptest?bot=main`) — строгий тёмный стиль (класс `html.xp` в `erp_testbot.PAGE`:
   чёрный фон, шрифт Inter как в RADI ERP, золотые акценты, монограмма вместо логотипа RADI; вместо слайдов — блок «Стать Silver» только у Bronza: `upgrade` / `upgrade_soon` из `config.SILVER_UPGRADE_*`). Розовый стиль — только тестовый бот (RADI).
+- **С декабря 2026 (после #330):** отдельной страницы для XUPING Bonus больше нет — клиент с пробным режимом видит **обычный
+  кабинет XUPING Bonus** (тот же дизайн, Канал, Квитанции, Новости), но цифры — из RADI ERP, компания XUPING:
+  `erp_testbot.trial_cabinet(uid)` → `/api/me` (`client.billz` / `client.erp` / статус), `/api/client_purchases`, `/api/client_debts`
+  (`webapp._erp_trial`). «Этот месяц» у таких клиентов открывает список покупок месяца: «🛍 Xarid / Покупка · дата · магазин · сумма»
+  (без товаров), возвраты — «↩️ Qaytarish / Возврат». «Спасибо за покупку» — сразу после продажи XUPING в RADI ERP
+  (`shop.create_sale` → `erp_testbot.trial_bot_uid` → `shop._notify_sale(uid, sid, co)`, баланс — по XUPING). Страница `/erptest?bot=main`
+  со строгим стилем осталась, но больше не открывается.

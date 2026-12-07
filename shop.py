@@ -832,6 +832,17 @@ def create_sale(uid: int, d: dict):
             c.execute("DELETE FROM shop_drafts WHERE id=?", (int(d["draft_id"]),))
     if settings()["client_live"] and bot_uid:
         _notify_sale(bot_uid, sid)
+    else:  # XUPING Bonus «пробно из ERP» (владелец включил клиенту): продажа XUPING — «спасибо за покупку» сразу
+        try:
+            import erp_testbot
+            with core.db() as c:
+                sco = c.execute("SELECT company_id FROM shop_sales WHERE id=?", (sid,)).fetchone()[0]
+            if sco == erp_testbot.XUPING_CO:
+                tuid = erp_testbot.trial_bot_uid(cid)
+                if tuid:
+                    _notify_sale(tuid, sid, erp_testbot.XUPING_CO)
+        except Exception:  # noqa: BLE001 — продажа уже сохранена
+            logging.exception("XUPING Bonus пробно: спасибо за покупку")
     try:  # тестовый бот «XUPING Bonus TEST» (данные ERP) — «спасибо за покупку» сразу
         import erp_testbot
         erp_testbot.notify_sale(sid)
@@ -1084,8 +1095,9 @@ def _money(v, lang) -> str:
     return f"{int(round(v or 0)):,}".replace(",", " ") + " " + i18n.t(lang, "currency")
 
 
-def _notify_sale(bot_uid: int, sid: int) -> None:
-    """«Спасибо за покупку» из ERP: сумма, начислено, баланс баллов, замороженный бонус."""
+def _notify_sale(bot_uid: int, sid: int, co: int = None) -> None:
+    """«Спасибо за покупку» из ERP: сумма, начислено, баланс баллов, замороженный бонус.
+    co — баланс только по этой компании (XUPING Bonus «пробно из ERP»)."""
     with core.db() as c:
         s = c.execute("SELECT * FROM shop_sales WHERE id=?", (sid,)).fetchone()
         cl = c.execute("SELECT * FROM clients WHERE user_id=?", (bot_uid,)).fetchone()
@@ -1093,7 +1105,12 @@ def _notify_sale(bot_uid: int, sid: int) -> None:
         return
     lang = i18n.lang_of(cl["lang"])
     name = core.client_first_name(dict(cl)) or {"uz": "Hurmatli mijoz", "ru": "Дорогой клиент", "en": "Dear customer"}[lang]
-    text = i18n.t(lang, "thanks_purchase", name=name, sum=_money(s["amount"], lang), bonus=_money(loyalty_balance(s["client_id"]), lang))
+    if co:
+        import erp_testbot
+        bal = erp_testbot.points(s["client_id"], co)
+    else:
+        bal = loyalty_balance(s["client_id"])
+    text = i18n.t(lang, "thanks_purchase", name=name, sum=_money(s["amount"] - (s["discount"] or 0) if co else s["amount"], lang), bonus=_money(bal, lang))
     extra = []
     if s["loyalty_amount"]:
         extra.append(i18n.t(lang, "erp_earned", sum=_money(s["loyalty_amount"], lang)))
