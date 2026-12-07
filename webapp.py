@@ -850,7 +850,8 @@ def api_client_channel(uid, data):
             return jsonify(ok=True, status="already", msg=i18n.t(lang, "channel_already"), link=core.channel_open_url(chat))
     except Exception:  # noqa: BLE001 — не смогли проверить, продолжаем
         pass
-    stats = erp.sync_client(uid, True) if erp.enabled() else {}
+    trial = _erp_trial(uid)  # XUPING Bonus «пробно из ERP» — покупки из RADI ERP
+    stats = {"purchases": trial["purchases"]} if trial else erp.sync_client(uid, True) if erp.enabled() else {}
     if float((stats or {}).get("purchases") or 0) < getattr(config, "CLIENT_CHANNEL_MIN_PURCHASES", 1):
         return jsonify(ok=False, status="no_purchase", msg=i18n.t(lang, "channel_no_purchase"))
     link = core.channel_link_get(uid, chat)
@@ -1105,7 +1106,12 @@ def api_erptest_me():
     uid, main = erp_testbot.check_any((request.get_json(silent=True) or {}).get("initData") or "")
     if not uid:
         return jsonify(ok=False, msg="Откройте через бот"), 403
-    return jsonify(erp_testbot.me_data(uid, main))
+    res = erp_testbot.me_data(uid, main)
+    if main and res.get("linked"):  # XUPING Bonus «пробно из ERP»: как в кабинете XUPING Bonus — фото, Канал, Квитанции, Новости
+        lang = i18n.lang_of((core.get_client(uid) or {}).get("lang"))
+        res.update(uid=uid, ava_v=ava_version(uid), receipts=receipts.count_for_client(uid), news=core.news_list(10, lang),
+                   channel=i18n.t(lang, "btn_channel") if _channel_on() else "")
+    return jsonify(res)
 
 
 @app.post("/api/shop/clients")
@@ -6113,6 +6119,7 @@ function brandSheet() {
 async function load(fresh = false) {
   try {
     data = await api("/api/me", fresh ? {fresh: true} : {});
+    if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
