@@ -1104,6 +1104,14 @@ def api_shop_clients(uid, data):
         if not shop.can(uid, "bonus_edit"):
             return jsonify(ok=False, msg="Исправлять бонусы может только владелец."), 403
         return jsonify(ok=True, **bonus_fix.client_plan(int(data.get("id") or 0)))
+    if a in ("bfix_all", "bfix_all_run"):  # ERP → Бонусы → «Разобрать все продажи по заметкам BILLZ»
+        import bonus_fix
+        if not shop.can(uid, "bonus_edit"):
+            return jsonify(ok=False, msg="Исправлять бонусы может только владелец."), 403
+        if a == "bfix_all":
+            return jsonify(ok=True, **bonus_fix.all_plan())
+        ok, msg = bonus_fix.all_run(uid, data.get("picks") or [])
+        return jsonify(ok=ok, msg=msg)
     if a == "bfix_run":
         import bonus_fix
         ok, msg = bonus_fix.client_run(uid, int(data.get("id") or 0), data.get("picks") or [])
@@ -2837,6 +2845,10 @@ PAGE = r"""<!doctype html>
   /* мобильное приложение: без выделения и копирования текста */
   html.app body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   html.app input, html.app textarea { -webkit-user-select: text; user-select: text; }
+  /* на компьютере в ERP текст выделяется и копируется мышкой (имя, телефон, договор, заметки, таблицы); кнопки и меню — нет */
+  html.app body.erp-desk { -webkit-user-select: text; user-select: text; }
+  html.app body.erp-desk button, html.app body.erp-desk .seg, html.app body.erp-desk #erp-side, html.app body.erp-desk .ds-g { -webkit-user-select: none; user-select: none; }
+  html.app body.erp-desk .tbl td, html.app body.erp-desk .tbl th, html.app body.erp-desk .sale, html.app body.erp-desk .tx, html.app body.erp-desk .ch-det { -webkit-user-select: text; user-select: text; }
   .app-only { display: none; }
   html.app .app-only { display: block; }
   /* нижнее меню */
@@ -4187,6 +4199,14 @@ function appUpdatePrompt() {
     ok => { if (ok) { try { window.RadiApp.openExternal(url); } catch (e) { location.href = url; } } });
 }
 
+/* выделили текст мышкой (чтобы скопировать) — это не нажатие: строка не открывается / не закрывается */
+let selDown = null;
+document.addEventListener("mousedown", e => { selDown = [e.clientX, e.clientY]; }, true);
+document.addEventListener("click", e => {
+  const moved = selDown && Math.hypot(e.clientX - selDown[0], e.clientY - selDown[1]) > 4;
+  const sel = window.getSelection && String(window.getSelection() || "");
+  if ((moved || e.detail > 1) && sel && sel.trim() && !e.target.closest("button, a, input, select, textarea, label")) { e.stopPropagation(); e.preventDefault(); }
+}, true);
 if (IS_APP) {
   document.documentElement.classList.add("app");
   window.appBack = radiBack;
@@ -7557,7 +7577,7 @@ function shopList() {
   document.querySelectorAll("[data-txdel]").forEach(b => b.onclick = e => { e.stopPropagation(); saleDelete(+b.dataset.txdel, +b.dataset.am, () => { shopOpenTx = null; if (shopTab === "list") shopList(); }); });
 }
 /* --- меню «Все модули» (как в BILLZ) --- */
-let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debtQ = "", cliQ = "", cliTab = "dash";
+let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debtQ = "", cliQ = "", cliTab = "dash", cliPayF = "";
 const DEBT_PER = [20, 50, 100];
 let debtPage = 0, debtPer = (() => { try { return DEBT_PER.includes(+localStorage.getItem("radi_debt_per")) ? +localStorage.getItem("radi_debt_per") : 20; } catch (e) { return 20; } })();
 const MOD_SOON = "скоро";
@@ -7608,7 +7628,7 @@ function menuBack() {
   renderShop(); window.scrollTo(0, 0);
 }
 const cpost = body => api("/api/shop/clients", body);
-const openClient = id => { shopSubPrev = shopSub; shopSub = "client"; shopCid = id; cliTab = "dash"; renderShop(); window.scrollTo(0, 0); };
+const openClient = id => { shopSubPrev = shopSub; shopSub = "client"; shopCid = id; cliTab = "dash"; cliPayF = ""; renderShop(); window.scrollTo(0, 0); };
 /* --- Компании (только владелец): список → страница компании: BILLZ, филиалы, сотрудники из RADI TEAM с доступами --- */
 let shopCoPage = null;
 function shopCompanies() {
@@ -7873,7 +7893,12 @@ async function shopClient() {
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
   if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}</div>`;
   if (cliTab === "hist") {
-    const H = c.history || [], key = h => h.src + ":" + h.id;
+    const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
+    const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
+    if (cliPayF && !allPay.includes(cliPayF)) cliPayF = "";
+    const H = (c.history || []).filter(h => !cliPayF || payT(h).includes(cliPayF)), key = h => h.src + ":" + h.id;
+    const payChips = allPay.length > 1 ? `<div class="chips" id="ch-payf">
+      ${["", ...allPay].map(t => `<button class="${cliPayF === t ? "on" : ""}" data-chpay="${esc(t)}">${t ? esc(t) : "Все оплаты"}</button>`).join("")}</div>` : "";
     const typ = h => h.status === "return" ? "Возврат" : h.status === "exchange" ? "Обмен" : "Продажа";
     const amt = h => `<b style="${h.status === "return" ? "color:var(--red)" : ""}">${h.status === "return" ? "−" : ""}${sm(h.amount)}</b>`;
     const tag = h => h.src !== "erp" ? '<span class="pill" style="font-size:11px;padding:2px 7px">BILLZ</span>' : "";
@@ -7891,15 +7916,16 @@ async function shopClient() {
     const sum = `<div class="cc-grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">${tile("Покупок", c.count)}${tile("На сумму", sm(c.total) + " UZS")}
       ${tile("Возвратов", c.returns && c.returns.n ? c.returns.n : "нет", {sub: c.returns && c.returns.n ? "на " + sm(c.returns.sum) + " UZS" : "", color: c.returns && c.returns.n ? "var(--red)" : ""})}</div>
       ${c.billz_n ? `<div class="hint" style="font-size:12.5px;margin:-4px 4px 10px">Покупки с меткой BILLZ — из BILLZ, ещё не перенесены в ERP.</div>` : ""}`;
-    body = sum + (!H.length ? '<div class="card empty">Покупок пока нет</div>' : isDesk()
-      ? `<div class="card dk-wrap"><table class="dk-tbl ch-tbl"><thead><tr><th>Дата</th><th>№</th><th>Магазин</th><th>Продавец</th><th>Товары</th><th class="r">Сумма</th></tr></thead>
+    body = sum + payChips + (!H.length ? `<div class="card empty">${cliPayF ? "Покупок с оплатой «" + esc(cliPayF) + "» нет" : "Покупок пока нет"}</div>` : isDesk()
+      ? `<div class="card dk-wrap"><table class="dk-tbl ch-tbl"><thead><tr><th>Дата</th><th>№</th><th>Магазин</th><th>Продавец</th><th>Оплата</th><th>Товары</th><th class="r">Сумма</th></tr></thead>
         <tbody>${H.map(h => `<tr data-ch="${esc(key(h))}" class="${cliOpenH === key(h) ? "on" : ""}"><td style="white-space:nowrap">${h.date} <span class="hint">${h.time}</span></td>
-          <td style="white-space:nowrap">${typ(h)} ${esc(String(h.id))} ${tag(h)}</td><td>${esc(h.point || "—")}</td><td>${esc(h.seller || "—")}</td>
+          <td style="white-space:nowrap">${typ(h)} ${esc(String(h.id))} ${tag(h)}</td><td>${esc(h.point || "—")}</td><td>${esc(h.seller || "—")}</td><td>${esc(payT(h).join(", ") || "—")}</td>
           <td class="hint">${h.items.length ? esc(h.items.map(i => i.name).join(", ")).slice(0, 80) : h.units ? sm(h.units) + " ед." : "—"}</td><td class="r">${amt(h)}</td></tr>
-          ${cliOpenH === key(h) ? `<tr class="ch-open"><td colspan="6">${det(h)}</td></tr>` : ""}`).join("")}</tbody></table></div>`
+          ${cliOpenH === key(h) ? `<tr class="ch-open"><td colspan="7">${det(h)}</td></tr>` : ""}`).join("")}</tbody></table></div>`
       : `<div class="card" style="padding:4px 16px">${H.map(h => `<div class="tx" data-ch="${esc(key(h))}">
         <div class="inv-top"><span class="tx-a" style="${h.status === "return" ? "color:var(--red)" : ""}">${typ(h)} №${esc(String(h.id))} ${tag(h)}</span>${amt(h)}</div>
         <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13px">${h.date} ${h.time}</span><span class="hint" style="font-size:12.5px">${esc(h.point || "")}</span></div>
+        ${payT(h).length ? `<div class="hint" style="font-size:12.5px;margin-top:2px">💳 ${esc(payT(h).join(", "))}</div>` : ""}
         ${cliOpenH === key(h) ? det(h) : ""}</div>`).join("")}</div>`);
   }
   if (cliTab === "notes") body = `<div class="card"><textarea id="cn-text" rows="3" maxlength="1000" placeholder="Новая заметка: размер 17, любит серебро, звонить после 18:00" style="margin:0 0 10px"></textarea>
@@ -7956,6 +7982,7 @@ async function shopClient() {
   document.querySelectorAll("[data-cfc]").forEach(b => b.onclick = () => tg.showConfirm(`Отменить замороженный бонус ${sm(+b.dataset.am)}? Клиент его не получит.`, ok => ok &&
     cpost({action: "frozen", bonus_id: +b.dataset.cfc, op: "cancel"}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message))));
   document.querySelectorAll("[data-sdel]").forEach(b => b.onclick = e => { e.stopPropagation(); saleDelete(+b.dataset.sdel, +b.dataset.am, shopClient); });
+  document.querySelectorAll("[data-chpay]").forEach(b => b.onclick = () => { cliPayF = b.dataset.chpay; cliOpenH = null; shopClient(); });
   document.querySelectorAll("[data-ch]").forEach(b => b.onclick = e => { if (e.target.closest("button")) return; cliOpenH = cliOpenH === b.dataset.ch ? null : b.dataset.ch; shopClient(); });
   if ($("cc-repay")) $("cc-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt, title: c.name || c.phone}, shopClient);
   bindDebtRows(shopClient);
@@ -7976,7 +8003,7 @@ async function bfixSheet(c) {
     <div class="hint" style="font-size:12.5px;margin-bottom:8px">Все рассрочки клиента: сообщения из группы и продажи с оплатой рассрочкой. «omagan» — 29% из баллов в замороженный по договору. Сразу ничего не меняется.</div>
     ${it.length ? it.map(x => `<div class="sale"><div class="inv-top"><b>${x.contract ? "Договор " + esc(x.contract) : "Продажа №" + x.sale_id}</b><b>${sm(x.total)}</b></div>
       <div class="pmeta"><span>${esc(x.date || "")} · ${x.src}${x.sale_id ? " · продажа №" + x.sale_id : ""}</span>
-        <span style="color:${ST[x.status][1]};font-weight:600">${ST[x.status][0]}${x.status === "freeze" || x.status === "done" ? " " + sm(x.frozen) : ""}</span></div>
+        <span style="color:${ST[x.status][1]};font-weight:600">${x.why ? esc(x.why) : ST[x.status][0]}${x.status === "freeze" || x.status === "done" ? " " + sm(x.frozen) : ""}</span></div>
       ${x.status === "ask" ? `<label class="chk" style="margin:6px 0 0"><input type="checkbox" data-bfk="${esc(x.key)}">заморозить ${sm(x.frozen)} (29%)</label>` : ""}</div>`).join("")
       : `<div class="empty">Рассрочек у клиента не нашёл</div>`}
     <div class="kv" style="margin-top:8px"><span>Баллы сейчас</span><b>${sm(r.balance)}</b></div>
@@ -8306,7 +8333,8 @@ function shopDrafts() {
 /* --- замороженные бонусы --- */
 function shopBonus() {
   const list = shopS.bonuses || [], now = new Date().toISOString().slice(0, 10);
-  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за рассрочку (Uzum Nasiya, Iman, Variant, Anor Bank), срок — 210 дней. Размораживаете только вы и только после срока: бонус перейдёт в активные баллы, клиенту придёт сообщение.</div>
+  const canB = shopS.me.perms.includes("bonus_edit");
+  $("shop-body").innerHTML = (canB ? `<button class="btn btn-main" style="width:100%;margin-bottom:12px" id="bf-all">🧊 Разобрать все продажи по заметкам BILLZ</button>` : "") + `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за рассрочку (Uzum Nasiya, Iman, Variant, Anor Bank), срок — 210 дней. Размораживаете только вы и только после срока: бонус перейдёт в активные баллы, клиенту придёт сообщение.</div>
     ${list.length && isDesk() ? `</div><div class="card tbl-w"><table class="tbl"><thead><tr><th>Клиент</th><th>Телефон</th><th>Договор</th><th>Продажа</th><th class="num">Бонус</th><th>Срок</th><th></th></tr></thead><tbody>
       ${list.map(b => { const due = b.unfreeze_at.slice(0, 10) <= now, dd = b.unfreeze_at.slice(0, 10).split("-").reverse().join(".");
         return `<tr><td><b>${esc(b.name || "—")}</b></td><td class="nw">${esc(b.phone || "")}</td><td class="nw">${esc(b.contract || "—")}</td><td class="nw">${b.sale_id ? "#" + b.sale_id : "—"}</td>
@@ -8317,8 +8345,45 @@ function shopBonus() {
       ${b.contract ? `<div class="hint" style="font-size:12.5px">договор ${esc(b.contract)}</div>` : ""}
       ${due ? `<button class="btn btn-main btn-sm" style="margin-top:6px" data-unf="${b.id}">🔓 Разморозить</button>` : `<button class="btn btn-soft btn-sm" style="margin-top:6px;opacity:.55;cursor:not-allowed" disabled>🔒 Разморозить с ${b.unfreeze_at.slice(0, 10).split("-").reverse().join(".")}</button>`}</div>`; }).join("")
     : `<div class="empty">Замороженных бонусов нет</div>`}</div>`;
+  if ($("bf-all")) $("bf-all").onclick = bfixAll;
   document.querySelectorAll("[data-unf]").forEach(b => b.onclick = () => tg.showConfirm("Клиент закрыл рассрочку? Разморозить бонус и перевести в баллы?", ok => ok &&
     api("/api/shop/unfreeze", {id: +b.dataset.unf}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message))));
+}
+/* ERP → Бонусы → «Разобрать все»: все рассрочки всех клиентов одной таблицей (договор и «omagan / oldi» — из сообщений группы и заметок BILLZ) */
+async function bfixAll() {
+  $("shop-body").innerHTML = `<div class="card empty">Собираю рассрочки всех клиентов…</div>`;
+  let r; try { r = await cpost({action: "bfix_all"}); } catch (e) { toast(e.message); return shopBonus(); }
+  if (shopSub !== "bonus") return;
+  const ST = {freeze: ["❄️ заморозить", "grn"], ask: ["❓ нет «omagan / oldi» — решите", ""], oldi: ["бонус уже получил", ""], other: ["не Uzum — пока пропуск", ""], done: ["✔️ уже разложено", ""]};
+  const t = r.total, rows = r.rows || [];
+  let flt = "freeze";
+  const draw = () => {
+    const list = rows.filter(x => flt === "all" || x.status === flt);
+    $("bfa-body").innerHTML = list.length ? `<div class="card tbl-w"><table class="tbl"><thead><tr><th>Клиент</th><th>Телефон</th><th>Договор</th><th>Дата</th><th>Откуда</th><th class="num">Сумма</th><th class="num">В замороженный</th><th>Что сделаю</th></tr></thead><tbody>
+      ${list.map(x => `<tr><td><b>${esc(x.name || "—")}</b></td><td class="nw">${esc(x.phone)}</td><td class="nw">${esc(x.contract || "—")}</td><td class="nw">${esc(x.date || "")}</td><td class="nw hint">${esc(x.src)}</td>
+        <td class="num">${sm(x.total)}</td><td class="num"><b>${x.status === "freeze" || x.status === "ask" || x.status === "done" ? sm(x.frozen) : "—"}</b></td>
+        <td>${x.status === "ask" ? `<label class="chk" style="margin:0"><input type="checkbox" data-bfa="${x.client_id}:${esc(x.key)}">заморозить</label>` : `<span class="${ST[x.status][1]}">${x.why ? esc(x.why) : ST[x.status][0]}</span>`}${x.short ? ' <span class="red">· мало баллов</span>' : ""}</td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="card empty">Здесь пусто</div>`;
+    document.querySelectorAll("[data-bff]").forEach(b => b.classList.toggle("on", b.dataset.bff === flt));
+  };
+  $("shop-body").innerHTML = `<button class="btn btn-soft" style="margin-bottom:12px" id="bfa-back">‹ Назад к бонусам</button>
+    <div class="card"><div class="hint" style="font-size:12.5px">Все продажи с рассрочкой. Договор и «omagan / oldi» — из сообщений группы и из заметки BILLZ.
+      «omagan» — 29% из баллов в замороженный по договору. Сразу ничего не меняется.</div>
+      <div class="kv"><span>❄️ Заморозить</span><b>${t.freeze} · ${sm(t.sum)} UZS</b></div>${t.short ? `<div class="kv"><span>из них мало баллов (пропущу)</span><b class="red">${t.short}</b></div>` : ""}
+      <div class="kv"><span>❓ Решить самому</span><b>${t.ask}</b></div><div class="kv"><span>Бонус уже получил / пропуск (не Uzum, dumi bor)</span><b>${t.oldi} / ${t.other}</b></div>
+      <div class="kv"><span>✔️ Уже разложено</span><b>${t.done}</b></div>
+      <button class="btn btn-main" style="width:100%;margin-top:10px" id="bfa-run">✅ Разложить все (${t.freeze}${t.ask ? " + отмеченные" : ""})</button></div>
+    <div class="chips"><button data-bff="freeze">❄️ Заморозить · ${t.freeze}</button><button data-bff="ask">❓ Решить · ${t.ask}</button><button data-bff="oldi">Получил · ${t.oldi}</button><button data-bff="other">Пропуск · ${t.other}</button><button data-bff="done">Разложено · ${t.done}</button><button data-bff="all">Все · ${rows.length}</button></div>
+    <div id="bfa-body"></div>`;
+  const picked = new Set();
+  document.querySelectorAll("[data-bff]").forEach(b => b.onclick = () => { flt = b.dataset.bff; draw(); bindPick(); });
+  const bindPick = () => document.querySelectorAll("[data-bfa]").forEach(i => { i.checked = picked.has(i.dataset.bfa); i.onchange = () => i.checked ? picked.add(i.dataset.bfa) : picked.delete(i.dataset.bfa); });
+  draw(); bindPick();
+  $("bfa-back").onclick = shopBonus;
+  $("bfa-run").onclick = () => tg.showConfirm(`Разложить ${t.freeze + picked.size} договоров в замороженный?`, async ok => {
+    if (!ok) return;
+    $("bfa-run").disabled = true; $("bfa-run").textContent = "Раскладываю…";
+    try { const res = await cpost({action: "bfix_all_run", picks: [...picked]}); toast(res.msg); await loadShop(); bfixAll(); } catch (e) { toast(e.message); $("bfa-run").disabled = false; } });
 }
 /* --- настройки --- */
 /* --- профиль (кружок сверху): имя, компания, магазин; сменить магазин / компанию, настройки, помощь, выйти --- */
