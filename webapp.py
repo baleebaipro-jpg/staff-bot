@@ -1659,8 +1659,7 @@ def api_rest(uid, data):
     if data.get("action") == "undo":
         ok, msg = core.rest_undo(int(data.get("id") or 0))
     else:
-        ok, msg = core.rest_add(int(data.get("user_id") or 0), str(data.get("day") or ""),
-                                data.get("amount"), bool(data.get("save_default")))
+        ok, msg = core.rest_add(int(data.get("user_id") or 0), str(data.get("day") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -4607,28 +4606,25 @@ function kpiSettings(e) {
   $("kpi-newtype").onclick = () => kpiTypeSheet(e, null);
   document.querySelectorAll("[data-ktype]").forEach(b => b.onclick = () => kpiTypeSheet(e, k.types.find(t => t.id === +b.dataset.ktype)));
 }
-/* Отдых сотрудника: отметка = бонус за день + счётчик месяца */
+/* Отдых сотрудника: только отметка дня, для учёта за месяц */
 function restSheet(e) {
   const list = e.rests || [], dmy = d => String(d).split("-").reverse().join(".");
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   invSheet(`<h3>🌴 Отдых — ${esc(e.name)}</h3>
-    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Отметка добавляется как бонус в прибыль за этот день. В этом месяце отдыхов: <b>${list.length}</b></div>
+    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Отмечаем день отдыха для учёта. Бонус и прибыль не меняются. В этом месяце отдыхов: <b>${list.length}</b></div>
     <div class="f-lbl">Дата</div><input type="date" id="rs-day" value="${today}" max="${today}">
-    <div class="f-lbl">Бонус за отдых, сум</div><input id="rs-sum" inputmode="numeric" value="${e.rest_default || ""}" placeholder="например 100 000">
-    <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0 10px"><input type="checkbox" id="rs-save" checked style="width:auto"> запомнить сумму для следующих отметок</label>
     ${sheetBtns("Отметить отдых")}
-    ${list.length ? `<div class="f-lbl" style="margin-top:14px">Отдыхи за этот месяц</div>` + list.map(x => `<div class="prow" style="justify-content:space-between"><span>🌴 ${dmy(x.day)} · +${money0(x.amount, "сум")}</span><button class="btn btn-soft btn-sm" data-restdel="${x.id}">Отменить</button></div>`).join("") : ""}`);
+    ${list.length ? `<div class="f-lbl" style="margin-top:14px">Отдыхи за этот месяц</div>` + list.map(x => `<div class="prow" style="justify-content:space-between"><span>🌴 ${dmy(x.day)}</span><button class="btn btn-soft btn-sm" data-restdel="${x.id}">Снять</button></div>`).join("") : ""}`);
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = async () => {
-    try { const r = await api("/api/rest", {action: "mark", user_id: e.id, day: $("rs-day").value, amount: $("rs-sum").value, save_default: $("rs-save").checked});
+    try { const r = await api("/api/rest", {action: "mark", user_id: e.id, day: $("rs-day").value});
       toast(r.msg); if (r.ok) { invSheetClose(); load(); } }
     catch (err) { toast(err.message); }
   };
-  document.querySelectorAll("[data-restdel]").forEach(b => b.onclick = () => tg.showConfirm("Отменить отдых и убрать бонус за него?", async ok => {
-    if (!ok) return;
+  document.querySelectorAll("[data-restdel]").forEach(b => b.onclick = async () => {
     try { const r = await api("/api/rest", {action: "undo", id: +b.dataset.restdel}); toast(r.msg); invSheetClose(); load(); }
     catch (err) { toast(err.message); }
-  }));
+  });
 }
 /* Должность сотрудника */
 const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Лидер менеджер": "👑", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
