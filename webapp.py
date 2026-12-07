@@ -1097,7 +1097,8 @@ def api_shop_clients(uid, data):
         return bad
     a = data.get("action") or "list"
     if a == "list":
-        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine"))))
+        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine")),
+                                   flt=data.get("flt") if isinstance(data.get("flt"), dict) else None))
     if a == "get":
         r = ec.client(uid, int(data.get("id") or 0))
         return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
@@ -3474,6 +3475,34 @@ PAGE = r"""<!doctype html>
   .cl-cards { display: grid; gap: 10px; }
   .cl-card { margin: 0 !important; padding: 14px 16px !important; cursor: pointer; }
   .cl-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  /* «Все клиенты»: пометки статуса и компании, фильтр */
+  .cl-bds { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+  .cl-bds:empty { display: none; }
+  .cl-bd { display: inline-block; font-size: 11px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 99px; letter-spacing: .02em;
+    vertical-align: 2px; white-space: nowrap; background: rgba(127,127,140,.14); color: var(--hint); }
+  td .cl-bd { margin-left: 4px; }
+  .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
+  .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
+  .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
+  .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
+  body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
+  body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
+  .cl-srch { display: flex; gap: 8px; align-items: center; }
+  .cl-srch input { flex: 1; min-width: 0; }
+  .cl-fbtn { position: relative; flex: none; width: 46px; height: 46px; border-radius: 14px; border: 0; display: grid; place-items: center;
+    background: var(--card2, rgba(127,127,140,.12)); color: var(--text); }
+  .cl-fbtn.on { background: var(--blue, #7c3aed); color: #fff; }
+  .cl-fbtn i { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; border-radius: 9px; background: #ef4444; color: #fff;
+    font: 700 11px/18px system-ui; font-style: normal; padding: 0 4px; }
+  .cl-fsum { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+  .cl-fsum span { font-size: 12.5px; padding: 5px 10px; border-radius: 99px; background: rgba(var(--ebr, 124,58,237),.12); color: var(--blue-t, #7c3aed); font-weight: 600; }
+  .cl-fsum button { border: 0; background: none; color: var(--red, #ef4444); font-weight: 700; font-size: 12.5px; padding: 5px 4px; }
+  .cf-l { font-size: 12.5px; font-weight: 700; color: var(--hint); text-transform: uppercase; letter-spacing: .04em; margin: 14px 2px 7px; }
+  .cf-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+  .cf-chips button { border: 1px solid var(--line); background: transparent; color: var(--text); border-radius: 99px; padding: 8px 13px; font-size: 13.5px; font-weight: 600; }
+  .cf-chips button.on { background: var(--blue, #7c3aed); border-color: var(--blue, #7c3aed); color: #fff; }
+  .cf-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cf-2 input, #cf-mgr { margin: 0; width: 100%; }
   .cl-pills .pill { margin: 0; }
   .pill.cl-dt, body.erp-ui #view-shop .pill.cl-dt { color: var(--red) !important; }
 
@@ -7985,28 +8014,80 @@ async function shopCompanyPage() {
       staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
 }
 /* --- все клиенты --- */
-let cliMine = false;
+let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: []};
+const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
+const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
+                  ["365", "Не покупали год+"], ["never", "Без покупок"]];
+const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
+  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("");
+function cliFList() {  // выбранные условия — короткими подписями
+  const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
+  if ((f.tier || []).length) out.push(f.tier.map(t => (CLI_TIERS.find(x => x[0] === t) || [, t])[1]).join(", "));
+  if (f.co) out.push((cliFacets.companies.find(c => String(c.id) === String(f.co)) || {}).title || "Компания");
+  if (f.manager) out.push(f.manager === "none" ? "Без менеджера" : "Менеджер: " + ((cliFacets.managers.find(m => String(m.id) === String(f.manager)) || {}).name || ""));
+  if (f.n_min || f.n_max) out.push("Покупок " + (f.n_min ? "от " + f.n_min + " " : "") + (f.n_max ? "до " + f.n_max : ""));
+  if (f.sum_min || f.sum_max) out.push("Сумма " + (f.sum_min ? "от " + fmt(f.sum_min) + " " : "") + (f.sum_max ? "до " + fmt(f.sum_max) : ""));
+  if (f.debt) out.push(f.debt === "yes" ? "Есть долг" : "Без долга");
+  if (f.last) out.push((CLI_LAST.find(x => x[0] === f.last) || [, ""])[1]);
+  if (f.bday) out.push("День рождения в этом месяце");
+  return out;
+}
+function cliFilterSheet() {
+  const f = JSON.parse(JSON.stringify(cliF)); f.tier = f.tier || [];
+  const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
+  const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
+  invSheet(`<h3>Фильтр клиентов</h3>
+    <div class="cf-l">Статус</div>${chips("tier", CLI_TIERS, f.tier)}
+    ${cliFacets.companies.length > 1 ? `<div class="cf-l">Компания (где покупал)</div>${chips("co", [["", "Все"], ...cliFacets.companies.map(c => [String(c.id), c.title])], f.co)}` : ""}
+    <div class="cf-l">Менеджер</div><select id="cf-mgr"><option value="">Все</option><option value="none" ${f.manager === "none" ? "selected" : ""}>Без менеджера</option>
+      ${cliFacets.managers.map(m => `<option value="${m.id}" ${String(f.manager) === String(m.id) ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>
+    <div class="cf-l">Количество покупок</div><div class="cf-2">${inp("n_min", "от")}${inp("n_max", "до")}</div>
+    <div class="cf-l">Сумма покупок, UZS</div><div class="cf-2">${inp("sum_min", "от")}${inp("sum_max", "до")}</div>
+    <div class="cf-l">Долг</div>${chips("debt", [["", "Все"], ["yes", "Есть долг"], ["no", "Без долга"]], f.debt)}
+    <div class="cf-l">Последняя покупка</div>${chips("last", CLI_LAST, f.last)}
+    <div class="cf-l">День рождения</div>${chips("bday", [["", "Любой"], ["1", "В этом месяце"]], f.bday ? "1" : "")}
+    <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:10px;margin-top:16px"><button class="btn btn-soft" id="cf-reset">Сбросить</button><button class="btn btn-main" id="cf-go">Показать</button></div>`);
+  document.querySelectorAll(".cf-chips button").forEach(b => b.onclick = () => {
+    const k = b.parentElement.dataset.f, v = b.dataset.v;
+    if (k === "tier") { b.classList.toggle("on"); f.tier = [...b.parentElement.querySelectorAll(".on")].map(x => x.dataset.v); return; }
+    b.parentElement.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); f[k] = v;
+  });
+  ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => $("cf-" + k).oninput = e => {
+    const d = e.target.value.replace(/\D/g, ""); e.target.value = k.startsWith("sum") && d ? (+d).toLocaleString("ru-RU") : d; });
+  $("cf-reset").onclick = () => { cliF = {}; invSheetClose(); shopClients(); };
+  $("cf-go").onclick = () => {
+    ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, ""));
+    f.manager = $("cf-mgr").value; f.bday = f.bday === "1" || f.bday === true;
+    const nf = {}; Object.keys(f).forEach(k => { const v = f[k]; if (Array.isArray(v) ? v.length : v) nf[k] = v; });
+    cliF = nf; invSheetClose(); shopClients();
+  };
+}
 let cliSeq = 0, cliOpenH = null;
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
   const typing = !more && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
   const my = ++cliSeq;
-  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0"></div>
+  const fl = cliFList();
+  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
+      <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button></div>
+      ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
     <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
-  let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
+  let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
+  cliFacets = {managers: r.managers || [], companies: r.companies || []};
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
   const pills = x => (x.points ? `<span class="pill cl-pt">Баллы ${sm(x.points)}</span>` : "") + (x.debt ? `<span class="pill cl-dt">Долг ${sm(x.debt)}</span>` : "");
   const tags = l => (l || []).map(t => `<span class="tag">${esc(t)}</span>`).join("") || "—";
-  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td><b>${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b></td><td class="nw">${esc(x.phone)}</td>
+  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td class="nw"><b>${esc(x.name || "Без имени")}</b>${cliBadges(x)}</td><td class="nw">${esc(x.phone)}</td>
       <td>${tags(x.groups)}</td><td>${tags(x.tags)}</td><td class="nw">${x.gender || "—"}</td>
       <td class="num">${x.count ? sm(x.total) + " UZS" : "—"}</td><td class="nw">${x.last || "—"}</td><td class="nw">${x.birth || "—"}</td><td class="nw">${x.reg || "—"}</td>
       <td class="nw">${esc(x.shop || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.points ? sm(x.points) : "—"}</td>
       <td class="num${x.debt ? " red" : ""}">${x.debt ? sm(x.debt) : "—"}</td><td class="nw">${esc(x.manager || "—")}</td></tr>`).join("")
-    : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+    : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+      <div class="cl-bds">${cliBadges(x)}</div>
       <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
       ${x.manager && !cliMine ? `<div class="hint" style="font-size:12.5px;margin-top:3px">Менеджер: ${esc(x.manager)}</div>` : ""}
@@ -8024,6 +8105,8 @@ async function shopClients(more) {
   if (!more) {
     let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim(); shopClients(); }, 300); };
     if ($("cl-new")) $("cl-new").onclick = () => clientForm(null);
+    if ($("cl-flt")) $("cl-flt").onclick = cliFilterSheet;
+    if ($("cl-fx")) $("cl-fx").onclick = () => { cliF = {}; shopClients(); };
   }
 }
 /* Дата рождения — колёсики как на iPhone: день · месяц · год */
