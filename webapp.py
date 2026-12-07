@@ -3390,6 +3390,34 @@ PAGE = r"""<!doctype html>
   .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
   #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
     background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
+  /* переход RADI ERP ↔ RADI Team: без заставки с логотипом — экран уходит вглубь, фиолетовое свечение, кабинет проявляется */
+  #xfade { position: fixed; inset: 0; z-index: 130; pointer-events: none; opacity: 0; transition: opacity .5s cubic-bezier(.4,0,.2,1);
+    background: radial-gradient(520px 420px at 85% 0%, rgba(124,58,237,.42), transparent 70%),
+                radial-gradient(460px 380px at 0% 100%, rgba(91,33,182,.32), transparent 70%), #06050c; overflow: hidden; }
+  #xfade.on { opacity: 1; pointer-events: auto; }
+  #xfade.to-light { background: #f5f5f7; } #xfade.to-dark { background: #000; }
+  .xf-orb { position: absolute; left: 50%; top: 50%; width: 90px; height: 90px; margin: -45px 0 0 -45px; border-radius: 50%; opacity: 0;
+    background: radial-gradient(circle, rgba(221,214,254,.95) 0%, rgba(167,139,250,.65) 28%, rgba(124,58,237,.25) 52%, transparent 72%); }
+  #xfade.on .xf-orb { animation: xfBloom 1s cubic-bezier(.2,.8,.2,1) .05s both; }
+  #xfade.to-light .xf-orb, #xfade.to-dark .xf-orb { background: radial-gradient(circle, rgba(167,139,250,.55), rgba(124,58,237,.18) 45%, transparent 70%); }
+  @keyframes xfBloom { 0% { opacity: 0; transform: scale(.2); } 45% { opacity: 1; } 100% { opacity: 0; transform: scale(9); } }
+  body.xf-out > *:not(#xfade):not(#splash) { transform: scale(.94); filter: blur(6px); opacity: .5; transform-origin: 50% 40%;
+    transition: transform .55s cubic-bezier(.4,0,.2,1), filter .55s ease, opacity .55s ease; }
+  #splash.tm-sp { transition: opacity .7s cubic-bezier(.4,0,.2,1), visibility .7s, transform .7s cubic-bezier(.4,0,.2,1); }
+  #splash.tm-sp.out { transform: scale(1.06); }
+  #splash.tm-sp .xf-orb { opacity: .9; animation: xfBreath 1.6s ease-in-out infinite; }
+  #splash.erp-sp.xf-quick { background: #f5f5f7; transition: opacity .6s cubic-bezier(.4,0,.2,1), visibility .6s; }
+  #splash.erp-sp.xf-quick.xf-dark { background: #000; }
+  #splash.erp-sp.xf-quick.out { transform: none; }
+  @keyframes xfBreath { 0%, 100% { transform: scale(.9); opacity: .55; } 50% { transform: scale(1.35); opacity: 1; } }
+  body.xf-in #brand, body.xf-in [id^="view-"]:not(.hidden) > *, body.xf-in #shop-body > *, body.xf-in .sh-top {
+    animation: xfRise .8s cubic-bezier(.16,1,.3,1) both; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(2), body.xf-in #shop-body > :nth-child(2) { animation-delay: .06s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(3), body.xf-in #shop-body > :nth-child(3) { animation-delay: .12s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(4), body.xf-in #shop-body > :nth-child(4) { animation-delay: .18s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(5), body.xf-in #shop-body > :nth-child(5) { animation-delay: .24s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(n+6), body.xf-in #shop-body > :nth-child(n+6) { animation-delay: .3s; }
+  @keyframes xfRise { from { opacity: 0; transform: translateY(22px) scale(.985); filter: blur(6px); } to { opacity: 1; transform: none; filter: blur(0); } }
   .pf-top { text-align: center; padding: 8px 0 16px; }
   .pf-ava { width: 92px; height: 92px; border-radius: 50%; background: var(--eb, #7c3aed); color: var(--on-t, #fff); display: flex; align-items: center; justify-content: center; font-size: 34px; font-weight: 800; margin: 0 auto 12px; }
   .pf-top b { display: block; font-size: 21px; }
@@ -3515,8 +3543,15 @@ PAGE = r"""<!doctype html>
 </div>
 <div id="splash"><img src="/static/radi-logo.png" alt="RADI &amp; CO."><div class="sp-line"><i></i></div></div>
 <script>/* RADI ERP: своя заставка — белый фон, логотип RADI & CO. (анимация всегда целиком, не зависит от загрузки) */
-(function () { if (!/[?&]app=erp\b/.test(location.search)) return;
-  var s = document.getElementById("splash"); s.className = "erp-sp";
+(function () { var s = document.getElementById("splash"), bars = function (c, l) { try { window.RadiApp.setBars(c, l); } catch (e) {} };
+  if (/[?&]app=team\b/.test(location.search)) {  // RADI Team из RADI ERP: без логотипа — только мягкое свечение и плавное появление
+    s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars("#06050c", false); return; }
+  if (!/[?&]app=erp\b/.test(location.search)) return;
+  var back = ""; try { back = sessionStorage.getItem("radi_xf") || ""; sessionStorage.removeItem("radi_xf"); } catch (e) {}
+  if (back) {  // возврат из RADI Team в кассу — тоже без заставки
+    var dark = back === "dark"; s.className = "erp-sp xf-quick" + (dark ? " xf-dark" : ""); s.innerHTML = "";
+    bars(dark ? "#000000" : "#f5f5f7", !dark); return; }
+  s.className = "erp-sp";
   s.innerHTML = '<div class="esp-logo"><img src="/static/radi-erp-logo.png" alt="RADI &amp; CO."><i class="esp-shine"></i></div><div class="sp-line esp-line"><i></i></div>'; })();</script>
 <div class="wrap">
   <div class="brand brand-c hidden" id="brand">
@@ -4305,7 +4340,7 @@ document.addEventListener("click", e => {
 }, true);
 if (IS_APP) {
   document.documentElement.classList.add("app");
-  window.appBack = () => radiBack() || (APP === "team" ? (location.replace("/?app=erp"), true) : false);  // RADI Team из ERP: «назад» — в кассу
+  window.appBack = () => radiBack() || (APP === "team" ? (xfGo("/?app=erp", true), true) : false);  // RADI Team из ERP: «назад» — в кассу
   if (appOutdated()) setTimeout(appUpdatePrompt, 1500);  // кнопка «Назад» Android: true — обработали, false — свернуть приложение
   document.addEventListener("contextmenu", e => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
   document.addEventListener("copy", e => { if (!/INPUT|TEXTAREA/.test((e.target || {}).tagName || "")) e.preventDefault(); });
@@ -5939,6 +5974,10 @@ let openedShop = false;
 const splashT0 = Date.now();
 function hideSplash(fast = false) {
   const s = document.getElementById("splash"); if (!s || s.classList.contains("out")) return;
+  if (s.classList.contains("tm-sp") || s.classList.contains("xf-quick")) {  // переход ERP ↔ Team: свечение уходит, экран проявляется
+    if (s._t) return; s._t = 1; if (s.classList.contains("xf-quick")) try { erpTheme(); } catch (e) {}
+    requestAnimationFrame(() => { document.body.classList.add("xf-in"); s.classList.add("out"); setTimeout(() => document.body.classList.remove("xf-in"), 1300); });
+    return; }
   if (s.classList.contains("erp-sp")) {  // RADI ERP: анимация логотипа всегда целиком (~1.9 с), потом плавный уход
     if (s._t) return; s._t = setTimeout(() => { s.classList.add("out"); try { erpTheme(); } catch (e) {} }, Math.max(0, 1900 - (Date.now() - splashT0))); return; }
   if (fast) { s.style.transition = "opacity .25s ease, visibility .25s"; s.classList.add("out"); return; }  // клиентам — сразу
@@ -6686,7 +6725,7 @@ function erpTheme(v) {
   document.body.classList.toggle("erp-light", on && light);
   try { const c = on ? (light ? "#f5f5f7" : "#000000") : "#0d0e1c"; tg.setHeaderColor(c); tg.setBackgroundColor(c); } catch (e) {}
   try { if (on && window.RadiApp && window.RadiApp.setBars) {  // полосы Android — цвета приложения; пока идёт белая заставка — белые
-    const sp = document.getElementById("splash"), white = sp && sp.classList.contains("erp-sp") && !sp.classList.contains("out");
+    const sp = document.getElementById("splash"), white = sp && sp.classList.contains("erp-sp") && !sp.classList.contains("xf-quick") && !sp.classList.contains("out");
     window.RadiApp.setBars(white ? "#ffffff" : light ? "#f5f5f7" : "#000000", white || light); } } catch (e) {}
   document.querySelectorAll("[data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (light ? "light" : "dark")));
   if (on && v) erpClean(document.body);
@@ -8626,6 +8665,18 @@ async function bfixAll() {
 /* --- профиль (кружок сверху): имя, компания, магазин; сменить магазин / компанию, настройки, помощь, выйти --- */
 function erpInit(n) { const w = String(n || "?").trim().split(/\s+/); return ((w[0] || "?")[0] + (w[1] ? w[1][0] : "")).toUpperCase(); }
 const ptTitle = id => ((shopS.points || []).find(p => p.id === id) || {}).title || "";
+/* Плавный переход между RADI ERP и RADI Team: экран уходит вглубь, свечение, потом новая страница (без заставки). */
+function xfGo(url, toErp) {
+  if (document.body.classList.contains("xf-out")) return;
+  const dark = toErp && erpThemeGet() !== "light";
+  if (toErp) try { sessionStorage.setItem("radi_xf", dark ? "dark" : "light"); } catch (e) {}
+  let o = $("xfade"); if (!o) { o = document.createElement("div"); o.id = "xfade"; o.innerHTML = '<i class="xf-orb"></i>'; document.body.appendChild(o); }
+  o.className = toErp ? (dark ? "to-dark" : "to-light") : "";
+  try { window.RadiApp.setBars(toErp ? (dark ? "#000000" : "#f5f5f7") : "#06050c", toErp && !dark); } catch (e) {}
+  try { tg.HapticFeedback.impactOccurred("soft"); } catch (e) {}
+  requestAnimationFrame(() => requestAnimationFrame(() => { o.classList.add("on"); document.body.classList.add("xf-out"); }));
+  setTimeout(() => location.replace(url), 560);
+}
 /* RADI ERP → RADI Team (кабинет сотрудника) без второго входа. В Telegram — тот же кабинет, просто другой раздел. */
 async function openTeam() {
   if (!IS_APP) { invSheetClose(); return show(data && data.is_employee ? "me" : "team"); }
@@ -8638,7 +8689,7 @@ async function openTeam() {
       t = r.token; localStorage.setItem("radi_team_token", t);
     } catch (e) { if (b) { b.disabled = false; b.textContent = "👥 Войти в RADI Team"; } return toast("Нет связи"); }
   }
-  location.href = "/?app=team";
+  xfGo("/?app=team", false);
 }
 function profileSheet() {
   const me = shopS.me, cos = shopS.companies || [], pts = (shopS.points || []).filter(p => p.active);
@@ -9769,15 +9820,15 @@ function erpFastStart() {
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
 if (IS_APP && APP === "team" && !appToken.get()) location.replace("/?app=erp");  // вход в RADI Team — только из RADI ERP
 else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
-if (IS_APP && APP === "team") {  // кнопка «Касса» — вернуться в RADI ERP
-  const kb = document.createElement("button"); kb.id = "to-erp"; kb.textContent = "🧾 Касса";
-  kb.onclick = () => location.replace("/?app=erp"); document.body.appendChild(kb);
-}
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
   "Open your account from the bot: tap «🏠» below, then «🏠 Open account» in the bot's message — or the «Kabinet» button left of the input field.";
 else { load(true); setInterval(bgLoad, 30000); }  // при открытии — свежие данные из BILLZ
+if (IS_APP && APP === "team") {  // кнопка «Касса» — вернуться в RADI ERP
+  const kb = document.createElement("button"); kb.id = "to-erp"; kb.textContent = "🧾 Касса";
+  kb.onclick = () => xfGo("/?app=erp", true); document.body.appendChild(kb);
+}
 </script>
 </body>
 </html>
