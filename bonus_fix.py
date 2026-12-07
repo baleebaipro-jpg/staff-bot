@@ -242,3 +242,139 @@ def summary() -> str:
             moved += int(mt.group(1).replace(" ", "")) if mt else 0
     return (f"🧊 <b>Разбор бонусов — итог</b>\n✅ Разложено: {n['ok']} · в замороженный {savdo.money(moved)}\n"
             f"⏳ Ждут подтверждения: {n['wait']}\n⚠️ Не получилось: {n['error']}\n⏭ Пропущено: {n['skip']}")
+
+
+# ---------- карточка клиента ERP: «🧊 Исправить бонус» — все договоры клиента сразу ----------
+_CONTRACT_RE = re.compile(r"(?:shartnoma|shartnomа|договор|dogovor|contract)\D{0,6}(\d{5,})", re.I)
+
+
+def _contract_in(text: str) -> str:
+    m = _CONTRACT_RE.search(text or "")
+    return m.group(1) if m else ""
+
+
+def client_plan(cid: int) -> dict:
+    """Все рассрочки клиента: сообщения из группы (по номеру) + продажи ERP с оплатой рассрочкой. Ничего не меняет.
+    status: freeze — «omagan», заморозить; oldi — бонус уже получил; done — уже разложено; ask — неизвестно (решает владелец);
+    other — не Uzum Nasiya (пока не разбираем)."""
+    init()
+    with core.db() as c:
+        cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not cl:
+            return {"items": [], "balance": 0}
+        tails = {shop._tail(p) for p in (cl["phone"], cl["phone2"] if "phone2" in cl.keys() else "") if p and len(shop._tail(p)) == 9}
+        msgs = [dict(r) for r in c.execute("SELECT text, created_at FROM chat_sales WHERE status<>'cancel' ORDER BY id")] + \
+               [dict(r) for r in c.execute("SELECT text, created_at FROM bonus_fix WHERE status<>'skip' ORDER BY id")]
+        nas = {r[0] for r in c.execute("SELECT id FROM shop_pay_types WHERE kind='nasiya'")}
+        sales = [dict(r) for r in c.execute(
+            "SELECT id, created_at, amount, discount, contract, note FROM shop_sales WHERE client_id=? AND status='ok' ORDER BY created_at",
+            (int(cid),))]
+        pays = {}
+        for r in c.execute("SELECT sale_id, pay_type_id, t.title FROM shop_sale_pay p LEFT JOIN shop_pay_types t ON t.id=p.pay_type_id "
+                           "WHERE sale_id IN (SELECT id FROM shop_sales WHERE client_id=?)", (int(cid),)):
+            pays.setdefault(r[0], []).append((r[1], r[2] or ""))
+        bon = [dict(r) for r in c.execute("SELECT id, sale_id, contract, amount FROM shop_bonus WHERE client_id=? AND status<>'cancelled'",
+                                          (int(cid),))]
+    items, seen_txt = {}, set()
+    for mm in msgs:  # сообщения из группы с номером клиента
+        t = mm["text"] or ""
+        if t in seen_txt:
+            continue
+        p = savdo.parse(t)
+        if not p.get("phone") or shop._tail(p["phone"]) not in tails:
+            continue
+        seen_txt.add(t)
+        key = p.get("contract") or f"msg{len(items)}"
+        try:
+            import savdo_erp
+            dm = savdo_erp.dum(t) or 0
+        except Exception:  # noqa: BLE001
+            dm = 0
+        items[key] = {"key": key, "contract": p.get("contract") or "", "total": p.get("total") or 0, "date": (mm["created_at"] or "")[:10],
+                      "sale_id": None, "text": t, "bonus": p.get("bonus"), "uzum": _uzum(p), "dum": dm, "src": "группа"}
+    for s in sales:  # продажи ERP с оплатой рассрочкой
+        sp = pays.get(s["id"]) or []
+        if not any(t in nas for t, _ in sp):
+            continue
+        ctr = s["contract"] or _contract_in(s["note"]) or ""
+        net = (s["amount"] or 0) - (s["discount"] or 0)
+        it = items.get(ctr) if ctr else None
+        if not it:  # без договора — найти сообщение по сумме
+            it = next((x for x in items.values() if not x["sale_id"] and x["total"] and abs(x["total"] - net) < 1
+                       and (not ctr or not x["contract"])), None)
+        if it:
+            it["sale_id"], it["date"] = s["id"], (s["created_at"] or "")[:10]
+            it["contract"] = it["contract"] or ctr
+            continue
+        key = ctr or f"sale{s['id']}"
+        items[key] = {"key": key, "contract": ctr, "total": net, "date": (s["created_at"] or "")[:10], "sale_id": s["id"], "text": "",
+                      "bonus": None, "uzum": any("uzum" in (n or "").lower() for _, n in sp), "dum": 0, "src": "продажа",
+                      "pay": ", ".join(n for _, n in sp)}
+    out = []
+    for it in sorted(items.values(), key=lambda x: x["date"] or ""):
+        it["frozen"] = round(it["total"] * PCT / 100)
+        b = next((x for x in bon if (it["contract"] and x["contract"] == it["contract"]) or (it["sale_id"] and x["sale_id"] == it["sale_id"])), None)
+        if b:
+            it["status"], it["frozen"] = "done", b["amount"]
+        elif it["text"] and not it["uzum"]:
+            it["status"] = "other"
+        elif it["bonus"] is True:
+            it["status"] = "freeze"
+        elif it["bonus"] is False:
+            it["status"] = "oldi"
+        else:
+            it["status"] = "ask"
+        it["date"] = f"{it['date'][8:10]}.{it['date'][5:7]}.{it['date'][:4]}" if it["date"] else ""
+        out.append(it)
+    return {"items": out, "balance": shop.loyalty_balance(int(cid))}
+
+
+def client_run(uid: int, cid: int, picks=()):
+    """Разложить: все «freeze» + отмеченные владельцем «ask». (ok, текст)."""
+    import erp_clients as ec
+    if not shop.can(uid, "bonus_edit"):
+        return False, "Исправлять бонусы может только владелец."
+    pl = client_plan(cid)
+    picks = {str(k) for k in (picks or [])}
+    todo = [x for x in pl["items"] if x["status"] == "freeze" or (x["status"] == "ask" and x["key"] in picks)]
+    if not todo:
+        return False, "Нечего исправлять — всё уже на своих местах."
+    bal, done, skipped = pl["balance"], [], []
+    now = core.now()
+    m = savdo.money
+    with core.db() as c:
+        for it in todo:
+            x = it["frozen"]
+            if x <= 0:
+                continue
+            if bal < x - 0.5:
+                skipped.append(f"{it['contract'] or 'продажа №' + str(it['sale_id'])}: в баллах {m(bal)} — меньше {m(x)}")
+                continue
+            base = now
+            if it["sale_id"]:
+                r = c.execute("SELECT created_at FROM shop_sales WHERE id=?", (it["sale_id"],)).fetchone()
+                try:
+                    base = datetime.strptime(r["created_at"][:19], core.FMT)
+                except (TypeError, ValueError):
+                    pass
+            label = f"договору {it['contract']}" if it["contract"] else f"продаже №{it['sale_id']}"
+            c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, note, created_at, by_uid) VALUES(?, ?, 'to_frozen', ?, ?, ?, ?)",
+                      (cid, -x, it["sale_id"], f"в замороженный по {label} (Исправить бонус)", now.strftime(core.FMT), uid))
+            c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at, contract) VALUES(?, ?, ?, ?, ?)",
+                      (cid, it["sale_id"], x, (base + timedelta(days=shop.FREEZE_DAYS)).strftime(core.FMT), it["contract"] or ""))
+            if it["sale_id"] and it["contract"]:
+                c.execute("UPDATE shop_sales SET contract=? WHERE id=? AND COALESCE(contract, '')=''", (it["contract"], it["sale_id"]))
+            ec._blog(c, cid, "to_frozen", f"Из баллов в замороженный по {label} (Исправить бонус)", -x, uid)
+            if it["text"] and not c.execute("SELECT 1 FROM shop_client_notes WHERE client_id=? AND text LIKE ?",
+                                            (cid, "%" + it["text"][:60] + "%")).fetchone():
+                c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'group', ?)",
+                          (cid, ("Из группы:\n" + it["text"])[:1000], uid, now.strftime(core.FMT)))
+            if it["text"]:  # FIX B / «Разложить все» второй раз не возьмут
+                c.execute("INSERT INTO bonus_fix(text, plan, status, result, by_uid, created_at, done_at) VALUES(?, '{}', 'ok', ?, ?, ?, ?)",
+                          (it["text"], "Исправить бонус (карточка)", uid, now.strftime(core.FMT), now.strftime(core.FMT)))
+            bal -= x
+            done.append(f"{label}: {m(x)}")
+    msg = (f"✅ В замороженный: {len(done)} · {m(sum(float(d.rsplit(': ', 1)[1].replace(' ', '')) for d in done))}" if done else "Ничего не перенесено")
+    if skipped:
+        msg += "\n⚠️ Не хватило баллов: " + "; ".join(skipped)
+    return bool(done), msg

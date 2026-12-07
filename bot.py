@@ -1817,6 +1817,21 @@ async def savdo_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         except TelegramError:
             await q.edit_message_text((q.message.text or "") + "\n\n✖️ Отменено")
         return
+    if act == "ok" and not erp_sale and s["status"] == "wait" and getattr(config, "SALE_3IN1", True):
+        # старый предпросмотр (до «3 в 1»): не пробиваем сразу — превращаем в три кнопки BILLZ · RADI ERP · Разбор
+        import sale3
+        if not sale3.get(sid):
+            try:
+                sale3.save(sid, await asyncio.to_thread(savdo_erp.plan, s["text"], s["poster"]))
+            except Exception as e:  # noqa: BLE001
+                logging.exception("3 в 1: план ERP (старая кнопка)")
+                sale3.save(sid, {"problems": [f"ERP: {str(e)[:150]}"]})
+        await q.answer("Теперь три шага — нажмите нужные")
+        try:
+            await q.edit_message_text(sale3.preview(sid, s["poster_name"]), parse_mode="HTML", reply_markup=_s3_buttons(sid))
+        except BadRequest:
+            pass
+        return
     if not savdo.take(sid, "run"):
         return await q.answer("Уже обработана", show_alert=True)
     await q.answer("Пробиваю…")

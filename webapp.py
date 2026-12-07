@@ -1099,6 +1099,15 @@ def api_shop_clients(uid, data):
     if a == "frozen":  # замороженный бонус: изменить сумму / отменить
         ok, msg = ec.frozen_edit(uid, int(data.get("bonus_id") or 0), data.get("op") or "", data.get("amount"), data.get("reason") or "")
         return jsonify(ok=ok, msg=msg)
+    if a == "bfix_plan":  # «🧊 Исправить бонус»: все договоры клиента — что будет сделано
+        import bonus_fix
+        if not shop.can(uid, "bonus_edit"):
+            return jsonify(ok=False, msg="Исправлять бонусы может только владелец."), 403
+        return jsonify(ok=True, **bonus_fix.client_plan(int(data.get("id") or 0)))
+    if a == "bfix_run":
+        import bonus_fix
+        ok, msg = bonus_fix.client_run(uid, int(data.get("id") or 0), data.get("picks") or [])
+        return jsonify(ok=ok, msg=msg)
     if a == "delete":
         ok, msg = ec.delete_client(uid, int(data.get("id") or 0))
         return jsonify(ok=ok, msg=msg)
@@ -7820,7 +7829,8 @@ async function shopClient() {
       ${tile("Средний чек", sm(c.avg) + " UZS")}
       ${tile("Кол-во визитов", c.count, {sub: c.last ? "последний " + c.last : ""})}
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
-      ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>`;
+      ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>
+    ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
   if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}</div>`;
   if (cliTab === "hist") {
     const H = c.history || [], key = h => h.src + ":" + h.id;
@@ -7862,6 +7872,7 @@ async function shopClient() {
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length + " шт"})}
       ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}</div>
+    ${canB ? `<button class="btn btn-main" style="width:100%;margin:0 0 12px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}
     ${(c.frozen_list || []).length ? `<div class="tx-date"><span>❄︎ Замороженные бонусы</span><span class="hint" style="font-size:13px">${sm(c.frozen)}</span></div>
       <div class="card" style="padding:4px 16px">${frozenRows()}</div>` : ""}
     <div class="tx-date"><span>История бонусов</span><span class="hint" style="font-size:13px">${(c.bonus_hist || []).length}</span></div>
@@ -7899,6 +7910,7 @@ async function shopClient() {
   if ($("cc-debt")) $("cc-debt").onclick = () => { cliTab = "debt"; shopClient(); };
   document.querySelectorAll("[data-cunf]").forEach(b => b.onclick = () => tg.showConfirm("Разморозить бонус и перевести в активные баллы клиента? Клиенту придёт сообщение.", ok => ok &&
     api("/api/shop/unfreeze", {id: +b.dataset.cunf}).then(r => { toast(r.msg); if (r.ok) { shopClient(); loadShop(true); } }).catch(e => toast(e.message))));
+  if ($("cc-bfix")) $("cc-bfix").onclick = () => bfixSheet(c);
   document.querySelectorAll("[data-cfa]").forEach(b => b.onclick = () => amountSheet("Замороженный бонус", "Новая сумма бонуса", +b.dataset.am, (v, why) =>
     cpost({action: "frozen", bonus_id: +b.dataset.cfa, op: "amount", amount: v, reason: why})));
   document.querySelectorAll("[data-cfc]").forEach(b => b.onclick = () => tg.showConfirm(`Отменить замороженный бонус ${sm(+b.dataset.am)}? Клиент его не получит.`, ok => ok &&
@@ -7912,6 +7924,33 @@ async function shopClient() {
     try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); });
 }
 /* сумма + причина (баланс, замороженный бонус) */
+/* «🧊 Исправить бонус»: все договоры клиента — сначала список, потом «✅ Исправить» */
+async function bfixSheet(c) {
+  invSheet(`<h3>🧊 Исправить бонус</h3><div class="empty">Собираю договоры…</div>`);
+  let r; try { r = await cpost({action: "bfix_plan", id: c.id}); } catch (e) { invSheetClose(); return toast(e.message); }
+  const ST = {freeze: ["❄️ в замороженный", "var(--ea, #7c3aed)"], oldi: ["бонус уже получил — пропускаю", "var(--hint)"], done: ["✔️ уже разложено", "var(--green)"],
+    ask: ["нет сообщения из группы — решите сами", "#f59e0b"], other: ["не Uzum Nasiya — пока не разбираю", "var(--hint)"]};
+  const it = r.items || [];
+  const sum = () => it.filter(x => x.status === "freeze" || (x.status === "ask" && document.querySelector(`[data-bfk="${CSS.escape(x.key)}"]:checked`))).reduce((a, x) => a + x.frozen, 0);
+  invSheet(`<h3>🧊 Исправить бонус · ${esc(c.name || c.phone)}</h3>
+    <div class="hint" style="font-size:12.5px;margin-bottom:8px">Все рассрочки клиента: сообщения из группы и продажи с оплатой рассрочкой. «omagan» — 29% из баллов в замороженный по договору. Сразу ничего не меняется.</div>
+    ${it.length ? it.map(x => `<div class="sale"><div class="inv-top"><b>${x.contract ? "Договор " + esc(x.contract) : "Продажа №" + x.sale_id}</b><b>${sm(x.total)}</b></div>
+      <div class="pmeta"><span>${esc(x.date || "")} · ${x.src}${x.sale_id ? " · продажа №" + x.sale_id : ""}</span>
+        <span style="color:${ST[x.status][1]};font-weight:600">${ST[x.status][0]}${x.status === "freeze" || x.status === "done" ? " " + sm(x.frozen) : ""}</span></div>
+      ${x.status === "ask" ? `<label class="chk" style="margin:6px 0 0"><input type="checkbox" data-bfk="${esc(x.key)}">заморозить ${sm(x.frozen)} (29%)</label>` : ""}</div>`).join("")
+      : `<div class="empty">Рассрочек у клиента не нашёл</div>`}
+    <div class="kv" style="margin-top:8px"><span>Баллы сейчас</span><b>${sm(r.balance)}</b></div>
+    <div class="kv"><span>В замороженный</span><b id="bf-sum">${sm(sum())}</b></div>
+    <div class="kv"><span>Баллы станут</span><b id="bf-left">${sm(r.balance - sum())}</b></div>
+    <div class="bottom-bar" style="grid-template-columns:1fr 1fr;position:static;padding:10px 0 0"><button class="btn btn-soft" id="is-cancel">Закрыть</button><button class="btn btn-main" id="bf-run">✅ Исправить</button></div>`);
+  const upd = () => { $("bf-sum").textContent = sm(sum()); $("bf-left").textContent = sm(r.balance - sum()); };
+  document.querySelectorAll("[data-bfk]").forEach(i => i.onchange = upd);
+  $("is-cancel").onclick = invSheetClose;
+  $("bf-run").onclick = async () => {
+    const picks = [...document.querySelectorAll("[data-bfk]:checked")].map(i => i.dataset.bfk);
+    if (!sum()) return toast("Нечего исправлять — отметьте договоры или всё уже на месте");
+    try { const res = await cpost({action: "bfix_run", id: c.id, picks}); toast(res.msg); if (res.ok) { invSheetClose(); shopClient(); } } catch (e) { toast(e.message); } };
+}
 function amountSheet(title, label, cur, send, extra = "") {
   invSheet(`<h3>${title}</h3>${extra}<div class="f-lbl">${label}</div><input id="as-v" inputmode="decimal" value="${cur !== null && cur !== undefined ? cur : ""}" autocomplete="off">
     <div class="f-lbl">Причина (необязательно)</div><input id="as-why" maxlength="200" placeholder="подарок, ошибка кассира…">
