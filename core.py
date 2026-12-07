@@ -711,6 +711,7 @@ def check_out(uid: int):
     if not emp:
         return False, st.s(L, "not_staff")
     t = now()
+    th = stat_thread(uid)  # тема сотрудника в группе статистики — туда уходит «ушёл»
     with db() as c:
         _close_stale(c, uid)
         s = _open_session(c, uid)
@@ -737,7 +738,10 @@ def check_out(uid: int):
             text += f"\n⚠️ Ранний уход: на {fmt_min(early)} раньше графика ({shift_end(emp, t)})"
         text += geo_line(uid, "out")
         if not emp.get("boss"):
-            notify_admins(c, text)
+            if STAT_CHAT_ID and th:  # в личную тему сотрудника в группе «RADI Статистика»
+                c.execute("INSERT INTO outbox(chat_id, text, thread_id) VALUES(?, ?, ?)", (STAT_CHAT_ID, text, th))
+            else:  # темы ещё нет — как раньше, руководителю
+                notify_admins(c, text)
     msg = st.s(L, "out_ok", t=f"{t:%H:%M}", w=fmt_min(worked, L))
     if early:
         msg += st.s(L, "early", m=fmt_min(early, L))
@@ -1570,6 +1574,58 @@ def stat_reports_tick() -> int:
                           (STAT_CHAT_ID, "HTML:" + stat_report_text(uid, title, a, b, monthly), th))
             n += 1
     return n
+
+
+SUMMARY_HOUR = 22  # ежедневная сводка руководителю (по Ташкенту)
+
+
+def day_summary_text(day) -> str:
+    """Сводка за день: кто пришёл и ушёл, сколько часов. Коротко, по одной строке на сотрудника."""
+    t = now()
+    lo, hi = day.strftime("%Y-%m-%d"), (day + timedelta(days=1)).strftime("%Y-%m-%d")
+    with db() as c:
+        rows = c.execute("SELECT user_id, check_in, check_out FROM sessions WHERE check_in >= ? AND check_in < ? "
+                         "ORDER BY check_in", (lo, hi)).fetchall()
+    by = {}
+    for r in rows:
+        by.setdefault(r["user_id"], []).append(r)
+    lines = [f"📋 Сводка за {day:%d.%m.%Y}"]
+    for uid in config.EMPLOYEES:
+        if (employee(uid) or {}).get("boss") or uid not in by:
+            continue
+        ss = by[uid]
+        first_in = parse(ss[0]["check_in"])
+        ended = [s for s in ss if s["check_out"]]
+        still = len(ss) > len(ended)  # есть смена без «ушёл» — ещё на работе или не закрыта
+        worked = 0
+        for s in ss:
+            end = parse(s["check_out"]) if s["check_out"] else t
+            worked += max(0, int((end - parse(s["check_in"])).total_seconds() // 60))
+        out = f"{parse(ended[-1]['check_out']):%H:%M}" if ended and not still else "ещё на смене"
+        lines.append(f"• {name(uid)} — пришёл {first_in:%H:%M}, ушёл {out} · {fmt_min(worked)}")
+    absent = []
+    for uid in config.EMPLOYEES:
+        emp = employee(uid) or {}
+        if emp.get("boss") or uid in by:
+            continue
+        if workday(emp, day):
+            absent.append(name(uid))
+    lines.append("")
+    lines.append("❌ Не отметились: " + (", ".join(absent) if absent else "никто"))
+    if len(lines) == 3 and not by:
+        lines.insert(1, "Сегодня никто не отметился.")
+    return "\n".join(lines)
+
+
+def day_summary_tick() -> int:
+    """Раз в день в 22:00 — сводка руководителю в личку. Отправляется один раз за день."""
+    t = now()
+    if t.hour < SUMMARY_HOUR or not flag_once(f"day_sum:{t.date().isoformat()}"):
+        return 0
+    text = day_summary_text(t.date())
+    with db() as c:
+        notify_admins(c, text)
+    return 1
 
 
 def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_total: int, prev_days: int) -> str:
