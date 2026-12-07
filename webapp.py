@@ -2240,6 +2240,7 @@ PAGE = r"""<!doctype html>
   .emp-sec[open] > summary::after { transform: rotate(180deg); }
   .emp-sec > .card { border: 0; margin: 0; border-radius: 0; padding: 0 16px 16px; background: none; }
   .emp-sec > .card > .head h3 { display: none; }
+  .emp-sec > .card > .head > .hint { display: none; }
   .head h3 { margin: 0; display: flex; align-items: center; gap: 8px; }
   .link { background: none; color: var(--ea, #8b7bff); font-weight: 600; padding: 0; }
   .visit { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
