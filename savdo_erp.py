@@ -161,4 +161,14 @@ def run(sid: int, confirmer: int):
         savdo.finish(sid, "error", msg)
         return False, "⚠️ " + msg
     savdo.finish(sid, "ok", msg, str(sale_id), str(sale_id))
+    try:  # само сообщение из группы — в заметки клиента (как написал менеджер)
+        with core.db() as c:
+            r = c.execute("SELECT client_id FROM shop_sales WHERE id=?", (sale_id,)).fetchone()
+            if r and r["client_id"]:
+                c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'group', ?)",
+                          (r["client_id"], ("Из группы (продажа №" + str(sale_id) + "):\n" + (s.get("text") or ""))[:1000],
+                           confirmer, core.now().strftime(core.FMT)))
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.exception("ERP: заметка клиента из группы")
     return True, msg

@@ -147,7 +147,8 @@ def _frozen_list(fb) -> list:
         ct = {r["id"]: r["contract"] for r in c.execute("SELECT id, contract FROM shop_sales WHERE id IN (%s)"
                                                          % ",".join(str(int(b["sale_id"] or 0)) for b in fb))} if fb else {}
     return [{"id": b["id"], "amount": b["amount"], "sale_id": b["sale_id"], "until": _dmy(b["unfreeze_at"]),
-             "due": b["unfreeze_at"][:10] <= core.now().strftime("%Y-%m-%d"), "contract": ct.get(b["sale_id"]) or ""} for b in fb]
+             "due": b["unfreeze_at"][:10] <= core.now().strftime("%Y-%m-%d"),
+             "contract": (b.get("contract") if "contract" in b else "") or ct.get(b["sale_id"]) or ""} for b in fb]
 
 
 def _owner_view(uid) -> bool:
@@ -471,7 +472,7 @@ def client(uid: int, cid: int):
 
 # ---------- бонусы клиента: баланс баллов, замороженные бонусы, свой % (владелец или право «Менять бонусы клиентов») ----------
 LOY_KIND = {"earn": "Баллы за покупку", "spend": "Оплата баллами", "bonus": "Бонус за покупку", "release": "Разморожен бонус",
-            "adjust": "Изменено вручную", "import": "Перенос из BILLZ", "expire": "Сгорели баллы"}
+            "adjust": "Изменено вручную", "to_frozen": "В замороженный (по договору)", "import": "Перенос из BILLZ", "expire": "Сгорели баллы"}
 
 
 def _blog(c, cid, kind, text, amount, uid):

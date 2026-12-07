@@ -191,9 +191,11 @@ def parse(text: str) -> dict:
             out["bonus_line"] = ln
             if re.match(r"\s*\d", ln) and _num(ln) >= 1000 and not out["total"]:  # «800.000 dum yoq bonus omagan»
                 out["total"] = _num(ln)
-            if re.search(r"ma.?g?.?an\b|magan|yo.?q|не\s*получ|нет", low):
+            # решаем только по словам после «bonus»: в «Dum yoq Bonus oldi» «yoq» относится к хвосту (dum), а не к бонусу
+            bl = low[max(low.find("bonus"), low.find("бонус")):]
+            if re.search(r"ma.?g?.?an\b|magan|yo.?q|не\s*получ|нет", bl):
                 out["bonus"] = True
-            elif re.search(r"berilgan|o.?l?gan|oldi|bor|получ|дали", low):
+            elif re.search(r"berilgan|o.?l?gan|oldi|bor|получ|дали", bl):
                 out["bonus"] = False
             continue
             continue

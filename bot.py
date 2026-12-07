@@ -1523,6 +1523,108 @@ async def _erp_sale_from_message(m, context, text: str) -> None:
         logging.warning("Предпросмотр продажи ERP в группу: %s", e)
 
 
+def _bf_buttons(fid: int, ok: bool):
+    row = ([InlineKeyboardButton("✅ Подтвердить", callback_data=f"bf:ok:{fid}")] if ok else []) + \
+          [InlineKeyboardButton("✖️ Пропустить", callback_data=f"bf:no:{fid}")]
+    return InlineKeyboardMarkup([row])
+
+
+async def _bonus_fix_from_message(m, text: str) -> None:
+    """Тема «Разбор бонусов»: сообщение о продаже → предпросмотр (ничего не меняется) → «✅ Подтвердить» руководителя."""
+    import bonus_fix
+    if m.from_user.id not in (getattr(config, "SALE_CONFIRMERS", None) or config.ADMINS) and not core.is_admin(m.from_user.id):
+        return
+    p = await asyncio.to_thread(bonus_fix.plan, text)
+    if p.get("skip") == "не продажа":
+        return
+    if p.get("skip"):
+        return await m.reply_text("⏭ " + p["skip"])
+    fid = bonus_fix.save(m.chat.id, m.message_thread_id, m.message_id, m.from_user.id, text, p)
+    try:
+        await m.reply_text(bonus_fix.preview(p), parse_mode="HTML", reply_markup=_bf_buttons(fid, bonus_fix.can_run(p)))
+    except TelegramError as e:
+        logging.warning("Разбор бонусов: %s", e)
+
+
+async def bonus_fix_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    import bonus_fix
+    q = update.callback_query
+    uid = q.from_user.id
+    if uid not in (getattr(config, "SALE_CONFIRMERS", None) or config.ADMINS) and not core.is_admin(uid):
+        return await q.answer("Подтверждать может только руководитель", show_alert=True)
+    _, act, fid = q.data.split(":")
+    if act == "all":  # разложить все годные из истории продаж темы BILLZ
+        await q.answer("Раскладываю…")
+        with core.db() as c:
+            ids = [r[0] for r in c.execute("SELECT id FROM bonus_fix WHERE status='wait' AND by_uid=-1")]
+        ok_n, bad = 0, []
+        for i in ids:
+            ok, msg = await asyncio.to_thread(bonus_fix.run, i, uid)
+            ok_n += ok
+            if not ok:
+                bad.append(msg)
+        try:
+            await q.edit_message_reply_markup(None)
+        except TelegramError:
+            pass
+        return await q.message.reply_text(f"✅ Разложено: {ok_n}" + (f"\n⚠️ Не получилось: {len(bad)}\n" + "\n".join(bad[:15]) if bad else ""))
+    fid = int(fid)
+    if act == "no":
+        bonus_fix.skip(fid)
+        await q.answer("Пропущено")
+        try:
+            await q.edit_message_text(q.message.text_html + "\n\n⏭ Пропущено", parse_mode="HTML")
+        except TelegramError:
+            pass
+        return
+    ok, msg = await asyncio.to_thread(bonus_fix.run, fid, uid)
+    await q.answer(msg[:180], show_alert=not ok)
+    try:
+        await q.edit_message_text(q.message.text_html + "\n\n" + msg, parse_mode="HTML")
+    except TelegramError:
+        pass
+
+
+async def bonus_fix_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/bonus_fix — эта тема для разбора бонусов; /bonus_fix_itog — итог; /bonus_fix_chat — из прошлых продаж темы BILLZ."""
+    import bonus_fix
+    import savdo
+    m = update.effective_message
+    uid = update.effective_user.id
+    if not m or not (core.is_admin(uid) or uid in getattr(config, "SALE_CONFIRMERS", [])):
+        return
+    cmd = m.text.split()[0].split("@")[0].lower()
+    thread = m.message_thread_id if m.is_topic_message else None
+    if cmd == "/bonus_fix_itog":
+        return await m.reply_text(await asyncio.to_thread(bonus_fix.summary), parse_mode="HTML")
+    if cmd == "/bonus_fix_chat":
+        texts = await asyncio.to_thread(bonus_fix.from_chat_sales)
+        good, lines, total = 0, [], 0
+        for t in texts:
+            p = await asyncio.to_thread(bonus_fix.plan, t)
+            if p.get("skip") or not p.get("bonus"):
+                continue
+            if bonus_fix.can_run(p):
+                bonus_fix.save(m.chat.id, thread, 0, -1, t, p)
+                good += 1
+                total += p["frozen"]
+                if len(lines) < 40:
+                    lines.append(f"• {p['client_name']} · договор {p['contract']} · {savdo.money(p['frozen'])}")
+        if not good:
+            return await m.reply_text("В прошлых продажах из темы нечего раскладывать (или уже разложено).")
+        return await m.reply_text(f"🧊 Из прошлых продаж темы можно разложить: <b>{good}</b> на {savdo.money(total)}\n"
+                                  + "\n".join(lines) + ("\n…" if good > len(lines) else ""), parse_mode="HTML",
+                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ Разложить все ({good})", callback_data="bf:all:0")]]))
+    if m.chat.type != "supergroup" or not thread:
+        return await m.reply_text("Напишите /bonus_fix внутри новой темы группы (например «Разбор бонусов»).")
+    if savdo.is_sale_topic(m.chat.id, thread) or __import__("savdo_erp").is_topic(m.chat.id, thread):
+        return await m.reply_text("Эта тема — для продаж. Создайте отдельную тему для разбора бонусов.")
+    bonus_fix.set_topic(m.chat.id, thread)
+    await m.reply_text("✅ Эта тема — разбор бонусов. Пересылайте сюда сообщения о продажах (Uzum Nasiya): по каждому покажу, "
+                       f"что сделаю, и подожду «✅ Подтвердить». «Bonus olmagan» — {savdo.BONUS_PCT}% из баллов в замороженный "
+                       "по договору; «Bonus oldi» — только заметка. Итог — /bonus_fix_itog, прошлые продажи из темы — /bonus_fix_chat.")
+
+
 async def savdo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Сообщение менеджера в теме продаж → разбор, 👀 на сообщении, руководителю — подтверждение."""
     import savdo
@@ -1531,6 +1633,13 @@ async def savdo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not m or not m.from_user or m.chat.type not in ("group", "supergroup"):
         return
     thread = m.message_thread_id if m.is_topic_message else None
+    import bonus_fix
+    if bonus_fix.is_topic(m.chat.id, thread):  # тема «Разбор бонусов»: замороженный бонус из баллов — по договору
+        text = (m.text or m.caption or "").strip()
+        if not text or text.startswith("/") or m.from_user.is_bot:
+            return
+        await _bonus_fix_from_message(m, text)
+        raise ApplicationHandlerStop
     if savdo_erp.is_topic(m.chat.id, thread):  # вторая тема — продажи в RADI ERP
         text = (m.text or m.caption or "").strip()
         if not text or text.startswith("/") or m.from_user.is_bot:
@@ -1862,6 +1971,8 @@ def main() -> None:
     app.add_handler(CommandHandler("shop_geo_clear", shop_geo_clear))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.LOCATION, shop_location))
     app.add_handler(CallbackQueryHandler(savdo_button, pattern=r"^sv:(ok|no|re):\d+$"))
+    app.add_handler(CallbackQueryHandler(bonus_fix_button, pattern=r"^bf:(ok|no|all):\d+$"))
+    app.add_handler(CommandHandler(["bonus_fix", "bonus_fix_itog", "bonus_fix_chat"], bonus_fix_cmd))
     app.add_handler(CommandHandler("billz", billz_cmd))
     app.add_handler(CommandHandler("investchat", invest_chat_cmd))
     app.add_handler(CommandHandler("task", task_cmd))

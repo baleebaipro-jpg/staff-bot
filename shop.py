@@ -79,7 +79,8 @@ def init() -> None:
                               ("shop_clients", "tier_sync", "INTEGER DEFAULT 1"),
                               ("shop_clients", "loyalty_pct", "REAL"),     # свой % баллов клиента (пусто — как в настройках)
                               ("shop_clients", "hidden", "INTEGER DEFAULT 0"),  # «удалён» владельцем, но есть продажи
-                              ("shop_loyalty", "by_uid", "INTEGER")):
+                              ("shop_loyalty", "by_uid", "INTEGER"),
+                              ("shop_bonus", "contract", "TEXT")):         # замороженный бонус — по номеру договора
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE TABLE IF NOT EXISTS shop_sale_items(sale_id INTEGER, product_id TEXT, name TEXT, sku TEXT, "
@@ -821,8 +822,8 @@ def create_sale(uid: int, d: dict):
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'earn', ?, ?)",
                       (cid, loyalty_amount, sid, now.strftime(core.FMT)))
         if freeze:  # рассрочка — заморожен на 210 дней, потом сам переходит в баллы (daily → auto_unfreeze)
-            c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at) VALUES(?, ?, ?, ?)",
-                      (cid, sid, frozen_val, (now + timedelta(days=FREEZE_DAYS)).strftime(core.FMT)))
+            c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at, contract) VALUES(?, ?, ?, ?, ?)",
+                      (cid, sid, frozen_val, (now + timedelta(days=FREEZE_DAYS)).strftime(core.FMT), str(d.get("contract") or "").strip()))
         if bonus_amount - frozen_val > 0.005:  # обычный бонус сразу становится баллами
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'bonus', ?, ?)",
                       (cid, round(bonus_amount - frozen_val, 2), sid, now.strftime(core.FMT)))
@@ -1301,6 +1302,9 @@ def unfreeze(uid: int, bonus_id: int):
         if not b:
             return False, "Бонус уже разморожен или не найден."
         now = core.now().strftime(core.FMT)
+        if (b["unfreeze_at"] or "") > now:  # размораживает владелец вручную и только после 210 дней
+            u = b["unfreeze_at"]
+            return False, f"Срок ещё не наступил: разморозить можно с {u[8:10]}.{u[5:7]}.{u[:4]} (210 дней от продажи)."
         c.execute("UPDATE shop_bonus SET status='released', released_at=?, released_by=? WHERE id=?", (now, uid, bonus_id))
         c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, note, created_at) VALUES(?, ?, 'release', ?, ?, ?)",
                   (b["client_id"], b["amount"], b["sale_id"], f"бонус #{bonus_id}", now))
@@ -1372,7 +1376,7 @@ def freeze_reminders() -> None:
     """Срок замороженного бонуса наступил — напомнить владельцу (размораживает он вручную в карточке клиента)."""
     t = core.now().strftime(core.FMT)
     with core.db() as c:
-        due = c.execute("SELECT b.*, sc.name, sc.phone, s.contract FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
+        due = c.execute("SELECT b.*, sc.name, sc.phone, COALESCE(NULLIF(b.contract, ''), s.contract) AS contract FROM shop_bonus b LEFT JOIN shop_clients sc ON sc.id=b.client_id "
                         "LEFT JOIN shop_sales s ON s.id=b.sale_id WHERE b.status='frozen' AND b.reminded=0 AND b.unfreeze_at<=?", (t,)).fetchall()
         if due:
             lines = [(f"• {r['name'] or r['phone']}: {r['amount']:,.0f}" + (f" · договор {r['contract']}" if r["contract"] else "")
