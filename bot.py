@@ -1569,9 +1569,17 @@ async def bonus_fix_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             pass
         return await q.message.reply_text(f"✅ Разложено: {ok_n}" + (f"\n⚠️ Не получилось: {len(bad)}\n" + "\n".join(bad[:15]) if bad else ""))
     fid = int(fid)
+    f = bonus_fix.get(fid) or {}
+    src = (f.get("chat_id"), f.get("msg_id")) if f.get("msg_id") else None  # пересланное сообщение в теме разбора
     if act == "no":
         bonus_fix.skip(fid)
         await q.answer("Пропущено")
+        if src:  # как в теме продаж: 👎 на сообщении, запрос бота удаляется
+            await _react(context.bot, src[0], src[1], "👎")
+            try:
+                return await q.message.delete()
+            except TelegramError:
+                pass
         try:
             await q.edit_message_text(q.message.text_html + "\n\n⏭ Пропущено", parse_mode="HTML")
         except TelegramError:
@@ -1579,7 +1587,14 @@ async def bonus_fix_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     ok, msg = await asyncio.to_thread(bonus_fix.run, fid, uid)
     await q.answer(msg[:180], show_alert=not ok)
-    try:
+    if src:
+        await _react(context.bot, src[0], src[1], "👍" if ok else "🤔")
+        if ok:  # разложено: 👍 на сообщении, запрос бота удаляется (чат не засоряется)
+            try:
+                return await q.message.delete()
+            except TelegramError:
+                pass
+    try:  # ошибка — причина остаётся в сообщении
         await q.edit_message_text(q.message.text_html + "\n\n" + msg, parse_mode="HTML")
     except TelegramError:
         pass
