@@ -689,10 +689,57 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .e{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.6;font-size:15px}
 .load{display:grid;place-items:center;height:70vh}.load img{width:120px;height:120px;border-radius:50%;animation:pulse 1.4s ease-in-out infinite;box-shadow:var(--shadow)}
 @keyframes pulse{50%{transform:scale(.94);opacity:.7}}
-</style></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
+@font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-ext-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-ext-opsz-normal.woff2) format("woff2"); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+@font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-opsz-normal.woff2) format("woff2"); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-ext-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-ext-opsz-normal.woff2) format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-opsz-normal.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+/* XUPING Bonus (пробно из ERP): строгий тёмный стиль, шрифт Inter (как в RADI ERP). Розовый — только для RADI. */
+html.xp{--ink:#f5f5f7;--sub:#8e8e93;--line:rgba(255,255,255,.09);--glass:#121214;--shadow:none;--gold:#c9a86a}
+html.xp,html.xp body{background:#000;color:#f5f5f7;font-family:"XF",Inter,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Roboto,sans-serif;
+ font-optical-sizing:auto;letter-spacing:-.011em}
+html.xp body{background:#000}
+html.xp .card{background:#121214;border:1px solid rgba(255,255,255,.08);-webkit-backdrop-filter:none;backdrop-filter:none;border-radius:18px}
+html.xp .ic{background:rgba(255,255,255,.07);color:#f5f5f7;border-radius:10px}
+html.xp .cap{color:#8e8e93;font-weight:550;letter-spacing:.06em}
+html.xp .num{font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+html.xp .num small{color:#8e8e93;font-weight:500}
+html.xp .hdr .ava{width:84px;height:84px;padding:0;background:none;box-shadow:none}
+html.xp .mono{width:84px;height:84px;border-radius:50%;display:grid;place-items:center;background:#121214;border:1px solid rgba(201,168,106,.55);
+ color:var(--gold);font-size:30px;font-weight:600;letter-spacing:.02em}
+html.xp .hi{color:#8e8e93;font-weight:500}html.xp .nm{font-weight:700;letter-spacing:-.025em}
+html.xp .bd{color:#8e8e93}html.xp .bd svg{stroke:#8e8e93}
+html.xp .seg{background:rgba(255,255,255,.08)}html.xp .seg button{color:#f5f5f7;font-weight:550}
+html.xp .seg button.on{background:#f5f5f7;color:#000;box-shadow:none}
+html.xp .bonus{background:linear-gradient(160deg,#1c1c1f 0%,#0e0e10 100%);border:1px solid rgba(201,168,106,.35);box-shadow:none;color:#f5f5f7}
+html.xp .bonus:before,html.xp .bonus:after{display:none}
+html.xp .bonus .ic{background:rgba(201,168,106,.14);color:var(--gold)}html.xp .bonus .cap{color:var(--gold)}
+html.xp .bonus .num small,html.xp .bonus .mini{color:#a1a1a6}html.xp .bonus .more{color:#f5f5f7}
+html.xp .dcard{border-color:rgba(255,69,58,.4)}html.xp .dcard .ic{background:rgba(255,69,58,.14);color:#ff453a}html.xp .dcard .cap,html.xp .dcard .num{color:#ff453a}
+html.xp .icard{border-color:rgba(255,255,255,.14)}html.xp .icard .ic{background:rgba(255,255,255,.07);color:#f5f5f7}html.xp .icard .cap{color:#a1a1a6}
+html.xp .frzc{border-color:rgba(100,170,255,.35)}html.xp .frzc .ic{background:rgba(100,170,255,.14);color:#64aaff}html.xp .frzc .cap{color:#64aaff}
+html.xp .debt .ic{background:rgba(255,69,58,.14);color:#ff453a}html.xp .debt .num,html.xp .da b{color:#ff453a}
+html.xp .dt b{color:#f5f5f7}html.xp .dl,html.xp .dr{border-color:rgba(255,255,255,.08)}
+html.xp .sec{font-weight:700}html.xp .sec span,html.xp .back{color:var(--gold)}
+html.xp .row{border-bottom-color:rgba(255,255,255,.08)}html.xp .rt b,html.xp .am{font-weight:550}html.xp .am{font-variant-numeric:tabular-nums}
+html.xp .chev{color:#48484a}html.xp .pos,html.xp .am div{color:#30d158}html.xp .neg{color:#ff453a}
+html.xp .tag{background:rgba(255,255,255,.08);color:#d1d1d6}
+html.xp .tier{font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:11.5px;padding:4px 10px}
+html.xp .tier.t-bronza{background:none;border:1px solid #b07a4a;color:#d39a66}
+html.xp .tier.t-silver{background:none;border:1px solid #9ea3ab;color:#d1d5db}
+html.xp .tier.t-gold{background:none;border:1px solid var(--gold);color:var(--gold)}
+html.xp .ph-slide{background:linear-gradient(135deg,#1c1c1f 0%,#0b0b0c 100%);border:1px solid rgba(201,168,106,.3)}
+html.xp .ph-slide b{color:var(--gold)}html.xp .ph-slide i{background:rgba(201,168,106,.06)}
+html.xp .slide{box-shadow:none}html.xp .dots i{background:rgba(255,255,255,.2)}html.xp .dots i.on{background:var(--gold)}
+html.xp .mgr .av{background:#1c1c1f;border:1px solid rgba(201,168,106,.5);color:var(--gold);box-shadow:none}
+html.xp .mgr button{background:#f5f5f7;color:#000}
+html.xp .e{color:#8e8e93}
+html.xp .load .xl{font-size:22px;font-weight:600;letter-spacing:.32em;color:var(--gold);animation:pulse 1.4s ease-in-out infinite}
+</style><script>if (/[?&]bot=main\b/.test(location.search)) { document.documentElement.classList.add("xp"); document.title = "XUPING"; }</script></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
 <script>
+const XP = document.documentElement.classList.contains("xp");
+if (XP) document.querySelector(".load").innerHTML = '<div class="xl">XUPING</div>';
 const tg = window.Telegram && Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#fbf6f8"); tg.setBackgroundColor("#fbf6f8"); } catch (e) {} }
+if (tg) { tg.ready(); tg.expand(); try { const bg = XP ? "#000000" : "#fbf6f8"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch (e) {} }
 const I = {
  bag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l1 13H5L6 7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
  cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
@@ -788,7 +835,7 @@ function render() {
   if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
-   <div class="hdr"><div class="ava"><img src="/static/radi-jewelry.jpg" alt="RADI jewelry"></div>
+   <div class="hdr"><div class="ava">${XP ? `<div class="mono">${esc(((D.name || "X").trim()[0] || "X").toUpperCase())}</div>` : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
     <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
@@ -809,10 +856,10 @@ function render() {
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
    <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
-     <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
+     <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : XP ? "XUPING" : "RADI jewelry")}</b>
       <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
      <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
-   <div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div></div>`;
+   ${XP ? "" : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>`;
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
   if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);

@@ -570,3 +570,5 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   подпись основного бота клиентов принимается `erp_testbot.check_any`, только при включённой галочке) — данные компании XUPING
   со статусом. Связь — по номеру клиента в боте (`clients.phone`) или `shop_clients.bot_uid`. Сообщения и текстовые кнопки бота
   XUPING Bonus — пока как были (BILLZ). Выключить — снять галочку.
+- **Вид кабинета:** в XUPING Bonus (пробно, `/erptest?bot=main`) — строгий тёмный стиль (класс `html.xp` в `erp_testbot.PAGE`:
+  чёрный фон, шрифт Inter как в RADI ERP, золотые акценты, монограмма вместо логотипа RADI). Розовый стиль — только тестовый бот (RADI).
