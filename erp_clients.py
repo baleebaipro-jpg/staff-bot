@@ -208,6 +208,19 @@ def _tier_maps(c):
     return bot, store
 
 
+_BOT_REAL = "NOT (COALESCE(source,'')='import' AND lang IS NULL)"  # импорт из файла без входа в бот — не считается
+
+
+def _bot_tails(c) -> set:
+    """Номера (хвосты) клиентов, которые сами зарегистрировались в боте XUPING Bonus."""
+    out = set()
+    for (ph,) in c.execute(f"SELECT phone FROM clients WHERE phone IS NOT NULL AND phone<>'' AND {_BOT_REAL}"):
+        t = shop._tail(ph)
+        if t:
+            out.add(t)
+    return out
+
+
 def _tier_of(r, bot, store) -> str:
     """Текущий статус клиента ERP (строка shop_clients)."""
     t = shop._tail(r["phone"])
@@ -376,6 +389,10 @@ def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
         cut = (core.now() - timedelta(days=int(last[2:] or 30))).strftime(core.FMT)
         if not a["n"] or a["last"] < cut:
             return False
+    if f.get("bot") == "yes" and not x.get("in_bot"):
+        return False
+    if f.get("bot") == "no" and x.get("in_bot"):
+        return False
     if f.get("bday"):
         b = str(r.get("birth") or "")
         if len(b) < 10 or b[5:7] != core.now().strftime("%m"):
@@ -410,6 +427,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok'"):
             cos_of.setdefault(cid_, set()).add(co_ or 1)
         co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
+        in_bot = _bot_tails(c)
         hay_extra = {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes"):
@@ -434,12 +452,13 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
         tier = _tier_of(r, tbot, tstore)
         cos = cos_of.get(r["id"]) or set()
-        if flt and not _flt_ok(flt, {"tier": tier}, a, r, cos):
+        ib = shop._tail(r["phone"]) in in_bot or shop._tail(r.get("phone2")) in in_bot
+        if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib}, a, r, cos):
             continue
         b = bx.get(r.get("billz_id") or "") or {}
         reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
-                    "manager": manager_name(r.get("manager_id")), "tier": tier,
+                    "manager": manager_name(r.get("manager_id")), "tier": tier, "in_bot": ib,
                     "cos": [co_title.get(k, "") for k in sorted(cos) if co_title.get(k)],
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
@@ -511,7 +530,7 @@ def client(uid: int, cid: int):
         pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")}
         pays = [dict(x) for x in c.execute("SELECT d.*, t.title, t.icon FROM shop_debt_pays d LEFT JOIN shop_pay_types t "
                                             "ON t.id=d.pay_type_id WHERE d.client_id=? ORDER BY d.id DESC", (int(cid),))]
-        bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + shop._tail(r["phone"]),)).fetchone() \
+        bot = c.execute(f"SELECT user_id FROM clients WHERE phone LIKE ? AND {_BOT_REAL}", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) else None
         tier = _tier_of(r, *_tier_maps(c))
         bx = _billz_history(c, r)
