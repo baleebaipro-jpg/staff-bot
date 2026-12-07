@@ -545,3 +545,7 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 - Фильтр клиентов + магазин регистрации (`flt.shop`; из BILLZ, иначе магазин первой покупки), дата регистрации
   (`reg_from/reg_to`), дата последней покупки (`last_from/last_to`), день рождения — период «ММ-ДД» (`bd_from/bd_to`,
   через Новый год тоже). Календарь — `rangePicker(cur, cb, {title, onCancel, future, back, ahead, presets})`.
+- **Все заметки в карточке клиента:** вкладка «Заметки» = свои заметки + заметки всех продаж клиента (ERP, перенесённые из
+  BILLZ, копия продаж BILLZ) — `erp_clients.client()` → `all_notes` (`_merge_notes`, новые сверху). Заметки продаж не копируются,
+  а берутся из продаж (`note` / BILLZ `comment`), с пометкой «Заметка продажи №… · BILLZ ›» (`.cn-tag`, нажатие — продажа в «Истории»);
+  удаляются только в самой продаже.

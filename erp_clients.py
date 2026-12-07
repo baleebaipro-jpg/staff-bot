@@ -60,6 +60,16 @@ def notes(cid: int) -> list:
              "by": core.name(r["by_uid"]) if r["by_uid"] else (r["by_name"] or ""), "by_uid": r["by_uid"], "billz": r["src"] == "billz"} for r in rows]
 
 
+def _merge_notes(nl: list, sale_notes: list) -> list:
+    """Все заметки клиента: свои + из продаж, новые сверху."""
+    key = lambda d, t: f"{d[6:10]}-{d[3:5]}-{d[0:2]} {t or ''}" if len(d or "") >= 10 else ""
+    out = [dict(n, _t=key(n["date"], n["time"])) for n in nl] + sale_notes
+    out.sort(key=lambda n: n["_t"], reverse=True)
+    for n in out:
+        n.pop("_t", None)
+    return out
+
+
 def last_note(cid: int) -> dict:
     n = notes(cid)
     return n[0] if n else None
@@ -579,6 +589,10 @@ def client(uid: int, cid: int):
              "units": None, "note": s.get("note") or "", "loyalty": s["loyalty_amount"] or 0, "bonus": s.get("bonus_amount") or 0,
              "debt": s.get("debt_amount") or 0, "contract": s.get("contract") or "", "token": s["rtoken"] or ""} for s in sales] + bx
     hist.sort(key=lambda h: h["t"], reverse=True)
+    # заметки продаж (ERP, перенесённые из BILLZ и из копии продаж BILLZ) — тоже в «Заметки» клиента, с пометкой
+    sale_notes = [{"sale": True, "text": h["note"].strip(), "sale_id": str(h["id"]), "src": h["src"], "date": h["date"], "time": h["time"],
+                   "point": h.get("point") or "", "seller": h.get("seller") or "", "status": h["status"], "_t": h["t"]}
+                  for h in hist if str(h.get("note") or "").strip()]
     for h in hist:
         h.pop("t")
     hok = [h for h in hist if h["status"] == "ok"]
@@ -592,6 +606,7 @@ def client(uid: int, cid: int):
             "added": _dmy(r["created_at"]), "hidden": bool("hidden" in r.keys() and r["hidden"]),
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
+            "all_notes": _merge_notes(nl, sale_notes),
             "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),

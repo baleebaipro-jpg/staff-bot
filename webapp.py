@@ -3515,6 +3515,9 @@ PAGE = r"""<!doctype html>
   body.erp-ui:not(.erp-light) .cn-note { background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.3); border-left-color: #f87171; }
   .cn-t { white-space: pre-line; font-size: 15px; line-height: 1.45; color: var(--text); }
   .cn-m { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; font-size: 12.5px; color: var(--hint); }
+  .cn-tag { display: inline-block; border: 0; margin: 0 0 7px; padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 600;
+    background: rgba(239,68,68,.12); color: #d93d42; }
+  body.erp-ui:not(.erp-light) .cn-tag { color: #ff8a8a; }
   .cn-del { border: 0; background: none; color: #e5484d; font-weight: 600; font-size: 13px; padding: 4px 0 4px 10px; }
   /* фильтр: строки с датами / магазин */
   .cf-sel { margin: 0 0 8px !important; width: 100%; }
@@ -8301,7 +8304,7 @@ async function shopClient() {
   let c; try { c = await cpost({action: "get", id: shopCid}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (shopSub !== "client") return;
   const P = shopS.me.perms, owner = shopS.me.role === "owner", canB = P.includes("bonus_edit"), canUnf = canB || P.includes("unfreeze");
-  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["notes", "Заметки" + ((c.notes || []).length ? " · " + c.notes.length : "")],
+  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["notes", "Заметки" + ((c.all_notes || c.notes || []).length ? " · " + (c.all_notes || c.notes).length : "")],
     ["hist", "История"], ["bonus", "Бонусы"], ["debt", "Долги" + (c.debt ? " · 1" : "")]];
   if (!tabs.some(t => t[0] === cliTab)) cliTab = "dash";
   const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
@@ -8369,7 +8372,11 @@ async function shopClient() {
   }
   if (cliTab === "notes") body = `<div class="card"><textarea id="cn-text" rows="3" maxlength="1000" placeholder="Новая заметка: размер 17, любит серебро, звонить после 18:00" style="margin:0 0 10px"></textarea>
       <button class="btn btn-main" style="width:100%" id="cn-add">Добавить заметку</button></div>
-    ${(c.notes || []).length ? `<div class="cn-list">${c.notes.map(n => `<div class="cn-note"><div class="cn-t">${esc(n.text)}</div>
+    ${(c.all_notes || c.notes || []).length ? `<div class="cn-list">${(c.all_notes || c.notes).map(n => n.sale ? `<div class="cn-note cn-sale">
+      <button class="cn-tag" data-cns="${esc(n.src + ":" + n.sale_id)}">${n.status === "return" ? "Заметка возврата" : "Заметка продажи"} №${esc(n.sale_id)}${n.src !== "erp" ? " · BILLZ" : ""} ›</button>
+      <div class="cn-t">${esc(n.text)}</div>
+      <div class="cn-m"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.point ? " · " + esc(n.point) : ""}${n.seller ? " · " + esc(n.seller) : ""}</span></div></div>`
+    : `<div class="cn-note"><div class="cn-t">${esc(n.text)}</div>
       <div class="cn-m"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.by ? " · " + esc(n.by) : ""}${n.billz ? " · BILLZ" : ""}</span>
         ${n.by_uid === shopS.me.id || owner ? `<button class="cn-del" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
       : `<div class="card empty">Заметок пока нет</div>`}`;
@@ -8403,6 +8410,9 @@ async function shopClient() {
     cpost({action: "delete", id: c.id}).then(r => { toast(r.msg); if (r.ok) { shopSub = shopSubPrev || "clients"; shopSubPrev = null; renderShop(); } }).catch(e => toast(e.message)));
   if ($("cn-add")) $("cn-add").onclick = () => { const t = $("cn-text").value.trim(); if (!t) return toast("Напишите заметку");
     cpost({action: "note_add", id: c.id, text: t}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); };
+  document.querySelectorAll("[data-cns]").forEach(b => b.onclick = () => {  // заметка продажи → открыть эту продажу в «Истории»
+    const k = b.dataset.cns; cliTab = "hist"; cliPayF = ""; cliOpenH = k;
+    shopClient().then(() => { const el = [...document.querySelectorAll("[data-ch]")].find(x => x.dataset.ch === k); if (el) el.scrollIntoView({block: "center", behavior: "smooth"}); }); });
   document.querySelectorAll("[data-cnd]").forEach(b => b.onclick = () => tg.showConfirm("Удалить заметку?", ok => ok &&
     cpost({action: "note_del", nid: +b.dataset.cnd}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message))));
   if ($("cc-tier") && owner) $("cc-tier").onclick = () => tierSheet(c);
