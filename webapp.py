@@ -386,6 +386,22 @@ def api_msgr_admin(uid, data):
                    numbers_enabled=tgnumbers.enabled())
 
 
+@app.post("/api/app/team_token")
+def api_app_team_token():
+    """RADI ERP → RADI Team без второго входа: по сессии приложения ERP выдаётся сессия кабинета сотрудника
+    (platform «team-erp» — как у приложения RADI Team). Только для тех, кто в команде (сотрудник или руководитель)."""
+    tok = (request.get_json(silent=True) or {}).get("appToken")
+    uid = appauth.session_user(tok)
+    if not uid or not appauth.session_platform(tok).startswith("erp"):
+        return jsonify(ok=False, msg="Войдите в RADI ERP заново"), 403
+    if not (core.employee(uid) or core.is_admin(uid)):
+        return jsonify(ok=False, msg="Вас нет в команде RADI Team"), 403
+    with core.db() as c:  # одна такая сессия на человека — старые (прошлые нажатия) убираем
+        c.execute("DELETE FROM app_sessions WHERE user_id=? AND platform='team-erp' AND last_seen < ?",
+                  (uid, (core.now() - timedelta(days=1)).strftime(core.FMT)))
+    return jsonify(ok=True, token=appauth.new_session(uid, "team-erp"))
+
+
 @app.post("/api/app/logout")
 def api_app_logout():
     appauth.logout((request.get_json(silent=True) or {}).get("appToken"))
@@ -959,7 +975,9 @@ def api_shop_state(uid, data):
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
     co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
-                  "point_id": me.get("point_id"), "name": core.name(uid), "login": shop.my_login(uid)},
+                  "ava_v": ava_version(uid), "team": bool(core.employee(uid) or core.is_admin(uid)),
+                  "point_id": me.get("point_id"), "name": core.name(uid), "login": shop.my_login(uid),
+                  "edit_sale": shop.can_edit_sale(uid)},
            "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
            "settings": shop.settings(), "points": shop.points(), "pay_types": shop.pay_types(),
            "pay_kinds": shop.PAY_KINDS, "roles": shop.ROLES, "perm_titles": shop.PERMS,
@@ -1079,7 +1097,8 @@ def api_shop_clients(uid, data):
         return bad
     a = data.get("action") or "list"
     if a == "list":
-        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine"))))
+        return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine")),
+                                   flt=data.get("flt") if isinstance(data.get("flt"), dict) else None))
     if a == "get":
         r = ec.client(uid, int(data.get("id") or 0))
         return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
@@ -1153,6 +1172,21 @@ def api_shop_sale_delete(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+@app.post("/api/shop/sale_edit")
+@need_user(staff=True)
+def api_shop_sale_edit(uid, data):
+    """ERP: продажа — ссылка на чек (кто видит продажу) / редактирование (только руководитель)."""
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    sid = int(data.get("id") or 0)
+    if data.get("action") == "receipt":
+        tok = shop.receipt_link_token(sid, uid)
+        return jsonify(ok=bool(tok), url=(request.host_url + "check/" + tok) if tok else "", msg="" if tok else "Продажа не найдена")
+    ok, msg = shop.edit_sale(uid, sid, data)
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/shop/promo")
 @need_user(staff=True)
 def api_shop_promo(uid, data):
@@ -1185,6 +1219,7 @@ def sale_check(token):
     free = d["amount"] - sum(i["price"] * i["qty"] for i in d["items"])
     if free > 0.5:
         items += f"<tr><td>{'Произвольная сумма' if d['items'] else 'Покупка'}</td><td class=r>{m(free)}</td></tr>"
+    auto_print = "<script>addEventListener('load',()=>setTimeout(print,300))</script>" if request.args.get("print") else ""
     rows = [("Сумма", m(d["amount"]))]
     if d["discount"]:
         rows.append(("Скидка" + (f" ({h(d['promo'])})" if d.get("promo") else ""), "−" + m(d["discount"])))
@@ -1217,7 +1252,7 @@ table{{width:100%;border-collapse:collapse;font-size:14px}} td{{padding:7px 0;bo
 <tr><td class=t>Итого</td><td class="r t">{m(tot)} UZS</td></tr>
 {''.join(f"<tr><td>{k}</td><td class=r>{v}</td></tr>" for k, v in rows)}
 </table><div class=s style="margin-top:14px">Спасибо за покупку! · Xaridingiz uchun rahmat!</div>
-<div class=p><button onclick="print()">🖨 Печать / Сохранить PDF</button></div></div></body></html>"""
+<div class=p><button onclick="print()">🖨 Печать / Сохранить PDF</button></div></div>{auto_print}</body></html>"""
     return page
 
 
@@ -2062,10 +2097,10 @@ PAGE = r"""<!doctype html>
 <title>Личный кабинет</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-ext-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-ext-wght-normal.woff2) format("woff2"); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
-  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-wght-normal.woff2) format("woff2"); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
-  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-ext-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-ext-wght-normal.woff2) format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
-  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-wght-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-wght-normal.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-ext-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-ext-opsz-normal.woff2) format("woff2"); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-opsz-normal.woff2) format("woff2"); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-ext-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-ext-opsz-normal.woff2) format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-opsz-normal.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
   :root {
     --bg: #0d0e1c; --card: #171a2e; --card2: #1e2140; --line: rgba(255,255,255,.07);
     --text: #f4f5ff; --hint: #9a9fbd; --accent: #7c5cff; --accent2: #5b8cff;
@@ -2662,6 +2697,21 @@ PAGE = r"""<!doctype html>
   .crm-photo span { flex: 1; }
   .crm-photo button { background: none; border: 0; color: inherit; font-size: 18px; }
   #splash.out { opacity: 0; visibility: hidden; }
+  /* заставка RADI ERP: белый фон; логотип проявляется из размытия → фиолетовый блик по буквам → плавный уход */
+  #splash.erp-sp { background: #fff; gap: 34px; transition: opacity .55s ease, visibility .55s, transform .55s ease; }
+  #splash.erp-sp.out { transform: scale(1.04); }
+  .esp-logo { position: relative; width: 72%; max-width: 380px; aspect-ratio: 1130 / 209; }
+  .esp-logo img { width: 100% !important; max-width: none !important; height: 100%; display: block;
+    animation: espIn 1s cubic-bezier(.2,.8,.2,1) both !important; }
+  .esp-shine { position: absolute; inset: 0; pointer-events: none;
+    -webkit-mask: url(/static/radi-erp-logo.png) center / contain no-repeat; mask: url(/static/radi-erp-logo.png) center / contain no-repeat;
+    background: linear-gradient(105deg, transparent 35%, rgba(167,139,250,.95) 48%, #7c3aed 52%, transparent 65%) no-repeat;
+    background-size: 260% 100%; background-position: 130% 0; animation: espShine 1s ease-in-out .85s both; }
+  .esp-line { opacity: 0; animation: espLate .4s ease 2.2s forwards; background: rgba(0,0,0,.07) !important; }
+  .esp-line i { background: linear-gradient(90deg, transparent, #7c3aed, transparent) !important; }
+  @keyframes espIn { from { opacity: 0; transform: scale(.9); filter: blur(12px); letter-spacing: .2em; } to { opacity: 1; transform: none; filter: blur(0); } }
+  @keyframes espShine { from { background-position: 130% 0; } to { background-position: -30% 0; } }
+  @keyframes espLate { to { opacity: 1; } }
   #splash img { width: 70%; max-width: 360px; animation: spIn 1.1s cubic-bezier(.2,.8,.2,1) both, spGlow 2.4s ease-in-out 1.1s infinite; }
   .sp-line { width: 120px; height: 2px; border-radius: 2px; background: rgba(var(--wr, 255,255,255),.08); overflow: hidden; }
   .sp-line i { display: block; width: 40%; height: 100%; background: linear-gradient(90deg, transparent, var(--eb, #c4b5fd), transparent);
@@ -2830,6 +2880,15 @@ PAGE = r"""<!doctype html>
   .sw-row:first-child { border-top: none; }
   .f-lbl { font-size: 12.5px; color: var(--hint); margin: 10px 0 5px; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sv-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .sv-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .sv-mi { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; margin-bottom: 8px; border-radius: 14px;
+           background: var(--card2); color: var(--text); font-size: 15.5px; font-weight: 600; text-align: left; }
+  .sv-mi > span:first-child { width: 22px; text-align: center; }
+  .sv-eh { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .sv-pr { display: grid; grid-template-columns: 1fr 1fr 34px; gap: 8px; align-items: center; background: var(--card2); border-radius: 14px; padding: 6px 8px 6px 14px; margin-top: 8px; }
+  .sv-pr input { margin: 0; text-align: right; }
+  .sv-px { width: 30px; height: 30px; border-radius: 50%; background: var(--red); color: #fff; font-weight: 700; }
   .pay-row { display: grid; grid-template-columns: 1.3fr 1fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
   .pay-row select, .pay-row input { margin: 0; }
   .cl-card { background: rgba(var(--ebr, 139,92,246),.14); border: 1px solid rgba(var(--ebr, 167,139,250),.35); border-radius: 14px; padding: 10px 12px; margin: 8px 0; }
@@ -3194,11 +3253,25 @@ PAGE = r"""<!doctype html>
   /* ===== ERP: ровно и плавно — один шрифт (Inter, встроен) на всех устройствах, сетка по центру, лёгкие анимации ===== */
   body.erp-ui, body.erp-ui button, body.erp-ui input, body.erp-ui select, body.erp-ui textarea {
     font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-    font-feature-settings: "cv11", "ss01", "tnum"; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
-  body.erp-ui { letter-spacing: -.011em; }
-  body.erp-ui .sh-title { font-size: 32px; font-weight: 650; letter-spacing: -.03em; line-height: 1.15; }
-  body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { font-weight: 600; letter-spacing: -.015em; }
-  body.erp-ui .big-sum, body.erp-ui .pad-sum { font-weight: 650; letter-spacing: -.03em; }
+    font-feature-settings: normal; font-variant-numeric: normal; font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
+  /* Inter + Inter Display (оптический размер сам: крупный текст — тоньше и плотнее, как в Linear / Apple).
+     Цифры одинаковой ширины — только в суммах и таблицах, в обычном тексте — обычные. */
+  body.erp-ui { letter-spacing: -.009em; font-weight: 400; }
+  body.erp-ui .sh-title { font-size: 32px; font-weight: 700; letter-spacing: -.022em; line-height: 1.12; }
+  body.erp-ui #view-shop b, body.erp-ui #view-shop h3 { font-weight: 600; letter-spacing: -.012em; }
+  body.erp-ui .sheet h3, body.erp-ui #inv-sheet h3 { font-weight: 650; letter-spacing: -.018em; }
+  body.erp-ui .big-sum, body.erp-ui .pad-sum { font-weight: 600; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+  body.erp-ui .num, body.erp-ui td.num, body.erp-ui .tx-a, body.erp-ui .tbl td, body.erp-ui .cl-pills, body.erp-ui .inv-top b,
+  body.erp-ui .pad-k, body.erp-ui .pad button { font-variant-numeric: tabular-nums; }
+  body.erp-ui .hint { letter-spacing: -.003em; }
+  body.erp-ui .btn { font-weight: 590; letter-spacing: -.008em; }
+  /* меньше жирного: жирные — только заголовки и главные суммы; имена и значения — полужирные; подписи — обычные, серые */
+  body.erp-ui #view-shop b, body.erp-ui #view-shop strong, body.erp-ui #inv-sheet b { font-weight: 590 !important; }
+  body.erp-ui #view-shop .sh-title, body.erp-ui #view-shop .big-sum, body.erp-ui #view-shop .big-sum b { font-weight: 700 !important; }
+  body.erp-ui #shop-nav button, body.erp-ui #shop-nav span { font-weight: 500 !important; letter-spacing: 0; }
+  body.erp-ui .pill, body.erp-ui .cl-bd, body.erp-ui .chips button, body.erp-ui .seg button { font-weight: 550 !important; }
+  body.erp-ui .tbl th { font-weight: 500 !important; }
   /* без размытия — оно и «тормозит» анимации */
   body.erp-ui *, body.erp-ui *::before, body.erp-ui *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
   body.erp-ui #shop-nav { background: var(--sheet) !important; }
@@ -3327,6 +3400,39 @@ PAGE = r"""<!doctype html>
   .sh-btns { display: flex; align-items: center; gap: 10px; }
   .sh-ava { width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--eb, #7c3aed); color: var(--on-t, #fff); font-weight: 800; font-size: 15px; flex: none; cursor: pointer; padding: 0; }
   body.erp-desk .sh-ava { display: none; }
+  .sh-ava { overflow: hidden; } .sh-ava img, .pf-ava img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+  .pf-ava { overflow: hidden; }
+  .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
+  #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
+    background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
+  /* переход RADI ERP ↔ RADI Team: без заставки с логотипом — экран уходит вглубь, фиолетовое свечение, кабинет проявляется */
+  #xfade { position: fixed; inset: 0; z-index: 130; pointer-events: none; opacity: 0; transition: opacity .5s cubic-bezier(.4,0,.2,1);
+    background: radial-gradient(520px 420px at 85% 0%, rgba(124,58,237,.42), transparent 70%),
+                radial-gradient(460px 380px at 0% 100%, rgba(91,33,182,.32), transparent 70%), #06050c; overflow: hidden; }
+  #xfade.on { opacity: 1; pointer-events: auto; }
+  #xfade.to-light { background: #f5f5f7; } #xfade.to-dark { background: #000; }
+  .xf-orb { position: absolute; left: 50%; top: 50%; width: 90px; height: 90px; margin: -45px 0 0 -45px; border-radius: 50%; opacity: 0;
+    background: radial-gradient(circle, rgba(221,214,254,.95) 0%, rgba(167,139,250,.65) 28%, rgba(124,58,237,.25) 52%, transparent 72%); }
+  #xfade.on .xf-orb { animation: xfBloom 1s cubic-bezier(.2,.8,.2,1) .05s both; }
+  #xfade.to-light .xf-orb, #xfade.to-dark .xf-orb { background: radial-gradient(circle, rgba(167,139,250,.55), rgba(124,58,237,.18) 45%, transparent 70%); }
+  @keyframes xfBloom { 0% { opacity: 0; transform: scale(.2); } 45% { opacity: 1; } 100% { opacity: 0; transform: scale(9); } }
+  body.xf-out > *:not(#xfade):not(#splash) { transform: scale(.94); filter: blur(6px); opacity: .5; transform-origin: 50% 40%;
+    transition: transform .55s cubic-bezier(.4,0,.2,1), filter .55s ease, opacity .55s ease; }
+  #splash.tm-sp { transition: opacity .7s cubic-bezier(.4,0,.2,1), visibility .7s, transform .7s cubic-bezier(.4,0,.2,1); }
+  #splash.tm-sp.out { transform: scale(1.06); }
+  #splash.tm-sp .xf-orb { opacity: .9; animation: xfBreath 1.6s ease-in-out infinite; }
+  #splash.erp-sp.xf-quick { background: #f5f5f7; transition: opacity .6s cubic-bezier(.4,0,.2,1), visibility .6s; }
+  #splash.erp-sp.xf-quick.xf-dark { background: #000; }
+  #splash.erp-sp.xf-quick.out { transform: none; }
+  @keyframes xfBreath { 0%, 100% { transform: scale(.9); opacity: .55; } 50% { transform: scale(1.35); opacity: 1; } }
+  body.xf-in #brand, body.xf-in [id^="view-"]:not(.hidden) > *, body.xf-in #shop-body > *, body.xf-in .sh-top {
+    animation: xfRise .8s cubic-bezier(.16,1,.3,1) both; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(2), body.xf-in #shop-body > :nth-child(2) { animation-delay: .06s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(3), body.xf-in #shop-body > :nth-child(3) { animation-delay: .12s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(4), body.xf-in #shop-body > :nth-child(4) { animation-delay: .18s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(5), body.xf-in #shop-body > :nth-child(5) { animation-delay: .24s; }
+  body.xf-in [id^="view-"]:not(.hidden) > :nth-child(n+6), body.xf-in #shop-body > :nth-child(n+6) { animation-delay: .3s; }
+  @keyframes xfRise { from { opacity: 0; transform: translateY(22px) scale(.985); filter: blur(6px); } to { opacity: 1; transform: none; filter: blur(0); } }
   .pf-top { text-align: center; padding: 8px 0 16px; }
   .pf-ava { width: 92px; height: 92px; border-radius: 50%; background: var(--eb, #7c3aed); color: var(--on-t, #fff); display: flex; align-items: center; justify-content: center; font-size: 34px; font-weight: 800; margin: 0 auto 12px; }
   .pf-top b { display: block; font-size: 21px; }
@@ -3383,6 +3489,34 @@ PAGE = r"""<!doctype html>
   .cl-cards { display: grid; gap: 10px; }
   .cl-card { margin: 0 !important; padding: 14px 16px !important; cursor: pointer; }
   .cl-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  /* «Все клиенты»: пометки статуса и компании, фильтр */
+  .cl-bds { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+  .cl-bds:empty { display: none; }
+  .cl-bd { display: inline-block; font-size: 11px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 99px; letter-spacing: .02em;
+    vertical-align: 2px; white-space: nowrap; background: rgba(127,127,140,.14); color: var(--hint); }
+  td .cl-bd { margin-left: 4px; }
+  .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
+  .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
+  .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
+  .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
+  body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
+  body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
+  .cl-srch { display: flex; gap: 8px; align-items: center; }
+  .cl-srch input { flex: 1; min-width: 0; }
+  .cl-fbtn { position: relative; flex: none; width: 46px; height: 46px; border-radius: 14px; border: 0; display: grid; place-items: center;
+    background: var(--card2, rgba(127,127,140,.12)); color: var(--text); }
+  .cl-fbtn.on { background: var(--blue, #7c3aed); color: #fff; }
+  .cl-fbtn i { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; border-radius: 9px; background: #ef4444; color: #fff;
+    font: 700 11px/18px system-ui; font-style: normal; padding: 0 4px; }
+  .cl-fsum { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+  .cl-fsum span { font-size: 12.5px; padding: 5px 10px; border-radius: 99px; background: rgba(var(--ebr, 124,58,237),.12); color: var(--blue-t, #7c3aed); font-weight: 600; }
+  .cl-fsum button { border: 0; background: none; color: var(--red, #ef4444); font-weight: 700; font-size: 12.5px; padding: 5px 4px; }
+  .cf-l { font-size: 12.5px; font-weight: 700; color: var(--hint); text-transform: uppercase; letter-spacing: .04em; margin: 14px 2px 7px; }
+  .cf-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+  .cf-chips button { border: 1px solid var(--line); background: transparent; color: var(--text); border-radius: 99px; padding: 8px 13px; font-size: 13.5px; font-weight: 600; }
+  .cf-chips button.on { background: var(--blue, #7c3aed); border-color: var(--blue, #7c3aed); color: #fff; }
+  .cf-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cf-2 input, #cf-mgr { margin: 0; width: 100%; }
   .cl-pills .pill { margin: 0; }
   .pill.cl-dt, body.erp-ui #view-shop .pill.cl-dt { color: var(--red) !important; }
 
@@ -3412,6 +3546,32 @@ PAGE = r"""<!doctype html>
   .db-pg span { color: var(--hint); padding: 0 4px; }
   .db-per { display: flex; align-items: center; gap: 8px; color: var(--hint); font-size: 13.5px; }
   .db-per select { margin: 0; width: auto; padding: 6px 10px; }
+  /* ===== RADI ERP: фиолетовый акцент (цвет RADI; переменные --blue* исторически) и заметные линии. Цвет — в переменных: ночь / день ===== */
+  body.erp-ui { --line: rgba(255,255,255,.15); --blue: #8b5cf6; --blue-t: #b49cff; --eb: #8b5cf6; --ebr: 139,92,246; --ea: #b49cff; --ear: 180,156,255;
+    --on-bg: #8b5cf6; --on-t: #fff; }
+  body.erp-ui.erp-light { --line: rgba(0,0,0,.12); --blue: #7c3aed; --blue-t: #6d28d9; --eb: #7c3aed; --ebr: 124,58,237; --ea: #6d28d9; --ear: 109,40,217;
+    --on-bg: #7c3aed; --on-t: #fff; }
+  body.erp-ui.erp-light #view-shop .card, body.erp-ui.erp-light .dk-in { border-color: rgba(0,0,0,.09) !important; }
+  body.erp-ui .kv, body.erp-ui .tx, body.erp-ui .sale { border-top: 1px solid var(--line) !important; }
+  body.erp-ui .mod-h, body.erp-ui .dk-dh, body.erp-ui .ch-items > div, body.erp-ui .dk-tbl th, body.erp-ui .dk-tbl td { border-bottom: 1px solid var(--line) !important; }
+  body.erp-ui .tx-a, body.erp-ui a.tx-a, body.erp-ui .kv b.tx-a { color: var(--blue-t); }  /* без !important — возвраты остаются красными */
+  body.erp-ui .seg button.on, body.erp-ui .chips button.on { background: var(--blue) !important; color: #fff !important; }
+  body.erp-ui #shop-nav button.on { color: var(--blue-t) !important; background: rgba(var(--ebr),.14) !important; }
+  body.erp-ui .pay-tile.on { border-color: var(--blue) !important; background: rgba(var(--ebr),.12) !important; }
+  body.erp-ui #view-shop input:focus, body.erp-ui .sheet input:focus, body.erp-ui .sheet textarea:focus, body.erp-ui .dk-in input:focus { box-shadow: 0 0 0 1.5px var(--blue) !important; }
+  body.erp-ui .sh-icon { color: var(--blue-t); }
+  /* телефон — во всю ширину, как в BILLZ: карточки от края до края, остальное (поиск, фильтры, заголовки) — с отступом */
+  body.erp-ui:not(.erp-desk) .wrap { padding-left: 0; padding-right: 0; }
+  body.erp-ui:not(.erp-desk) #view-shop .sh-head { padding-left: 18px; padding-right: 14px; }
+  body.erp-ui:not(.erp-desk) #shop-body { padding-left: 12px; padding-right: 12px; box-sizing: border-box; }
+  body.erp-ui:not(.erp-desk) #shop-body > .card { margin-left: -12px; margin-right: -12px; border-left: 0 !important; border-right: 0 !important; border-radius: 24px;
+    padding-left: 20px; padding-right: 20px; }
+  /* переход внутрь (продажа) — страница выезжает справа; назад — слева */
+  body.erp-ui #shop-body.anim-push { animation: erpPush .42s cubic-bezier(.2,.85,.25,1) both; }
+  body.erp-ui #shop-body.anim-pop { animation: erpPopBack .36s cubic-bezier(.2,.85,.25,1) both; }
+  @keyframes erpPush { from { transform: translate3d(38%, 0, 0); opacity: 0; } 40% { opacity: 1; } to { transform: none; opacity: 1; } }
+  @keyframes erpPopBack { from { transform: translate3d(-22%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+  #view-shop { overflow-x: clip; }
 </style>
 </head>
 <body>
@@ -3425,6 +3585,17 @@ PAGE = r"""<!doctype html>
   <button class="rec-x" id="rec-x">Отмена</button>
 </div>
 <div id="splash"><img src="/static/radi-logo.png" alt="RADI &amp; CO."><div class="sp-line"><i></i></div></div>
+<script>/* RADI ERP: своя заставка — белый фон, логотип RADI & CO. (анимация всегда целиком, не зависит от загрузки) */
+(function () { var s = document.getElementById("splash"), bars = function (c, l) { try { window.RadiApp.setBars(c, l); } catch (e) {} };
+  if (/[?&]app=team\b/.test(location.search)) {  // RADI Team из RADI ERP: без логотипа — только мягкое свечение и плавное появление
+    s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars("#06050c", false); return; }
+  if (!/[?&]app=erp\b/.test(location.search)) return;
+  var back = ""; try { back = sessionStorage.getItem("radi_xf") || ""; sessionStorage.removeItem("radi_xf"); } catch (e) {}
+  if (back) {  // возврат из RADI Team в кассу — тоже без заставки
+    var dark = back === "dark"; s.className = "erp-sp xf-quick" + (dark ? " xf-dark" : ""); s.innerHTML = "";
+    bars(dark ? "#000000" : "#f5f5f7", !dark); return; }
+  s.className = "erp-sp";
+  s.innerHTML = '<div class="esp-logo"><img src="/static/radi-erp-logo.png" alt="RADI &amp; CO."><i class="esp-shine"></i></div><div class="sp-line esp-line"><i></i></div>'; })();</script>
 <div class="wrap">
   <div class="brand brand-c hidden" id="brand">
     <img class="brand-logo" src="/static/radi-logo.png" alt="RADI &amp; CO.">
@@ -4073,8 +4244,10 @@ const APP = new URLSearchParams(location.search).get("app") || (window.RadiApp ?
 const realTg = window.Telegram && window.Telegram.WebApp;
 const IS_APP = !!APP && !(realTg && realTg.initData);
 const ERP_APP = IS_APP && APP === "erp";  // приложение RADI ERP — только раздел «Продажи» (ERP)
-const appToken = { get: () => { try { return localStorage.getItem("radi_app_token") || ""; } catch (e) { return ""; } },
-  set: v => { try { v ? localStorage.setItem("radi_app_token", v) : localStorage.removeItem("radi_app_token"); } catch (e) {} } };
+// ?app=team — кабинет RADI Team, открытый из приложения RADI ERP (свой вход, выданный по входу в ERP)
+const TOK_KEY = APP === "team" ? "radi_team_token" : "radi_app_token";
+const appToken = { get: () => { try { return localStorage.getItem(TOK_KEY) || ""; } catch (e) { return ""; } },
+  set: v => { try { v ? localStorage.setItem(TOK_KEY, v) : localStorage.removeItem(TOK_KEY); } catch (e) {} } };
 const appBackState = {on: false, cb: null};
 const vib = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 const tg = IS_APP ? {
@@ -4099,6 +4272,7 @@ function radiBack() {
       if (shopTab === "catalog" && catEdit) { catEdit = null; renderShop(); return true; }
       if (shopTab === "sell" && cart.step !== "amount" && !(cart.step === "details" && sellDeskOn())) { cart.step = cart.step === "details" ? "amount" : "details"; shopSell(); return true; }
       if (shopTab === "menu" && shopSub) { menuBack(); return true; }
+      if (shopTab === "list" && shopOpenTx && !isDesk()) { shopOpenTx = null; shopDir = "pop"; renderShop(); return true; }
       if (shopTab !== "home" && data && (data.is_admin || ERP_APP)) { shopTab = "home"; shopSub = null; loadShop(); return true; }
       if (ERP_APP) return false;  // RADI ERP: с главной — свернуть приложение
     }
@@ -4209,7 +4383,7 @@ document.addEventListener("click", e => {
 }, true);
 if (IS_APP) {
   document.documentElement.classList.add("app");
-  window.appBack = radiBack;
+  window.appBack = () => radiBack() || (APP === "team" ? (xfGo("/?app=erp", true), true) : false);  // RADI Team из ERP: «назад» — в кассу
   if (appOutdated()) setTimeout(appUpdatePrompt, 1500);  // кнопка «Назад» Android: true — обработали, false — свернуть приложение
   document.addEventListener("contextmenu", e => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
   document.addEventListener("copy", e => { if (!/INPUT|TEXTAREA/.test((e.target || {}).tagName || "")) e.preventDefault(); });
@@ -5844,6 +6018,12 @@ let openedShop = false;
 const splashT0 = Date.now();
 function hideSplash(fast = false) {
   const s = document.getElementById("splash"); if (!s || s.classList.contains("out")) return;
+  if (s.classList.contains("tm-sp") || s.classList.contains("xf-quick")) {  // переход ERP ↔ Team: свечение уходит, экран проявляется
+    if (s._t) return; s._t = 1; if (s.classList.contains("xf-quick")) try { erpTheme(); } catch (e) {}
+    requestAnimationFrame(() => { document.body.classList.add("xf-in"); s.classList.add("out"); setTimeout(() => document.body.classList.remove("xf-in"), 1300); });
+    return; }
+  if (s.classList.contains("erp-sp")) {  // RADI ERP: анимация логотипа всегда целиком (~1.9 с), потом плавный уход
+    if (s._t) return; s._t = setTimeout(() => { s.classList.add("out"); try { erpTheme(); } catch (e) {} }, Math.max(0, 1900 - (Date.now() - splashT0))); return; }
   if (fast) { s.style.transition = "opacity .25s ease, visibility .25s"; s.classList.add("out"); return; }  // клиентам — сразу
   setTimeout(() => s.classList.add("out"), Math.max(0, 700 - (Date.now() - splashT0)));  // сотрудникам — минимум ~0.7 с
 }
@@ -5994,6 +6174,9 @@ async function appLogin() {
 function appLogout() {
   tg.showConfirm("Ilovadan chiqish? / Выйти из приложения?", ok => { if (!ok) return;
     fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: appToken.get()})});
+    let tt = ""; try { tt = localStorage.getItem("radi_team_token") || ""; localStorage.removeItem("radi_team_token"); } catch (e) {}
+    if (tt && APP !== "team") fetch("/api/app/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({appToken: tt})});
+    if (APP === "team") return location.replace("/?app=erp");
     appToken.set(""); erpCacheClear(); location.reload(); });
 }
 
@@ -6492,6 +6675,7 @@ function langSwitch(id, langs, cur, onPick) {
   box.querySelectorAll("[data-lng]").forEach(b => b.onclick = () => { if (b.dataset.lng !== cur) onPick(b.dataset.lng); });
 }
 /* ================= ERP: продажи ================= */
+let shopDir = "";  // направление перехода: push — внутрь (продажа), pop — назад
 let shopS = null, shopTab = "home", shopSub = null, shopDay = null, shopQ = "", shopOpenTx = null, shopSource = "erp";
 let shopPoint = (() => { try { return +(localStorage.getItem("radi_erp_pt") || 0) || null; } catch (e) { return null; } })();  // выбранный магазин («Сменить магазин»)
 function setPoint(v) { shopPoint = v ? +v : null; try { shopPoint ? localStorage.setItem("radi_erp_pt", shopPoint) : localStorage.removeItem("radi_erp_pt"); } catch (e) {} }
@@ -6609,6 +6793,9 @@ function erpTheme(v) {
   const on = document.body.classList.contains("erp-ui"), light = erpThemeGet() === "light";
   document.body.classList.toggle("erp-light", on && light);
   try { const c = on ? (light ? "#f5f5f7" : "#000000") : "#0d0e1c"; tg.setHeaderColor(c); tg.setBackgroundColor(c); } catch (e) {}
+  try { if (on && window.RadiApp && window.RadiApp.setBars) {  // полосы Android — цвета приложения; пока идёт белая заставка — белые
+    const sp = document.getElementById("splash"), white = sp && sp.classList.contains("erp-sp") && !sp.classList.contains("xf-quick") && !sp.classList.contains("out");
+    window.RadiApp.setBars(white ? "#ffffff" : light ? "#f5f5f7" : "#000000", white || light); } } catch (e) {}
   document.querySelectorAll("[data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (light ? "light" : "dark")));
   if (on && v) erpClean(document.body);
 }
@@ -6686,11 +6873,13 @@ function companyPicker(first) {
 let shopScreen = "";
 function renderShop() {
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
-  const scr = document.body.dataset.stab + ":" + (shopSub === "client" ? shopCid : "") + ":" + (shopTab === "sell" ? cart.step : "") + ":" + (shopTab === "catalog" && catEdit ? catEdit.id : "") + ":" + (shopSub === "set" ? setSec || "" : "");
+  const scr = document.body.dataset.stab + ":" + (shopSub === "client" ? shopCid : "") + ":" + (shopTab === "sell" ? cart.step : "") + ":" + (shopTab === "catalog" && catEdit ? catEdit.id : "") + ":" + (shopSub === "set" ? setSec || "" : "") + ":" + (shopTab === "list" && !isDesk() ? shopOpenTx || "" : "");
   if (scr !== shopScreen) {  // новый экран — мягкое появление; обновление того же экрана — без анимации
-    shopScreen = scr; const sb = $("shop-body"); sb.classList.remove("anim"); void sb.offsetWidth; sb.classList.add("anim");
-    clearTimeout(sb._an); sb._an = setTimeout(() => sb.classList.remove("anim"), 400);
+    shopScreen = scr; const sb = $("shop-body"), cls = shopDir ? "anim-" + shopDir : "anim"; shopDir = "";
+    sb.classList.remove("anim", "anim-push", "anim-pop"); void sb.offsetWidth; sb.classList.add(cls);
+    clearTimeout(sb._an); sb._an = setTimeout(() => sb.classList.remove(cls), 460);
   }
+  shopDir = "";
   if (isDesk()) erpSide();
   const head = $("sh-head-btn"); head.style.visibility = "hidden"; head.onclick = null;
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title;
@@ -6698,7 +6887,8 @@ function renderShop() {
     + esc(`${shopS.me.role_title} · ${((shopS.points.find(x => x.id === shopS.me.point_id) || {}).title) || "все филиалы"}`);
   $("shop-sub").onclick = shopS.companies && shopS.companies.length > 1 ? () => companyPicker(false) : null;
   if (shopS.points && shopPoint && !shopS.points.some(p => p.id === shopPoint)) setPoint(null);  // магазин другой компании
-  $("sh-ava").textContent = erpInit(shopS.me.name); $("sh-ava").onclick = profileSheet;
+  $("sh-ava").innerHTML = shopS.me.ava_v ? `<img src="/avatar/${shopS.me.id}.jpg?v=${shopS.me.ava_v}" alt="" onerror="this.outerHTML='${esc(erpInit(shopS.me.name))}'">` : esc(erpInit(shopS.me.name));
+  $("sh-ava").onclick = profileSheet;
   setTimeout(backTrap.sync, 0);
   if (shopTab === "home") return shopHome();
   if (shopTab === "sell") return shopSell();
@@ -6707,7 +6897,7 @@ function renderShop() {
   return shopMenu();
 }
 document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => {
-  shopTab = b.dataset.snav; shopSub = null; setSec = null; cfOpen = false; catEdit = null; if (cart.step === "client") cart.step = "details"; shopGo();
+  shopTab = b.dataset.snav; shopSub = null; setSec = null; cfOpen = false; if (!isDesk()) shopOpenTx = null; catEdit = null; if (cart.step === "client") cart.step = "details"; shopGo();
 });
 function sourceSwitch(id) {
   if (!shopS.owner_view || !shopS.billz_on) return "";
@@ -7570,7 +7760,7 @@ function txDetail(x) { return `<div class="tot">${(x.items || []).map(it => `�
         <br>🧑‍💼 Продавец: <b>${esc(x.seller)}</b> · касса: ${esc(x.cashier)}
         ${x.bonus_amount ? `<br>${x.bonus_frozen ? "🧊" : "🎀"} Бонус: <b>${sm(x.bonus_amount)}</b>` : ""}${x.contract ? `<br>📄 Договор: <b>${esc(x.contract)}</b>` : ""}${x.exchange ? "<br>🔁 Обмен разрешён" : ""}${x.debt_amount ? `<br>📝 В долг: <b>${sm(x.debt_amount)}</b>` : ""}
         ${x.note ? `<br>📝 ${esc(x.note)}` : ""}
-        ${shopS.source !== "billz" && x.status === "ok" && shopS.me.perms.includes("delete") ? `<br><button class="btn btn-soft btn-sm cc-red" style="margin-top:8px" data-txdel="${x.id}" data-am="${x.amount - (x.discount || 0)}">Удалить продажу</button>` : ""}</div>`; }
+        ${shopS.source !== "billz" && x.status === "ok" ? `<div class="sv-acts">${shopS.me.edit_sale ? `<button class="btn btn-soft btn-sm" data-txact="edit:${x.id}">✏️ Редактировать</button>` : ""}<button class="btn btn-soft btn-sm" data-txact="print:${x.id}">🖨 Печать чека</button><button class="btn btn-soft btn-sm" data-txact="open:${x.id}">↓ Скачать чек</button><button class="btn btn-soft btn-sm" data-txact="share:${x.id}">↗ Поделиться чеком</button>${shopS.me.perms.includes("delete") ? `<button class="btn btn-soft btn-sm cc-red" data-txdel="${x.id}" data-am="${x.amount - (x.discount || 0)}">Удалить продажу</button>` : ""}</div>` : ""}</div>`; }
 /* «Все продажи» на компьютере — одна таблица как в BILLZ (нажатие на строку — подробности) */
 function txTable(list) {
   return `<div class="card tbl-w"><table class="tbl"><thead><tr><th>№</th><th>Дата</th><th>Время</th><th>Тип</th><th>Филиал</th><th>Клиент</th><th>Продавец</th><th>Оплата</th><th class="num">Сумма</th><th></th></tr></thead><tbody>
@@ -7583,6 +7773,10 @@ function txTable(list) {
       ${String(shopOpenTx) === String(x.id) ? `<tr class="tbl-x"><td colspan="10">${txDetail(x)}</td></tr>` : ""}`).join("")}</tbody></table></div>`;
 }
 function shopList() {
+  if (shopOpenTx && !isDesk() && shopS.source !== "billz") {
+    const sx = shopS.sales.find(x => String(x.id) === String(shopOpenTx));
+    if (sx && sx.status !== "repay") return saleView(sx);
+  }
   $("sh-title").textContent = "Транзакции";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = shopS.summary.count; head.onclick = null;
   const groups = {};
@@ -7599,8 +7793,133 @@ function shopList() {
     : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
-  document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx; shopList(); });
+  document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx;
+    if (!isDesk() && shopOpenTx && shopS.source !== "billz") { shopDir = "push"; window.scrollTo(0, 0); renderShop(); } else shopList(); });
   document.querySelectorAll("[data-txdel]").forEach(b => b.onclick = e => { e.stopPropagation(); saleDelete(+b.dataset.txdel, +b.dataset.am, () => { shopOpenTx = null; if (shopTab === "list") shopList(); }); });
+  bindSaleActs();
+}
+/* --- продажа: страница (телефон), меню «⋯», чек, редактирование (как в BILLZ) --- */
+function bindSaleActs() {
+  document.querySelectorAll("[data-txact]").forEach(b => b.onclick = e => { e.stopPropagation();
+    const [a, id] = b.dataset.txact.split(":"), x = shopS.sales.find(s => String(s.id) === id); if (x) saleAct(a, x); });
+}
+async function saleReceipt(x) {
+  if (x._rc) return x._rc;
+  const r = await api("/api/shop/sale_edit", {action: "receipt", id: x.id});
+  if (!r.ok) throw new Error(r.msg || "Чек не найден");
+  return (x._rc = r.url);
+}
+async function saleAct(a, x) {
+  if (a === "edit") return saleEdit(x);
+  if (a === "del") return saleDelete(x.id, x.amount - (x.discount || 0), () => { shopOpenTx = null; if (shopTab === "list") shopList(); });
+  let url; try { url = await saleReceipt(x); } catch (e) { return toast(e.message); }
+  if (a === "print") open(url + "?print=1");
+  else if (a === "open") open(url);
+  else if (a === "share") {
+    const text = "🧾 Ваш чек RADI & CO. · Chekingiz";
+    if (navigator.share && !IS_APP) navigator.share({title: "Чек №" + x.id, text, url}).catch(() => {});
+    else open("https://t.me/share/url?url=" + encodeURIComponent(url) + "&text=" + encodeURIComponent(text));
+  }
+}
+function saleMenu(x) {
+  const it = (a, ic, t, red) => `<button class="sv-mi" style="${red ? "color:var(--red)" : ""}" data-sm="${a}"><span>${ic}</span>${t}</button>`;
+  invSheet(`<h3 style="text-align:center">Выберите действие</h3>
+    ${x.status === "ok" && shopS.me.edit_sale ? it("edit", "✏️", "Редактировать") : ""}${it("print", "🖨", "Печать чека")}${it("open", "↓", "Скачать чек")}${it("share", "↗", "Поделиться чеком")}
+    ${x.status === "ok" && shopS.me.perms.includes("delete") ? it("del", "🗑", "Удалить транзакцию", 1) : ""}
+    <button class="btn btn-soft" style="width:100%;margin-top:10px" id="sm-x">Отменить</button>`);
+  $("sm-x").onclick = invSheetClose;
+  document.querySelectorAll("[data-sm]").forEach(b => b.onclick = () => { invSheetClose(); saleAct(b.dataset.sm, x); });
+}
+function saleView(x) {
+  const net = x.amount - (x.discount || 0);
+  $("sh-title").textContent = txType(x) + " #" + x.id;
+  const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { shopOpenTx = null; shopDir = "pop"; renderShop(); window.scrollTo(0, 0); };
+  const kv = (k, v) => v === "" || v == null ? "" : `<div class="kv"><span class="hint">${k}</span><b style="text-align:right">${v}</b></div>`;
+  const items = x.items || [];
+  $("shop-body").innerHTML = `<div class="card sv-top"><div><div class="hint" style="font-size:13px">${esc(x.date)} · ${esc(x.time)}</div>
+      <b class="tx-a" style="font-size:22px;${x.status === "return" ? "color:var(--red)" : ""}">${sm(net)} UZS</b></div>
+      <button class="sh-icon" id="sv-more" title="Действия">⋯</button></div>
+    <div class="card"><div class="mod-h"><b>Оплата</b></div>
+      ${(x.pays || []).map(p => kv(`${p.icon || ""} ${esc(p.title || "")}`, sm(p.amount) + " UZS")).join("")}${!(x.pays || []).length && x.debt_amount ? kv("📝 В долг", sm(x.debt_amount) + " UZS") : ""}
+      ${x.points_spent ? kv("🎁 Баллами", sm(x.points_spent) + " UZS") : ""}${x.discount ? kv("％ Скидка", sm(x.discount) + " UZS") : ""}
+      <div class="kv"><b class="tx-a">ВСЕГО</b><b class="tx-a">${sm(net)} UZS</b></div></div>
+    ${items.length ? `<div class="card"><div class="mod-h"><b>Корзина</b></div>${items.map(it => `<div class="kv"><div><b>${esc(it.name)}</b>
+      <div class="hint" style="font-size:12.5px">${esc([it.sku, it.barcode].filter(Boolean).join(" / "))}</div><div class="tx-a" style="font-size:14px">${sm(it.price)} UZS</div></div>
+      <span class="pill">${it.qty} шт</span></div>`).join("")}</div>` : ""}
+    <div class="card"><div class="mod-h"><b>Детали</b></div>
+      ${kv("Дата и время", esc(x.date) + " | " + esc(x.created_at.slice(11, 19)))}${kv("Филиал", esc(x.point || "—"))}
+      ${kv("Клиент", x.client_id ? `<a class="tx-a" id="sv-cli">${esc(x.client_name || x.client_phone || "—")}</a>${x.client_name && x.client_phone ? `<div class="hint" style="font-size:12.5px;font-weight:400">${esc(x.client_phone)}</div>` : ""}` : "—")}
+      ${kv("Продавец", esc(x.seller || "—"))}${kv("Кассир", esc(x.cashier || "—"))}
+      ${x.loyalty_amount ? kv("Начислено баллов", "+" + sm(x.loyalty_amount)) : ""}
+      ${x.bonus_amount ? kv(x.bonus_frozen ? "🧊 Бонус (заморожен)" : "🎀 Бонус", sm(x.bonus_amount)) : ""}
+      ${x.contract ? kv("📄 Договор", esc(x.contract)) : ""}${x.debt_amount ? kv("📝 В долг", sm(x.debt_amount) + (x.debt_due ? " · до " + esc(x.debt_due.split("-").reverse().join(".")) : "")) : ""}
+      ${x.exchange ? kv("🔁 Обмен", "разрешён") : ""}${x.billz_order ? kv("Источник", "перенесено из BILLZ") : ""}
+      ${x.note ? `<div class="kv"><span class="hint">Заметка</span><span style="text-align:right;white-space:pre-wrap">${esc(x.note)}</span></div>` : ""}</div>
+    ${x.status === "ok" && shopS.me.edit_sale ? `<button class="btn btn-main" style="width:100%" id="sv-edit">Редактировать</button>` : ""}`;
+  $("sv-more").onclick = () => saleMenu(x);
+  if ($("sv-edit")) $("sv-edit").onclick = () => saleEdit(x);
+  if ($("sv-cli")) $("sv-cli").onclick = () => { shopTab = "menu"; shopSub = null; openClient(x.client_id); };
+}
+function saleEdit(x) {
+  const total = Math.round((x.amount - (x.discount || 0) - (x.points_spent || 0)) * 100) / 100;
+  const types = shopS.pay_types.filter(t => t.active || (x.pays || []).some(p => p.type_id === t.id));
+  const E = {tab: "det", date: x.created_at.slice(0, 10), time: x.created_at.slice(11, 19), client_id: x.client_id,
+    client: x.client_name || x.client_phone || "", seller_id: x.seller_id, note: x.note || "", debt_due: x.debt_due || "",
+    pays: (x.pays || []).filter(p => p.type_id).map(p => ({type_id: p.type_id, amount: p.amount}))};
+  const dT = types.find(t => t.kind === "debt");  // перенесённая продажа в долг без строк оплаты — долг как строка оплаты
+  if (!E.pays.length && x.debt_amount && dT) E.pays.push({type_id: dT.id, amount: x.debt_amount});
+  let payTouched = false;
+  const tTitle = id => { const t = types.find(t => t.id === id) || {}; return `${t.icon || ""} ${esc(t.title || "")}`; };
+  const left = () => Math.round((total - E.pays.reduce((a, p) => a + (+p.amount || 0), 0)) * 100) / 100;
+  const hasDebt = () => E.pays.some(p => (types.find(t => t.id === p.type_id) || {}).kind === "debt" && +p.amount);
+  const draw = () => {
+    const sellers = (E.seller_id ? [] : [{id: "", name: x.seller && x.seller !== "—" ? `— ${x.seller} (не из команды) —` : "— не указан —"}]).concat(shopS.sellers.some(s => s.id === E.seller_id) || !E.seller_id ? shopS.sellers : [{id: E.seller_id, name: x.seller || "—"}].concat(shopS.sellers));
+    invSheet(`<div class="sv-eh"><button class="btn btn-soft btn-sm" id="se-x">Отмена</button><b>Редактирование</b><button class="btn btn-main btn-sm" id="se-ok">Применить</button></div>
+      <div class="seg" style="margin:10px 0 12px"><button data-st="det" class="${E.tab === "det" ? "on" : ""}">Детали</button><button data-st="pay" class="${E.tab === "pay" ? "on" : ""}">Оплата</button></div>
+      ${E.tab === "det" ? `<div class="f-lbl">Дата и время</div><div class="two"><input type="date" id="se-d" value="${E.date}"><input type="time" step="1" id="se-t" value="${E.time}"></div>
+        <div class="f-lbl">Клиент</div><input id="se-cq" placeholder="🔍 номер или имя" value="${esc(E.client)}" autocomplete="off"><div id="se-cl"></div>
+        <div class="f-lbl">Продавец</div><select id="se-sel">${sellers.map(s => `<option value="${s.id}" ${s.id === (E.seller_id || "") ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+        <div class="f-lbl">Заметка</div><textarea id="se-note" rows="3" maxlength="300" placeholder="Заметка">${esc(E.note)}</textarea>`
+      : `<div class="kv" style="border:0"><span class="hint">Итого${x.points_spent ? " (без баллов)" : ""}</span><b style="font-size:20px">${sm(total)} UZS</b></div>
+        <div class="kv"><span style="color:${Math.abs(left()) < 0.5 ? "var(--green)" : "var(--red)"};font-weight:700">${left() < -0.5 ? "Лишнее" : "К оплате"}</span><b style="font-size:20px;color:${Math.abs(left()) < 0.5 ? "var(--green)" : "var(--red)"}">${sm(Math.abs(left()))} UZS</b></div>
+        <div class="f-lbl">Выберите тип оплаты</div><div class="chips">${types.filter(t => t.active).map(t => `<button data-pa="${t.id}">＋ ${t.icon || ""} ${esc(t.title)}</button>`).join("")}</div>
+        ${E.pays.map((p, i) => `<div class="sv-pr"><span>${tTitle(p.type_id)}</span><input inputmode="decimal" data-pi="${i}" value="${p.amount ? sm(p.amount) : ""}" placeholder="0"><button class="sv-px" data-pd="${i}">✕</button></div>`).join("") || `<div class="hint" style="font-size:13px">Добавьте тип оплаты</div>`}
+        ${hasDebt() ? `<div class="f-lbl">📝 Когда клиент оплатит долг</div><input type="date" id="se-due" value="${E.debt_due}">` : ""}`}`);
+    $("se-x").onclick = invSheetClose;
+    document.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { keep(); E.tab = b.dataset.st; draw(); });
+    $("se-ok").onclick = save;
+    if (E.tab === "det") {
+      let t = null; $("se-cq").oninput = e => { clearTimeout(t); const q = e.target.value.trim(); E.client_id = null; E.client = q;
+        if (q.length < 2) { $("se-cl").innerHTML = ""; return; }
+        t = setTimeout(() => api("/api/shop/client", {q}).then(r => { if (!$("se-cl")) return;
+          $("se-cl").innerHTML = (r.items || []).slice(0, 8).map(c => `<button class="sv-mi" data-ci="${c.id}" data-cn="${esc(c.name || c.phone || "")}">👤 ${esc(c.name || "—")} <span class="hint" style="margin-left:auto">${esc(c.phone || "")}</span></button>`).join("") || `<div class="hint" style="font-size:13px;padding:6px 2px">Не найдено</div>`;
+          document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => { E.client_id = +b.dataset.ci; E.client = b.dataset.cn; $("se-cq").value = E.client; $("se-cl").innerHTML = ""; }); }).catch(() => {}), 300); };
+    } else {
+      document.querySelectorAll("[data-pa]").forEach(b => b.onclick = () => { keep(); payTouched = true; const l = left(), ex = E.pays.find(p => p.type_id === +b.dataset.pa);
+        if (ex) ex.amount = (+ex.amount || 0) + (l > 0 ? l : 0); else E.pays.push({type_id: +b.dataset.pa, amount: l > 0 ? l : 0}); draw(); });
+      document.querySelectorAll("[data-pd]").forEach(b => b.onclick = () => { keep(); payTouched = true; E.pays.splice(+b.dataset.pd, 1); draw(); });
+      document.querySelectorAll("[data-pi]").forEach(inp => inp.onchange = () => { keep(); payTouched = true; draw(); });
+    }
+  };
+  const num = v => +String(v || "").replace(/[^\d.,]/g, "").replace(",", ".") || 0;
+  const keep = () => {
+    if ($("se-d")) { E.date = $("se-d").value; E.time = $("se-t").value; E.seller_id = +$("se-sel").value || null; E.note = $("se-note").value; }
+    document.querySelectorAll("[data-pi]").forEach(inp => { E.pays[+inp.dataset.pi].amount = num(inp.value); });
+    if ($("se-due")) E.debt_due = $("se-due").value;
+  };
+  const save = () => {
+    keep();
+    if (!E.client_id && E.client.trim()) return toast("Выберите клиента из списка");
+    if (payTouched && Math.abs(left()) > 0.5) { E.tab = "pay"; draw(); return toast("Оплата не сходится с суммой продажи"); }
+    const body = {id: x.id, date: E.date, time: E.time.length === 5 ? E.time + ":00" : E.time, note: E.note, debt_due: E.debt_due};
+    if (E.seller_id && E.seller_id !== x.seller_id) body.seller_id = E.seller_id;
+    if (payTouched) body.payments = E.pays.filter(p => +p.amount).map(p => ({type_id: p.type_id, amount: +p.amount}));
+    if (E.client_id && E.client_id !== x.client_id) body.client_id = E.client_id;
+    $("se-ok").disabled = true;
+    api("/api/shop/sale_edit", body).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); loadShop(true).then(() => { if (shopTab === "list") shopList(); }); } else $("se-ok").disabled = false; })
+      .catch(e => { toast(e.message); $("se-ok").disabled = false; });
+  };
+  draw();
 }
 /* --- меню «Все модули» (как в BILLZ) --- */
 let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debtQ = "", cliQ = "", cliTab = "dash", cliPayF = "";
@@ -7735,28 +8054,80 @@ async function shopCompanyPage() {
       staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
 }
 /* --- все клиенты --- */
-let cliMine = false;
+let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: []};
+const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
+const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
+                  ["365", "Не покупали год+"], ["never", "Без покупок"]];
+const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
+  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("");
+function cliFList() {  // выбранные условия — короткими подписями
+  const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
+  if ((f.tier || []).length) out.push(f.tier.map(t => (CLI_TIERS.find(x => x[0] === t) || [, t])[1]).join(", "));
+  if (f.co) out.push((cliFacets.companies.find(c => String(c.id) === String(f.co)) || {}).title || "Компания");
+  if (f.manager) out.push(f.manager === "none" ? "Без менеджера" : "Менеджер: " + ((cliFacets.managers.find(m => String(m.id) === String(f.manager)) || {}).name || ""));
+  if (f.n_min || f.n_max) out.push("Покупок " + (f.n_min ? "от " + f.n_min + " " : "") + (f.n_max ? "до " + f.n_max : ""));
+  if (f.sum_min || f.sum_max) out.push("Сумма " + (f.sum_min ? "от " + fmt(f.sum_min) + " " : "") + (f.sum_max ? "до " + fmt(f.sum_max) : ""));
+  if (f.debt) out.push(f.debt === "yes" ? "Есть долг" : "Без долга");
+  if (f.last) out.push((CLI_LAST.find(x => x[0] === f.last) || [, ""])[1]);
+  if (f.bday) out.push("День рождения в этом месяце");
+  return out;
+}
+function cliFilterSheet() {
+  const f = JSON.parse(JSON.stringify(cliF)); f.tier = f.tier || [];
+  const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
+  const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
+  invSheet(`<h3>Фильтр клиентов</h3>
+    <div class="cf-l">Статус</div>${chips("tier", CLI_TIERS, f.tier)}
+    ${cliFacets.companies.length > 1 ? `<div class="cf-l">Компания (где покупал)</div>${chips("co", [["", "Все"], ...cliFacets.companies.map(c => [String(c.id), c.title])], f.co)}` : ""}
+    <div class="cf-l">Менеджер</div><select id="cf-mgr"><option value="">Все</option><option value="none" ${f.manager === "none" ? "selected" : ""}>Без менеджера</option>
+      ${cliFacets.managers.map(m => `<option value="${m.id}" ${String(f.manager) === String(m.id) ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>
+    <div class="cf-l">Количество покупок</div><div class="cf-2">${inp("n_min", "от")}${inp("n_max", "до")}</div>
+    <div class="cf-l">Сумма покупок, UZS</div><div class="cf-2">${inp("sum_min", "от")}${inp("sum_max", "до")}</div>
+    <div class="cf-l">Долг</div>${chips("debt", [["", "Все"], ["yes", "Есть долг"], ["no", "Без долга"]], f.debt)}
+    <div class="cf-l">Последняя покупка</div>${chips("last", CLI_LAST, f.last)}
+    <div class="cf-l">День рождения</div>${chips("bday", [["", "Любой"], ["1", "В этом месяце"]], f.bday ? "1" : "")}
+    <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:10px;margin-top:16px"><button class="btn btn-soft" id="cf-reset">Сбросить</button><button class="btn btn-main" id="cf-go">Показать</button></div>`);
+  document.querySelectorAll(".cf-chips button").forEach(b => b.onclick = () => {
+    const k = b.parentElement.dataset.f, v = b.dataset.v;
+    if (k === "tier") { b.classList.toggle("on"); f.tier = [...b.parentElement.querySelectorAll(".on")].map(x => x.dataset.v); return; }
+    b.parentElement.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); f[k] = v;
+  });
+  ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => $("cf-" + k).oninput = e => {
+    const d = e.target.value.replace(/\D/g, ""); e.target.value = k.startsWith("sum") && d ? (+d).toLocaleString("ru-RU") : d; });
+  $("cf-reset").onclick = () => { cliF = {}; invSheetClose(); shopClients(); };
+  $("cf-go").onclick = () => {
+    ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, ""));
+    f.manager = $("cf-mgr").value; f.bday = f.bday === "1" || f.bday === true;
+    const nf = {}; Object.keys(f).forEach(k => { const v = f[k]; if (Array.isArray(v) ? v.length : v) nf[k] = v; });
+    cliF = nf; invSheetClose(); shopClients();
+  };
+}
 let cliSeq = 0, cliOpenH = null;
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
   const typing = !more && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
   const my = ++cliSeq;
-  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0"></div>
+  const fl = cliFList();
+  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
+      <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button></div>
+      ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
     <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
-  let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
+  let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
+  cliFacets = {managers: r.managers || [], companies: r.companies || []};
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
   const pills = x => (x.points ? `<span class="pill cl-pt">Баллы ${sm(x.points)}</span>` : "") + (x.debt ? `<span class="pill cl-dt">Долг ${sm(x.debt)}</span>` : "");
   const tags = l => (l || []).map(t => `<span class="tag">${esc(t)}</span>`).join("") || "—";
-  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td><b>${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b></td><td class="nw">${esc(x.phone)}</td>
+  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td class="nw"><b>${esc(x.name || "Без имени")}</b>${cliBadges(x)}</td><td class="nw">${esc(x.phone)}</td>
       <td>${tags(x.groups)}</td><td>${tags(x.tags)}</td><td class="nw">${x.gender || "—"}</td>
       <td class="num">${x.count ? sm(x.total) + " UZS" : "—"}</td><td class="nw">${x.last || "—"}</td><td class="nw">${x.birth || "—"}</td><td class="nw">${x.reg || "—"}</td>
       <td class="nw">${esc(x.shop || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.points ? sm(x.points) : "—"}</td>
       <td class="num${x.debt ? " red" : ""}">${x.debt ? sm(x.debt) : "—"}</td><td class="nw">${esc(x.manager || "—")}</td></tr>`).join("")
-    : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${TIER_E[x.tier] || ""} ${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+    : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
+      <div class="cl-bds">${cliBadges(x)}</div>
       <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
       ${x.manager && !cliMine ? `<div class="hint" style="font-size:12.5px;margin-top:3px">Менеджер: ${esc(x.manager)}</div>` : ""}
@@ -7774,6 +8145,8 @@ async function shopClients(more) {
   if (!more) {
     let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim(); shopClients(); }, 300); };
     if ($("cl-new")) $("cl-new").onclick = () => clientForm(null);
+    if ($("cl-flt")) $("cl-flt").onclick = cliFilterSheet;
+    if ($("cl-fx")) $("cl-fx").onclick = () => { cliF = {}; shopClients(); };
   }
 }
 /* Дата рождения — колёсики как на iPhone: день · месяц · год */
@@ -8415,18 +8788,46 @@ async function bfixAll() {
 /* --- профиль (кружок сверху): имя, компания, магазин; сменить магазин / компанию, настройки, помощь, выйти --- */
 function erpInit(n) { const w = String(n || "?").trim().split(/\s+/); return ((w[0] || "?")[0] + (w[1] ? w[1][0] : "")).toUpperCase(); }
 const ptTitle = id => ((shopS.points || []).find(p => p.id === id) || {}).title || "";
+/* Плавный переход между RADI ERP и RADI Team: экран уходит вглубь, свечение, потом новая страница (без заставки). */
+function xfGo(url, toErp) {
+  if (document.body.classList.contains("xf-out")) return;
+  const dark = toErp && erpThemeGet() !== "light";
+  if (toErp) try { sessionStorage.setItem("radi_xf", dark ? "dark" : "light"); } catch (e) {}
+  let o = $("xfade"); if (!o) { o = document.createElement("div"); o.id = "xfade"; o.innerHTML = '<i class="xf-orb"></i>'; document.body.appendChild(o); }
+  o.className = toErp ? (dark ? "to-dark" : "to-light") : "";
+  try { window.RadiApp.setBars(toErp ? (dark ? "#000000" : "#f5f5f7") : "#06050c", toErp && !dark); } catch (e) {}
+  try { tg.HapticFeedback.impactOccurred("soft"); } catch (e) {}
+  requestAnimationFrame(() => requestAnimationFrame(() => { o.classList.add("on"); document.body.classList.add("xf-out"); }));
+  setTimeout(() => location.replace(url), 560);
+}
+/* RADI ERP → RADI Team (кабинет сотрудника) без второго входа. В Telegram — тот же кабинет, просто другой раздел. */
+async function openTeam() {
+  if (!IS_APP) { invSheetClose(); return show(data && data.is_employee ? "me" : "team"); }
+  let t = ""; try { t = localStorage.getItem("radi_team_token") || ""; } catch (e) {}
+  if (!t) {
+    const b = $("pf-team"); if (b) { b.disabled = true; b.textContent = "Открываю…"; }
+    try { const r = await (await fetch("/api/app/team_token", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({appToken: appToken.get()})})).json();
+      if (!r.ok) { if (b) { b.disabled = false; b.textContent = "👥 Войти в RADI Team"; } return toast(r.msg || "Не получилось"); }
+      t = r.token; localStorage.setItem("radi_team_token", t);
+    } catch (e) { if (b) { b.disabled = false; b.textContent = "👥 Войти в RADI Team"; } return toast("Нет связи"); }
+  }
+  xfGo("/?app=team", false);
+}
 function profileSheet() {
   const me = shopS.me, cos = shopS.companies || [], pts = (shopS.points || []).filter(p => p.active);
   const coT = (cos.find(x => x.id === shopS.company) || {}).title || "";
   const where = me.point_id ? ptTitle(me.point_id) : (shopPoint ? ptTitle(shopPoint) : "все магазины");
-  invSheet(`<div class="pf-top"><div class="pf-ava">${esc(erpInit(me.name))}</div><b>${esc(me.name || "")}</b><span>${esc(coT)}${coT ? " · " : ""}${esc(where)}</span>
+  invSheet(`<div class="pf-top"><div class="pf-ava">${me.ava_v ? `<img src="/avatar/${me.id}.jpg?v=${me.ava_v}" alt="">` : esc(erpInit(me.name))}</div><b>${esc(me.name || "")}</b><span>${esc(coT)}${coT ? " · " : ""}${esc(where)}</span>
       <span style="font-size:13px">${esc(me.role_title || "")}</span></div>
+    ${me.team ? `<button class="btn btn-main pf-team" id="pf-team">👥 Войти в RADI Team</button>` : ""}
     ${!me.point_id && pts.length > 1 ? `<button class="pf-btn" id="pf-pt">Сменить магазин</button>` : ""}
     ${cos.length > 1 ? `<button class="pf-btn" id="pf-co">Сменить компанию</button>` : ""}
     <button class="pf-btn" id="pf-set">Настройки</button>
     <button class="pf-btn" id="pf-help">Нужна помощь?</button>
     ${IS_APP ? `<button class="pf-btn red" id="pf-out">Выйти из аккаунта</button>` : ""}`);
   if ($("pf-pt")) $("pf-pt").onclick = pointPicker;
+  if ($("pf-team")) $("pf-team").onclick = openTeam;
   if ($("pf-co")) $("pf-co").onclick = () => { invSheetClose(); companyPicker(false); };
   $("pf-set").onclick = () => { invSheetClose(); shopTab = "menu"; shopSub = "set"; shopSubPrev = null; setSec = null; shopGo(); };
   $("pf-help").onclick = helpSheet;
@@ -9541,12 +9942,17 @@ function erpFastStart() {
   if (st && st.me) loadShop(true);  // без сохранённого — как раньше, через load()
 }
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
-if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); else teamFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+if (IS_APP && APP === "team" && !appToken.get()) location.replace("/?app=erp");  // вход в RADI Team — только из RADI ERP
+else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); else teamFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
   "Open your account from the bot: tap «🏠» below, then «🏠 Open account» in the bot's message — or the «Kabinet» button left of the input field.";
 else { load(true); setInterval(bgLoad, 30000); }  // при открытии — свежие данные из BILLZ
+if (IS_APP && APP === "team") {  // кнопка «Касса» — вернуться в RADI ERP
+  const kb = document.createElement("button"); kb.id = "to-erp"; kb.textContent = "🧾 Касса";
+  kb.onclick = () => xfGo("/?app=erp", true); document.body.appendChild(kb);
+}
 </script>
 </body>
 </html>

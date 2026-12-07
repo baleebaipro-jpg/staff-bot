@@ -44,12 +44,13 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         // Запрет снимков экрана, записи экрана и превью в списке недавних приложений
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
-        getWindow().setStatusBarColor(Color.parseColor("#06050C"));
-
         host = Uri.parse(BuildConfig.SERVER).getHost();
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#06050C"));
         setContentView(web);
+        // Полосы сверху (часы) и снизу (кнопки Android) — цвета приложения, как в BILLZ: день — светлые, ночь — тёмные.
+        // При запуске — белый, как заставка с логотипом (без чёрной вспышки); после заставки страница сама
+        // ставит цвет темы (RadiApp.setBars).
+        applyBars("#FFFFFF", true);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -135,10 +136,27 @@ public class MainActivity extends Activity {
         else web.loadUrl(BuildConfig.SERVER + "?app=erp");
     }
 
+    private void applyBars(String color, boolean light) {
+        int c;
+        try { c = Color.parseColor(color); } catch (IllegalArgumentException e) { return; }
+        getWindow().setStatusBarColor(c);
+        getWindow().setNavigationBarColor(c);
+        getWindow().getDecorView().setBackgroundColor(c);
+        web.setBackgroundColor(c);
+        View d = getWindow().getDecorView();
+        int f = d.getSystemUiVisibility();
+        if (Build.VERSION.SDK_INT >= 23)
+            f = light ? (f | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) : (f & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        if (Build.VERSION.SDK_INT >= 26)
+            f = light ? (f | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR) : (f & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        d.setSystemUiVisibility(f);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+    }
+
     private void showOffline() {
         String html = "<html><body style='background:#06050C;color:#f5f3ff;font-family:sans-serif;text-align:center;padding-top:40%'>"
                 + "<div style='font-size:40px'>📡</div><h2>Internet yo'q / Нет интернета</h2>"
-                + "<button style='margin-top:20px;padding:14px 28px;border:0;border-radius:14px;background:#8b5cf6;color:#fff;font-size:16px' "
+                + "<button style='margin-top:20px;padding:14px 28px;border:0;border-radius:14px;background:#7c3aed;color:#fff;font-size:16px' "
                 + "onclick=\"location.href='" + BuildConfig.SERVER + "?app=erp'\">Qayta urinish / Повторить</button></body></html>";
         web.loadDataWithBaseURL(BuildConfig.SERVER, html, "text/html", "utf-8", null);
     }
@@ -161,6 +179,14 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String version() { return BuildConfig.VERSION_NAME; }
+
+        /** Цвет полос Android под тему страницы: setBars("#f5f5f7", true) — день, setBars("#000000", false) — ночь. */
+        @JavascriptInterface
+        public void setBars(final String color, final boolean light) {
+            runOnUiThread(() -> {
+                applyBars(color, light);
+            });
+        }
     }
 
     @Override

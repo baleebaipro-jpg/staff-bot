@@ -335,8 +335,57 @@ def _bx_info(c) -> dict:
     return m
 
 
-def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False) -> dict:
+def _num(v):
+    try:
+        return float(str(v).replace(" ", "").replace(",", ".")) if str(v or "").strip() != "" else None
+    except ValueError:
+        return None
+
+
+def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
+    """Фильтр «Все клиенты»: статус, компания, менеджер, покупки (кол-во / сумма), долг, последняя покупка, день рождения."""
+    tiers = f.get("tier") or []
+    if isinstance(tiers, str):
+        tiers = [tiers]
+    if tiers and x["tier"] not in tiers:
+        return False
+    co = f.get("co")
+    if co and int(co) not in cos:
+        return False
+    m = f.get("manager")
+    if m == "none" and r.get("manager_id"):
+        return False
+    if m and m != "none" and str(r.get("manager_id") or "") != str(m):
+        return False
+    for key, val in (("n", a["n"]), ("sum", a["sum"])):
+        lo, hi = _num(f.get(key + "_min")), _num(f.get(key + "_max"))
+        if (lo is not None and val < lo) or (hi is not None and val > hi):
+            return False
+    if f.get("debt") == "yes" and not a["debt"] > 0:
+        return False
+    if f.get("debt") == "no" and a["debt"] > 0:
+        return False
+    last = str(f.get("last") or "")
+    if last == "never" and a["n"]:
+        return False
+    if last.isdigit():  # не покупали больше N дней (с покупками)
+        cut = (core.now() - timedelta(days=int(last))).strftime(core.FMT)
+        if not a["n"] or a["last"] >= cut:
+            return False
+    if last.startswith("in"):  # покупали за последние N дней
+        cut = (core.now() - timedelta(days=int(last[2:] or 30))).strftime(core.FMT)
+        if not a["n"] or a["last"] < cut:
+            return False
+    if f.get("bday"):
+        b = str(r.get("birth") or "")
+        if len(b) < 10 or b[5:7] != core.now().strftime("%m"):
+            return False
+    return True
+
+
+def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False, flt: dict = None) -> dict:
     q = str(q or "").strip().lower()
+    flt = flt if isinstance(flt, dict) else {}
     digits = "".join(ch for ch in q if ch.isdigit())
     with core.db() as c:
         sales = _visible_sales(c, uid, "status='ok'")
@@ -357,6 +406,10 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
         tbot, tstore = _tier_maps(c)
         bx = _bx_info(c)
+        cos_of = {}  # в каких компаниях клиент покупал (пометка XUPING / RADI)
+        for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok'"):
+            cos_of.setdefault(cid_, set()).add(co_ or 1)
+        co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
         hay_extra = {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes"):
@@ -365,7 +418,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                 hay_extra[s["client_id"]] = (hay_extra.get(s["client_id"], "") + f" #{s['id']} {s['id']} "
                                              f"{s.get('contract') or ''} {s.get('note') or ''}")
     owner = _owner_view(uid)
-    out = []
+    out, mgr_ids = [], set()
     for r in rows:
         a = agg.get(r["id"])
         if mine and r["id"] not in my:
@@ -374,13 +427,20 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             continue
         if not owner and not a and r["id"] not in my:
             continue
+        if r.get("manager_id"):
+            mgr_ids.add(r["manager_id"])
         if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
             continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
+        tier = _tier_of(r, tbot, tstore)
+        cos = cos_of.get(r["id"]) or set()
+        if flt and not _flt_ok(flt, {"tier": tier}, a, r, cos):
+            continue
         b = bx.get(r.get("billz_id") or "") or {}
         reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
-                    "manager": manager_name(r.get("manager_id")), "tier": _tier_of(r, tbot, tstore),
+                    "manager": manager_name(r.get("manager_id")), "tier": tier,
+                    "cos": [co_title.get(k, "") for k in sorted(cos) if co_title.get(k)],
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
                     "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": b.get("shop") or "",
@@ -388,7 +448,9 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     for o in out:
         o.pop("_reg"); o.pop("_id")
-    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my)}
+    mgrs = sorted(({"id": m, "name": manager_name(m)} for m in mgr_ids if manager_name(m)), key=lambda x: x["name"])
+    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my),
+            "managers": mgrs, "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
 
 
 def _billz_history(c, r) -> list:
