@@ -7780,8 +7780,8 @@ async function shopClient() {
       <div class="cc-t">${t}</div><div class="cc-v" ${opt.color ? `style="color:${opt.color}"` : ""}>${v}</div>${opt.sub ? `<div class="cc-s">${opt.sub}</div>` : ""}${opt.pen || ""}</div>`;
   const pct = c.loyalty_pct !== null && c.loyalty_pct !== undefined ? c.loyalty_pct : null;
   const frozenRows = () => (c.frozen_list || []).map(b => `<div class="sale"><div class="inv-top"><b>${b.contract ? "Договор №" + esc(b.contract) : "Продажа №" + b.sale_id}</b><b>${sm(b.amount)}</b></div>
-      <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${b.due ? "color:var(--green);font-weight:700" : ""}">${b.due ? "✅ срок наступил" : "❄︎ до"} ${b.until}</span></div>
-      ${canUnf || canB ? `<div class="cc-fbtn">${canUnf ? `<button class="btn ${b.due ? "btn-main" : "btn-soft"} btn-sm" data-cunf="${b.id}">Разморозить</button>` : ""}
+      <div class="pmeta"><span>${b.sale_id ? "продажа №" + b.sale_id : "по договору"}</span><span style="${b.due ? "color:var(--green);font-weight:700" : ""}">${b.due ? "✅ срок наступил" : "❄︎ до"} ${b.until}</span></div>
+      ${canUnf || canB ? `<div class="cc-fbtn">${canUnf && b.due ? `<button class="btn btn-main btn-sm" data-cunf="${b.id}">Разморозить</button>` : ""}
         ${canB ? `<button class="btn btn-soft btn-sm" data-cfa="${b.id}" data-am="${b.amount}">Изменить сумму</button><button class="btn btn-soft btn-sm cc-red" data-cfc="${b.id}" data-am="${b.amount}">Отменить</button>` : ""}</div>` : ""}</div>`).join("");
   let body = "";
   if (cliTab === "dash") body = `<div class="cc-two">
@@ -8190,10 +8190,11 @@ function shopDrafts() {
 /* --- замороженные бонусы --- */
 function shopBonus() {
   const list = shopS.bonuses || [], now = new Date().toISOString().slice(0, 10);
-  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за рассрочку (Uzum Nasiya, Iman, Variant, Anor Bank), срок — 210 дней. Размораживаете только вы: бонус перейдёт в активные баллы, клиенту придёт сообщение.</div>
+  $("shop-body").innerHTML = `<div class="card"><div class="hint" style="font-size:12.5px;margin-bottom:8px">Бонусы за рассрочку (Uzum Nasiya, Iman, Variant, Anor Bank), срок — 210 дней. Размораживаете только вы и только после срока: бонус перейдёт в активные баллы, клиенту придёт сообщение.</div>
     ${list.length ? list.map(b => { const due = b.unfreeze_at.slice(0, 10) <= now; return `<div class="sale"><div class="inv-top"><b>${esc(b.name || b.phone)}</b><b>${sm(b.amount)}</b></div>
       <div class="pmeta"><span>продажа №${b.sale_id}</span><span style="${due ? "color:var(--green);font-weight:700" : ""}">${due ? "✅ срок наступил" : "🧊 до"} ${b.unfreeze_at.slice(0, 10).split("-").reverse().join(".")}</span></div>
-      <button class="btn ${due ? "btn-main" : "btn-soft"} btn-sm" style="margin-top:6px" data-unf="${b.id}">🔓 Разморозить</button></div>`; }).join("")
+      ${b.contract ? `<div class="hint" style="font-size:12.5px">договор ${esc(b.contract)}</div>` : ""}
+      ${due ? `<button class="btn btn-main btn-sm" style="margin-top:6px" data-unf="${b.id}">🔓 Разморозить</button>` : ""}</div>`; }).join("")
     : `<div class="empty">Замороженных бонусов нет</div>`}</div>`;
   document.querySelectorAll("[data-unf]").forEach(b => b.onclick = () => tg.showConfirm("Клиент закрыл рассрочку? Разморозить бонус и перевести в баллы?", ok => ok &&
     api("/api/shop/unfreeze", {id: +b.dataset.unf}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message))));
