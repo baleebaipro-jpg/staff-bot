@@ -741,60 +741,97 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 @font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-opsz-normal.woff2) format("woff2"); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
 @font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-ext-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-ext-opsz-normal.woff2) format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
 @font-face { font-family: "XF"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-latin-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-latin-opsz-normal.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
-/* XUPING Bonus (пробно из ERP): строгий тёмный стиль, шрифт Inter (как в RADI ERP). Розовый — только для RADI. */
-html.xp{--ink:#f5f5f7;--sub:#8e8e93;--line:rgba(255,255,255,.09);--glass:#121214;--shadow:none;--gold:#c9a86a}
-html.xp,html.xp body{background:#000;color:#f5f5f7;font-family:"XF",Inter,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Roboto,sans-serif;
+/* XUPING Bonus (пробно из ERP): дизайн как в кабинете XUPING Bonus — чёрный + фиолетовое свечение, стеклянные карточки, Inter.
+   Розовый — только тестовый бот RADI. */
+html.xp{--ink:#f5f3ff;--sub:#a39dc6;--line:rgba(168,140,255,.16);--shadow:inset 0 1px 0 rgba(255,255,255,.07),0 12px 30px rgba(0,0,0,.35);
+ --glass:linear-gradient(160deg,rgba(44,33,82,.66),rgba(13,10,26,.82));--icon:linear-gradient(150deg,#b9a2ff 0%,#8b5cf6 45%,#5b21b6 100%);--acc:#c4b5fd}
+html.xp,html.xp body{background:#06050c;color:#f5f3ff;font-family:"XF",Inter,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Roboto,sans-serif;
  font-optical-sizing:auto;letter-spacing:-.011em}
-html.xp body{background:#000}
-html.xp .card{background:#121214;border:1px solid rgba(255,255,255,.08);-webkit-backdrop-filter:none;backdrop-filter:none;border-radius:18px}
-html.xp .ic{background:rgba(255,255,255,.07);color:#f5f5f7;border-radius:10px}
-html.xp .cap{color:#8e8e93;font-weight:550;letter-spacing:.06em}
-html.xp .num{font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-html.xp .num small{color:#8e8e93;font-weight:500}
-html.xp .hdr .ava{width:84px;height:84px;padding:0;background:none;box-shadow:none}
-html.xp .mono{width:84px;height:84px;border-radius:50%;display:grid;place-items:center;background:#121214;border:1px solid rgba(201,168,106,.55);
- color:var(--gold);font-size:30px;font-weight:600;letter-spacing:.02em}
-html.xp .hi{color:#8e8e93;font-weight:500}html.xp .nm{font-weight:700;letter-spacing:-.025em}
-html.xp .bd{color:#8e8e93}html.xp .bd svg{stroke:#8e8e93}
-html.xp .seg{background:rgba(255,255,255,.08)}html.xp .seg button{color:#f5f5f7;font-weight:550}
-html.xp .seg button.on{background:#f5f5f7;color:#000;box-shadow:none}
-html.xp .bonus{background:linear-gradient(160deg,#1c1c1f 0%,#0e0e10 100%);border:1px solid rgba(201,168,106,.35);box-shadow:none;color:#f5f5f7}
-html.xp .bonus:before,html.xp .bonus:after{display:none}
-html.xp .bonus .ic{background:rgba(201,168,106,.14);color:var(--gold)}html.xp .bonus .cap{color:var(--gold)}
-html.xp .bonus .num small,html.xp .bonus .mini{color:#a1a1a6}html.xp .bonus .more{color:#f5f5f7}
-html.xp .dcard{border-color:rgba(255,69,58,.4)}html.xp .dcard .ic{background:rgba(255,69,58,.14);color:#ff453a}html.xp .dcard .cap,html.xp .dcard .num{color:#ff453a}
-html.xp .icard{border-color:rgba(255,255,255,.14)}html.xp .icard .ic{background:rgba(255,255,255,.07);color:#f5f5f7}html.xp .icard .cap{color:#a1a1a6}
-html.xp .frzc{border-color:rgba(100,170,255,.35)}html.xp .frzc .ic{background:rgba(100,170,255,.14);color:#64aaff}html.xp .frzc .cap{color:#64aaff}
-html.xp .debt .ic{background:rgba(255,69,58,.14);color:#ff453a}html.xp .debt .num,html.xp .da b{color:#ff453a}
-html.xp .dt b{color:#f5f5f7}html.xp .dl,html.xp .dr{border-color:rgba(255,255,255,.08)}
-html.xp .sec{font-weight:700}html.xp .sec span,html.xp .back{color:var(--gold)}
-html.xp .row{border-bottom-color:rgba(255,255,255,.08)}html.xp .rt b,html.xp .am{font-weight:550}html.xp .am{font-variant-numeric:tabular-nums}
-html.xp .chev{color:#48484a}html.xp .pos,html.xp .am div{color:#30d158}html.xp .neg{color:#ff453a}
-html.xp .tag{background:rgba(255,255,255,.08);color:#d1d1d6}
-html.xp .tier{font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:11.5px;padding:4px 10px}
-html.xp .tier.t-bronza{background:none;border:1px solid #b07a4a;color:#d39a66}
-html.xp .tier.t-silver{background:none;border:1px solid #9ea3ab;color:#d1d5db}
-html.xp .tier.t-gold{background:none;border:1px solid var(--gold);color:var(--gold)}
-html.xp .ph-slide{background:linear-gradient(135deg,#1c1c1f 0%,#0b0b0c 100%);border:1px solid rgba(201,168,106,.3)}
-html.xp .ph-slide b{color:var(--gold)}html.xp .ph-slide i{background:rgba(201,168,106,.06)}
-html.xp .slide{box-shadow:none}html.xp .dots i{background:rgba(255,255,255,.2)}html.xp .dots i.on{background:var(--gold)}
-html.xp .mgr .av{background:#1c1c1f;border:1px solid rgba(201,168,106,.5);color:var(--gold);box-shadow:none}
-html.xp .mgr button{background:#f5f5f7;color:#000}
-html.xp .e{color:#8e8e93}
-html.xp .su{margin-bottom:12px;padding:18px;border:1px solid rgba(209,213,219,.35);background:linear-gradient(160deg,#1c1c1f 0%,#0e0e10 100%)}
-html.xp .su-k{font-size:11.5px;font-weight:550;letter-spacing:.08em;text-transform:uppercase;color:#9ea3ab}
-html.xp .su-t{font-size:20px;font-weight:700;letter-spacing:-.02em;margin:4px 0 12px;color:#e5e7eb}
-html.xp .su-p{display:grid;gap:8px;font-size:14px;color:#d1d1d6}html.xp .su-p div{display:flex;gap:10px;align-items:flex-start}
-html.xp .su-p svg{width:16px;height:16px;flex:none;margin-top:2px;color:#d1d5db}
-html.xp .su-c{margin-top:14px;text-align:center;padding:11px;border-radius:12px;font-weight:600;font-size:15px;background:#f5f5f7;color:#000}
-html.xp .su-off .su-c{background:none;color:#9ea3ab;border:1px dashed rgba(158,163,171,.5)}
-html.xp .load .xl{font-size:22px;font-weight:600;letter-spacing:.32em;color:var(--gold);animation:pulse 1.4s ease-in-out infinite}
+html.xp body{background:#06050c;min-height:100vh}
+html.xp body:before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+ background:radial-gradient(460px 320px at 105% -4%,rgba(124,58,237,.42),transparent 70%),radial-gradient(420px 360px at -10% 104%,rgba(91,33,182,.32),transparent 70%)}
+html.xp .card{background:var(--glass);border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);
+ -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+html.xp .ic{background:var(--icon);color:#fff;border-radius:14px;width:40px;height:40px;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -6px 12px rgba(46,16,101,.5),0 6px 18px rgba(124,58,237,.42)}
+html.xp .cap{color:var(--sub);font-weight:550;letter-spacing:.06em}
+html.xp .num{font-weight:650;font-variant-numeric:tabular-nums}html.xp .num small{color:var(--sub);font-weight:500}
+html.xp .mini{color:var(--sub)}
+/* шапка: фото в кольце статуса */
+html.xp .hdr .ava{width:112px;height:112px;padding:4px;position:relative;box-shadow:none;background:linear-gradient(135deg,#a78bfa,#5b21b6)}
+html.xp .hdr .ava.bronza{background:linear-gradient(135deg,#f0b27a,#8a4f24);box-shadow:0 0 22px rgba(205,127,50,.45)}
+html.xp .hdr .ava.silver{background:linear-gradient(135deg,#f4f6fa,#8e98a8);box-shadow:0 0 22px rgba(200,210,225,.45)}
+html.xp .hdr .ava.gold{background:linear-gradient(135deg,#ffe680,#c58a10);box-shadow:0 0 24px rgba(255,200,60,.55)}
+html.xp .hdr .ava img,html.xp .hdr .ava .ini{width:100%;height:100%;border-radius:50%;object-fit:cover;border:3px solid #06050c;background:#1a1530}
+html.xp .hdr .ava .ini{display:grid;place-items:center;font-size:38px;font-weight:700;color:#fff;background:transparent}
+html.xp .tb{position:absolute;right:-2px;bottom:-2px;width:36px;height:36px;border-radius:50%;border:3px solid #06050c;background:#1a1530;
+ display:grid;place-items:center;font-size:17px}
+html.xp .hi{color:var(--sub);font-weight:500}html.xp .nm{font-weight:700}
+html.xp .ph{color:var(--sub)}html.xp .bd{color:var(--sub)}html.xp .bd svg{stroke:var(--acc)}
+html.xp .tier{display:inline-flex;gap:6px;padding:5px 14px;font-size:14px;font-weight:700;color:#1a1306;margin:6px 0 4px}
+html.xp .tier.t-bronza{background:linear-gradient(90deg,#f0b27a,#b26a32);color:#1a1306}
+html.xp .tier.t-silver{background:linear-gradient(90deg,#fff,#a9b3c2);color:#1a1306}
+html.xp .tier.t-gold{background:linear-gradient(90deg,#fff0a8,#e0a21c);color:#1a1306}
+html.xp .seg{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:3px}
+html.xp .seg button{color:#f5f3ff;font-weight:600;border-radius:10px}
+html.xp .seg button.on{background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;box-shadow:0 4px 14px rgba(124,58,237,.4)}
+/* «Стать Silver» — как в XUPING Bonus */
+html.xp .su{position:relative;overflow:hidden;margin-bottom:12px;padding:16px;border-radius:22px;border:1px solid rgba(226,232,240,.55);color:#fff;
+ background:radial-gradient(120% 90% at 100% 0%,rgba(226,232,240,.28),transparent 55%),linear-gradient(140deg,#2a2d3a 0%,#4b5163 45%,#1c1e28 100%);
+ box-shadow:0 10px 34px rgba(203,213,225,.18),inset 0 1px 0 rgba(255,255,255,.25)}
+html.xp .su-top{display:flex;align-items:center;gap:12px}
+html.xp .su-m{width:52px;height:52px;flex:none;border-radius:50%;display:grid;place-items:center;font-size:28px;
+ background:linear-gradient(135deg,#f8fafc,#94a3b8);box-shadow:0 0 20px rgba(226,232,240,.55)}
+html.xp .su-k{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#cbd5e1}
+html.xp .su-t{font-size:19px;font-weight:700;line-height:1.2;background:linear-gradient(90deg,#fff,#cbd5e1);-webkit-background-clip:text;background-clip:text;color:transparent}
+html.xp .su-p{display:grid;gap:6px;margin:12px 0;font-size:13.5px;color:#e2e8f0}
+html.xp .su-c{text-align:center;padding:11px;border-radius:14px;font-weight:800;font-size:15.5px;color:#1e293b;background:linear-gradient(90deg,#fff,#cbd5e1,#fff)}
+html.xp .su-off .su-c{background:rgba(255,255,255,.16);color:#e2e8f0;border:1px dashed rgba(226,232,240,.5)}
+/* бонусы, долг, рассрочка, замороженный */
+html.xp .bonus{background:linear-gradient(135deg,#a78bfa 0%,#7c3aed 55%,#4c1d95 100%);border:1px solid rgba(196,181,253,.45);
+ box-shadow:0 18px 40px rgba(124,58,237,.38),inset 0 1px 0 rgba(255,255,255,.3);color:#fff}
+html.xp .bonus:before{background:rgba(255,255,255,.12)}html.xp .bonus:after{background:rgba(255,255,255,.07)}
+html.xp .bonus .ic{background:rgba(255,255,255,.2);box-shadow:none}html.xp .bonus .cap{color:rgba(255,255,255,.85)}
+html.xp .bonus .num small,html.xp .bonus .mini{color:rgba(255,255,255,.88)}
+html.xp .dcard{background:var(--glass);border:1px solid rgba(248,113,113,.45);box-shadow:var(--shadow)}
+html.xp .dcard:before,html.xp .dcard:after,html.xp .icard:before,html.xp .icard:after,html.xp .frzc:before,html.xp .frzc:after{display:none}
+html.xp .dcard .ic,html.xp .debt .ic{background:linear-gradient(150deg,#fca5a5,#ef4444 55%,#7f1d1d);box-shadow:0 6px 18px rgba(239,68,68,.35)}
+html.xp .dcard .cap,html.xp .dcard .num,html.xp .debt .num,html.xp .da b{color:#f87171}html.xp .dcard .num small{color:var(--sub)}
+html.xp .dcard .mini,html.xp .dcard .more{color:var(--ink)}
+html.xp .icard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .icard .mini{color:var(--sub)}
+html.xp .frzc{background:var(--glass);border:1px solid rgba(96,165,250,.45);box-shadow:var(--shadow)}
+html.xp .frzc .ic{background:linear-gradient(150deg,#bfdbfe,#3b82f6 55%,#1e3a8a)}html.xp .frzc .cap{color:#93c5fd}html.xp .frzc .mini{color:var(--sub)}
+html.xp .debt{border-color:rgba(248,113,113,.45)}html.xp .dt b{color:var(--ink)}html.xp .dl,html.xp .dr{border-color:var(--line)}
+html.xp .tag{background:rgba(139,92,246,.18);color:var(--acc)}
+html.xp .sec span,html.xp .back{color:var(--acc)}html.xp .dh{color:var(--sub)}
+html.xp .row{border-bottom-color:var(--line)}html.xp .rt b{font-weight:600}html.xp .rt div{color:var(--sub)}
+html.xp .am{font-variant-numeric:tabular-nums}html.xp .chev{color:var(--acc)}
+html.xp .pos,html.xp .am div{color:#34d399}html.xp .neg{color:#f87171}
+html.xp .ph-slide{background:var(--glass)}
+html.xp .mgr .av{background:var(--icon);box-shadow:0 8px 20px rgba(124,58,237,.35)}html.xp .mgr button{background:linear-gradient(135deg,#8b5cf6,#6d28d9)}
+/* Канал, Квитанции, Новости */
+html.xp .lnk{display:flex;align-items:center;gap:14px;margin-bottom:12px;cursor:pointer}html.xp .lnk:active{transform:scale(.985)}
+html.xp .lnk .fi{width:48px;height:48px;border-radius:16px;flex:none;display:grid;place-items:center;font-size:24px;background:var(--icon);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -6px 12px rgba(46,16,101,.5),0 6px 18px rgba(124,58,237,.42)}
+html.xp .lnk b{display:block;font-size:17px}html.xp .lnk span{font-size:13px;color:var(--sub)}html.xp .lnk .ar{margin-left:auto;font-size:26px;color:var(--acc)}
+html.xp .nw{padding:12px 0;border-top:1px solid var(--line);white-space:pre-line;font-size:14.5px;line-height:1.45}
+html.xp .nw:first-of-type{border-top:0}html.xp .nw i{display:block;font-style:normal;font-size:12px;color:var(--sub);margin-top:4px}
+html.xp .nh{font-size:19px;font-weight:700;margin:0 0 6px}
+html.xp .rcg{display:grid;grid-template-columns:1fr 1fr;gap:10px}html.xp .rcg button{border:1px solid var(--line);border-radius:16px;overflow:hidden;
+ background:var(--glass);padding:0;color:inherit;font:inherit;text-align:left}
+html.xp .rcg img{width:100%;aspect-ratio:1;object-fit:cover;display:block}html.xp .rcg div{padding:8px 10px;font-size:12px;color:var(--sub)}
+html.xp #rcv{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;
+ gap:10px;padding:20px;color:var(--sub);font-size:13px}html.xp #rcv img{max-width:100%;max-height:80vh;border-radius:12px}
+html.xp .toast{position:fixed;left:14px;right:14px;bottom:24px;z-index:30;padding:13px 15px;border-radius:14px;background:rgba(32,24,60,.96);
+ border:1px solid rgba(168,140,255,.3);color:#f5f3ff;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+html.xp .e{color:var(--sub)}
+html.xp .load .xl{font-size:22px;font-weight:700;letter-spacing:.32em;color:var(--acc);animation:pulse 1.4s ease-in-out infinite}
 </style><script>if (/[?&]bot=main\b/.test(location.search)) { document.documentElement.classList.add("xp"); document.title = "XUPING"; }</script></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
 <script>
 const XP = document.documentElement.classList.contains("xp");
 if (XP) document.querySelector(".load").innerHTML = '<div class="xl">XUPING</div>';
 const tg = window.Telegram && Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); try { const bg = XP ? "#000000" : "#fbf6f8"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch (e) {} }
+if (tg) { tg.ready(); tg.expand(); try { const bg = XP ? "#06050c" : "#fbf6f8"; tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch (e) {} }
 const I = {
  bag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l1 13H5L6 7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
  cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
@@ -806,18 +843,24 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
+  xr: "Xarid", k_manual: "Qo'lda qo'shildi", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
+  rc_e: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_x: "Yopish uchun bosing", nw: "📰 Yangiliklar", nw_e: "Hozircha yangiliklar yo'q",
   su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
   more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", k_import: "BILLZ dan o'tkazildi", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
+  xr: "Покупка", k_manual: "Начислено вручную", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
+  rc_e: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_x: "Нажмите, чтобы закрыть", nw: "📰 Новости", nw_e: "Новостей пока нет",
   su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
   more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", k_import: "Перенос из BILLZ", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
+  xr: "Purchase", k_manual: "Added manually", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
+  rc_e: "No receipts yet — they will appear here when your order is shipped", rc_x: "Tap to close", nw: "📰 News", nw_e: "No news yet",
   su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
   more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", k_import: "Moved from BILLZ", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
@@ -845,13 +888,45 @@ function bindSlider() {
   timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
   trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
 }
+function xpAva() {
+  const ini = esc((D.name || "?").trim().split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase());
+  return (D.ava_v ? `<img src="/avatar/${D.uid}.jpg?v=${D.ava_v}" onerror="this.outerHTML='<div class=ini>${ini}</div>'">` : `<div class="ini">${ini}</div>`)
+    + (D.tier ? `<div class="tb">${D.tier.emoji}</div>` : "");
+}
+function toast(m) { const d = document.createElement("div"); d.className = "toast"; d.textContent = m; document.body.appendChild(d); setTimeout(() => d.remove(), 3200); }
+// Канал, Квитанции, Новости — как в XUPING Bonus
+function xpExtra(t) {
+  return (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
+    + `<div class="card lnk" data-v="rc"><div class="fi">🧾</div><div style="min-width:0"><b>${t.rc}</b><span>${D.receipts ? D.receipts + " " + t.rc_n : t.rc_s}</span></div><div class="ar">›</div></div>`;
+}
+function xpNews(t) {
+  const n = D.news || [];
+  return `<div class="card" style="margin-top:12px"><div class="nh">${t.nw}</div>${n.length ? n.map(x => `<div class="nw">${esc(x.text)}<i>${esc(x.date)}</i></div>`).join("")
+    : `<div class="e" style="padding:24px 10px">${t.nw_e}</div>`}</div>`;
+}
+let RC = null;
+function renderRc(t) {
+  if (!RC) { post("/api/receipts", {}).then(r => r.json()).then(r => { RC = r.items || []; if (view === "rc") render(); }).catch(() => { RC = []; if (view === "rc") render(); }); }
+  const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4) + " " + d.slice(11, 16);
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">🧾 ${t.rc}</div>
+   ${!RC ? '<div class="e">⏳</div>' : RC.length ? `<div class="rcg">${RC.map((x, i) => `<button data-rc="${i}"><img src="${esc(x.url)}" loading="lazy" alt="">
+     <div>📅 ${dt(x.date)}${x.note ? "<br>💬 " + esc(x.note) : ""}</div></button>`).join("")}</div>` : `<div class="card e" style="padding:30px 10px">${t.rc_e}</div>`}`;
+}
+async function openChannel() {
+  haptic();
+  try {
+    const r = await (await post("/api/client_channel", {})).json();
+    if (r.link) { if (r.msg) toast(r.msg); setTimeout(() => open(r.link), 500); } else toast(r.msg || "—");
+  } catch (e) { toast("⚠️"); }
+}
 // XUPING Bonus: вместо слайдов — «Стать Silver» (только Bronza), как в старом кабинете
 function silverUp(t) {
   if (!("upgrade" in D)) return "";
-  const s = t.su, ck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg>';
-  return `<div class="card su ${D.upgrade ? "tap" : "su-off"}" id="su"><div class="su-k">${s[0]}</div><div class="su-t">${s[1]}</div>
-    <div class="su-p">${s.slice(2, 5).map(x => `<div>${ck}<span>${x}</span></div>`).join("")}</div>
-    <div class="su-c">${D.upgrade ? s[5] + " ›" : s[6]}</div></div>`;
+  const s = t.su;
+  return `<div class="su ${D.upgrade ? "tap" : "su-off"}" id="su"><div class="su-top"><div class="su-m">🥈</div>
+    <div style="flex:1;min-width:0"><div class="su-k">${s[0]}</div><div class="su-t">${s[1]} ✨</div></div></div>
+    <div class="su-p"><span>🏷 ${s[2]}</span><span>👤 ${s[3]}</span><span>🔒 ${s[4]}</span></div>
+    <div class="su-c">${D.upgrade ? "🥈 " + s[5] + " →" : s[6] + " ⏳"}</div></div>`;
 }
 let view = null, bTab = "act", mainY = 0;
 function go(v) { haptic(); if (!view) mainY = window.scrollY; view = v; render(); window.scrollTo(0, 0);
@@ -893,18 +968,20 @@ function renderInst(t) {
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "rc" ? renderRc(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
+    A.querySelectorAll("[data-rc]").forEach(b => b.onclick = () => { const x = RC[+b.dataset.rc], v = document.createElement("div"); v.id = "rcv";
+      v.innerHTML = `<img src="${esc(x.url)}" alt="">${x.note ? `<div>💬 ${esc(x.note)}</div>` : ""}<div>${t.rc_x}</div>`; v.onclick = () => v.remove(); document.body.appendChild(v); });
     A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
     return;
   }
   if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
-   <div class="hdr"><div class="ava">${XP ? `<div class="mono">${esc(((D.name || "X").trim()[0] || "X").toUpperCase())}</div>` : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
+   <div class="hdr"><div class="ava ${XP && D.tier ? D.tier.key : ""}">${XP ? xpAva() : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
     <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
-     <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
+     <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
    ${XP ? silverUp(t) : slider(t)}
    <div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
@@ -920,16 +997,18 @@ function render() {
      <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
    ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
+   ${XP ? xpExtra(t) : ""}
    <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
-     <div class="ic">${I.sparkle}</div><div class="rt"><b>${x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : XP ? "XUPING" : "RADI jewelry")}</b>
+     <div class="ic">${I.sparkle}</div><div class="rt"><b>${XP ? (x.ret ? t.ret : t.xr) : x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
       <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
      <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
-   ${XP ? "" : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>`;
+   ${XP ? xpNews(t) : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>`;
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
   if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
+  if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
   if (document.getElementById("trk")) bindSlider();
 }

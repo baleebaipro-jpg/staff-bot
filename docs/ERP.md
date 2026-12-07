@@ -579,3 +579,9 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   (без товаров), возвраты — «↩️ Qaytarish / Возврат». «Спасибо за покупку» — сразу после продажи XUPING в RADI ERP
   (`shop.create_sale` → `erp_testbot.trial_bot_uid` → `shop._notify_sale(uid, sid, co)`, баланс — по XUPING). Страница `/erptest?bot=main`
   со строгим стилем осталась, но больше не открывается.
+- **Итог (PR после #331):** по просьбе владельца возможности — снова страница ERP `/erptest?bot=main` (бонусы с вкладками «Активные» /
+  «Замороженные», долг по дням, рассрочки, покупки, менеджер), а **дизайн — как кабинет XUPING Bonus** (`html.xp`: чёрный + фиолетовое
+  свечение, стеклянные карточки, фото в кольце статуса, «Стать Silver» как в XUPING Bonus, языки с флагами). Добавлены Канал
+  (`/api/client_channel`, покупки для проверки — из ERP), Квитанции (`/api/receipts`, свой экран) и Новости (`/api/erptest/me` при `main`:
+  `uid`, `ava_v`, `channel`, `receipts`, `news`). Покупки в списке — «Xarid / Покупка» (возврат — «Qaytarish / Возврат»), без товаров.
+  Подстановка цифр ERP в обычный кабинет (`_erp_trial` в `/api/me`, `/api/client_purchases`, `/api/client_debts`) осталась как запасной путь.
