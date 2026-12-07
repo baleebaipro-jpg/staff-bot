@@ -3452,6 +3452,12 @@ PAGE = r"""<!doctype html>
   body.erp-ui .pay-tile.on { border-color: var(--blue) !important; background: rgba(var(--ebr),.12) !important; }
   body.erp-ui #view-shop input:focus, body.erp-ui .sheet input:focus, body.erp-ui .sheet textarea:focus, body.erp-ui .dk-in input:focus { box-shadow: 0 0 0 1.5px var(--blue) !important; }
   body.erp-ui .sh-icon { color: var(--blue-t); }
+  /* телефон — во всю ширину, как в BILLZ: карточки от края до края, остальное (поиск, фильтры, заголовки) — с отступом */
+  body.erp-ui:not(.erp-desk) .wrap { padding-left: 0; padding-right: 0; }
+  body.erp-ui:not(.erp-desk) #view-shop .sh-head { padding-left: 18px; padding-right: 14px; }
+  body.erp-ui:not(.erp-desk) #shop-body { padding-left: 12px; padding-right: 12px; box-sizing: border-box; }
+  body.erp-ui:not(.erp-desk) #shop-body > .card { margin-left: -12px; margin-right: -12px; border-left: 0 !important; border-right: 0 !important; border-radius: 24px;
+    padding-left: 20px; padding-right: 20px; }
   /* переход внутрь (продажа) — страница выезжает справа; назад — слева */
   body.erp-ui #shop-body.anim-push { animation: erpPush .42s cubic-bezier(.2,.85,.25,1) both; }
   body.erp-ui #shop-body.anim-pop { animation: erpPopBack .36s cubic-bezier(.2,.85,.25,1) both; }
