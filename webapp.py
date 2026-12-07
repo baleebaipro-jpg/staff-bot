@@ -5916,7 +5916,7 @@ const splashT0 = Date.now();
 function hideSplash(fast = false) {
   const s = document.getElementById("splash"); if (!s || s.classList.contains("out")) return;
   if (s.classList.contains("erp-sp")) {  // RADI ERP: анимация логотипа всегда целиком (~1.9 с), потом плавный уход
-    if (s._t) return; s._t = setTimeout(() => s.classList.add("out"), Math.max(0, 1900 - (Date.now() - splashT0))); return; }
+    if (s._t) return; s._t = setTimeout(() => { s.classList.add("out"); try { erpTheme(); } catch (e) {} }, Math.max(0, 1900 - (Date.now() - splashT0))); return; }
   if (fast) { s.style.transition = "opacity .25s ease, visibility .25s"; s.classList.add("out"); return; }  // клиентам — сразу
   setTimeout(() => s.classList.add("out"), Math.max(0, 700 - (Date.now() - splashT0)));  // сотрудникам — минимум ~0.7 с
 }
@@ -6658,7 +6658,9 @@ function erpTheme(v) {
   const on = document.body.classList.contains("erp-ui"), light = erpThemeGet() === "light";
   document.body.classList.toggle("erp-light", on && light);
   try { const c = on ? (light ? "#f5f5f7" : "#000000") : "#0d0e1c"; tg.setHeaderColor(c); tg.setBackgroundColor(c); } catch (e) {}
-  try { if (on && window.RadiApp && window.RadiApp.setBars) window.RadiApp.setBars(light ? "#f5f5f7" : "#000000", light); } catch (e) {}  // полосы Android — цвета приложения
+  try { if (on && window.RadiApp && window.RadiApp.setBars) {  // полосы Android — цвета приложения; пока идёт белая заставка — белые
+    const sp = document.getElementById("splash"), white = sp && sp.classList.contains("erp-sp") && !sp.classList.contains("out");
+    window.RadiApp.setBars(white ? "#ffffff" : light ? "#f5f5f7" : "#000000", white || light); } } catch (e) {}
   document.querySelectorAll("[data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (light ? "light" : "dark")));
   if (on && v) erpClean(document.body);
 }

@@ -3,7 +3,6 @@ package uz.radi.erp;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.Manifest;
 import android.provider.MediaStore;
@@ -49,9 +48,9 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         setContentView(web);
         // Полосы сверху (часы) и снизу (кнопки Android) — цвета приложения, как в BILLZ: день — светлые, ночь — тёмные.
-        // Страница сообщает тему (RadiApp.setBars), последняя запоминается — при запуске сразу нужный цвет.
-        SharedPreferences pr = getSharedPreferences("bars", MODE_PRIVATE);
-        applyBars(pr.getString("color", "#000000"), pr.getBoolean("light", false));
+        // При запуске — белый, как заставка с логотипом (без чёрной вспышки); после заставки страница сама
+        // ставит цвет темы (RadiApp.setBars).
+        applyBars("#FFFFFF", true);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -186,7 +185,6 @@ public class MainActivity extends Activity {
         public void setBars(final String color, final boolean light) {
             runOnUiThread(() -> {
                 applyBars(color, light);
-                getSharedPreferences("bars", MODE_PRIVATE).edit().putString("color", color).putBoolean("light", light).apply();
             });
         }
     }
