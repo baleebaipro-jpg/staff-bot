@@ -875,6 +875,150 @@ def delete_sale(uid: int, sid: int, reason: str = ""):
     return True, f"🗑 Продажа №{sid} удалена"
 
 
+# ---------- редактирование продажи (как в BILLZ: «Детали» и «Оплата»; только руководитель — config.ADMINS) ----------
+# Сумма и товары не меняются. Можно: дата и время, клиент, продавец, заметка, типы оплаты и их суммы.
+# Баллы / бонус / погашения долга этой продажи переходят к новому клиенту; дата баллов и срок заморозки — от новой даты.
+# Каждое изменение — в журнале shop_sale_edits (было / стало).
+
+def can_edit_sale(uid: int) -> bool:
+    return uid in config.ADMINS
+
+
+def edit_sale(uid: int, sid: int, d: dict):
+    if not can_edit_sale(uid):
+        return False, "Редактировать продажи может только руководитель."
+    fmt = lambda v: f"{v:,.0f}".replace(",", " ")
+    with core.db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS shop_sale_edits(id INTEGER PRIMARY KEY, sale_id INTEGER, by_uid INTEGER, "
+                  "before TEXT, after TEXT, created_at TEXT)")
+        s = c.execute("SELECT * FROM shop_sales WHERE id=? AND company_id=?", (int(sid), company())).fetchone()
+        if not s:
+            return False, "Продажа не найдена."
+        s = dict(s)
+        if (s.get("status") or "ok") != "ok":
+            return False, "Изменить можно только обычную продажу."
+        old_pays = [dict(r) for r in c.execute("SELECT pay_type_id, amount FROM shop_sale_pay WHERE sale_id=?", (s["id"],))]
+        # дата и время
+        when = s["created_at"]
+        if d.get("date") or d.get("time"):
+            dt_s = (str(d.get("date") or when[:10]) + " " + str(d.get("time") or when[11:19]))[:19]
+            if len(dt_s) == 16:
+                dt_s += ":00"
+            try:
+                t = datetime.strptime(dt_s, core.FMT)
+            except ValueError:
+                return False, "Проверьте дату и время."
+            if t > core.now().replace(tzinfo=None) + timedelta(minutes=5):
+                return False, "Дата продажи не может быть в будущем."
+            when = t.strftime(core.FMT)
+        # продавец
+        seller = s["seller_id"]
+        if d.get("seller_id") not in (None, ""):
+            try:
+                seller = int(d.get("seller_id"))
+            except (TypeError, ValueError):
+                return False, "Выберите продавца."
+            if not core.employee(seller) and not core.is_admin(seller):
+                return False, "Выберите продавца."
+        # клиент (только из списка клиентов)
+        client = s["client_id"]
+        if d.get("client_id") not in (None, ""):
+            try:
+                client = int(d.get("client_id"))
+            except (TypeError, ValueError):
+                return False, "Выберите клиента."
+            if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (client,)).fetchone():
+                return False, "Клиент не найден."
+        note = s.get("note") or ""
+        if d.get("note") is not None:
+            note = re.sub(r"[ \t]+", " ", str(d.get("note"))).strip()[:300]
+        # оплата
+        types = {t["id"]: t for t in pay_types()}
+        pays = [(int(p["pay_type_id"]), round(_num(p["amount"]), 2)) for p in old_pays]
+        if d.get("payments") is not None:
+            try:
+                pays = [(int(p["type_id"]), round(_num(p["amount"]), 2)) for p in d.get("payments") or [] if _num(p.get("amount"))]
+            except (TypeError, ValueError, KeyError):
+                return False, "Проверьте суммы оплаты."
+            if any(t not in types for t, _ in pays):
+                return False, "Неизвестный тип оплаты."
+            merged = {}  # один тип оплаты — одной строкой
+            for t, a in pays:
+                merged[t] = round(merged.get(t, 0) + a, 2)
+            pays = list(merged.items())
+            if any(a < 0 for _, a in pays):
+                return False, "Суммы не могут быть отрицательными."
+            total = round((s["amount"] or 0) - (s.get("discount") or 0) - (s.get("points_spent") or 0), 2)
+            if abs(sum(a for _, a in pays) - total) > 0.5:
+                return False, f"Оплата не сходится: нужно {fmt(total)}, указано {fmt(sum(a for _, a in pays))}."
+        pay_edit = d.get("payments") is not None
+        if pay_edit:  # оплату не трогали — долг и бонус как были (у перенесённых из BILLZ продаж строк оплаты может не быть)
+            nasiya = any(types.get(t, {}).get("kind") == "nasiya" for t, _ in pays)
+            frozen = c.execute("SELECT COUNT(*) FROM shop_bonus WHERE sale_id=? AND status='frozen'", (s["id"],)).fetchone()[0]
+            if frozen and not nasiya:
+                return False, "У продажи замороженный бонус — оставьте оплату рассрочкой (Uzum Nasiya и т.п.)."
+            debt = round(sum(a for t, a in pays if types.get(t, {}).get("kind") == "debt"), 2)
+        else:
+            debt = s.get("debt_amount") or 0
+        repaid = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_debt_pays WHERE sale_id=?", (s["id"],)).fetchone()[0]
+        if pay_edit and debt + 0.5 < repaid:
+            return False, f"Клиент уже погасил {fmt(repaid)} по этой продаже — «В долг» не может быть меньше."
+        due = s.get("debt_due")
+        if debt:
+            due = str(d.get("debt_due") or due or "")[:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+                return False, "Продажа в долг: выберите дату, когда клиент оплатит."
+        else:
+            due = None
+        if client != s["client_id"] and (s.get("points_spent") or 0) > 0:
+            bal = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (client,)).fetchone()[0]
+            if bal + 0.5 < s["points_spent"]:
+                return False, f"Продажа оплачена баллами ({fmt(s['points_spent'])}), а у нового клиента только {fmt(bal)}."
+        before = {"created_at": s["created_at"], "seller_id": s["seller_id"], "client_id": s["client_id"], "note": s.get("note") or "",
+                  "pays": [[p["pay_type_id"], p["amount"]] for p in old_pays], "debt_amount": s.get("debt_amount") or 0, "debt_due": s.get("debt_due")}
+        after = {"created_at": when, "seller_id": seller, "client_id": client, "note": note, "pays": [list(p) for p in pays],
+                 "debt_amount": debt, "debt_due": due}
+        if json.dumps(before, sort_keys=True, default=str) == json.dumps(after, sort_keys=True, default=str):
+            return True, "Ничего не изменилось."
+        point_id = s["point_id"]
+        if seller != s["seller_id"]:  # магазин продажи — магазин продавца (как при вводе продажи)
+            point_id = staff_row(seller).get("point_id") or point_id
+        c.execute("UPDATE shop_sales SET created_at=?, seller_id=?, client_id=?, note=?, debt_amount=?, debt_due=?, point_id=? "
+                  "WHERE id=?", (when, seller, client, note, debt, due, point_id, s["id"]))
+        if pay_edit:
+            c.execute("UPDATE shop_sales SET kpi_mode=? WHERE id=?", ("pending" if debt - repaid > 0.5 else "now", s["id"]))
+        if pay_edit:
+            c.execute("DELETE FROM shop_sale_pay WHERE sale_id=?", (s["id"],))
+            for t, a in pays:
+                c.execute("INSERT INTO shop_sale_pay(sale_id, pay_type_id, amount) VALUES(?, ?, ?)", (s["id"], t, a))
+        if client != s["client_id"]:
+            for t in ("shop_loyalty", "shop_bonus", "shop_debt_pays"):
+                c.execute(f"UPDATE {t} SET client_id=? WHERE sale_id=?", (client, s["id"]))
+        if when != s["created_at"]:
+            c.execute("UPDATE shop_loyalty SET created_at=? WHERE sale_id=? AND kind IN ('earn', 'spend', 'bonus')", (when, s["id"]))
+            c.execute("UPDATE shop_bonus SET unfreeze_at=? WHERE sale_id=? AND status='frozen'",
+                      ((datetime.strptime(when, core.FMT) + timedelta(days=FREEZE_DAYS)).strftime(core.FMT), s["id"]))
+        c.execute("INSERT INTO shop_sale_edits(sale_id, by_uid, before, after, created_at) VALUES(?, ?, ?, ?, ?)",
+                  (s["id"], uid, json.dumps(before, ensure_ascii=False, default=str), json.dumps(after, ensure_ascii=False, default=str),
+                   core.now().strftime(core.FMT)))
+    logging.info("ERP: продажа %s изменена (%s)", sid, uid)
+    return True, f"✏️ Продажа №{sid} изменена"
+
+
+def receipt_link_token(sid: int, uid: int) -> str:
+    """Секретная ссылка на чек (тем, кто видит эту продажу); у старых / перенесённых продаж её нет — создаём."""
+    who = visible_sellers(uid)
+    with core.db() as c:
+        r = c.execute("SELECT rtoken, seller_id, cashier_id FROM shop_sales WHERE id=? AND company_id=?", (int(sid), company())).fetchone()
+        if not r or (who is not None and r["seller_id"] not in who and r["cashier_id"] != uid):
+            return ""
+        if r["rtoken"]:
+            return r["rtoken"]
+        tok = secrets.token_urlsafe(12)
+        c.execute("UPDATE shop_sales SET rtoken=? WHERE id=?", (tok, int(sid)))
+        return tok
+
+
 def deleted_sales(uid: int, limit: int = 200) -> list:
     if not can(uid, "delete"):
         return []
@@ -1001,7 +1145,8 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         pays = {}
         for r in c.execute("SELECT sp.*, t.title, t.icon, t.kind FROM shop_sale_pay sp LEFT JOIN shop_pay_types t ON t.id=sp.pay_type_id "
                            "WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows) if rows else "SELECT 1 WHERE 0"):
-            pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"], "kind": r["kind"]})
+            pays.setdefault(r["sale_id"], []).append({"title": r["title"], "icon": r["icon"], "amount": r["amount"], "kind": r["kind"],
+                                                     "type_id": r["pay_type_id"]})
         # погашения долгов за период — это деньги, полученные в день погашения (продажа в долг до оплаты продажей не считается)
         repays = [dict(r) for r in c.execute(
             "SELECT d.id AS pay_id, d.amount AS pay_amount, d.created_at AS pay_at, d.by_uid, d.note AS pay_note, t.title AS ptitle, "
@@ -1012,7 +1157,8 @@ def sales_list(uid: int, day_from: str = None, day_to: str = None, limit: int = 
         items = {}
         if rows:
             for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows)):
-                items.setdefault(r["sale_id"], []).append({"name": r["name"], "sku": r["sku"], "price": r["price"], "qty": r["qty"]})
+                items.setdefault(r["sale_id"], []).append({"name": r["name"], "sku": r["sku"], "price": r["price"], "qty": r["qty"],
+                                                          "barcode": r["barcode"]})
     out = []
     q = str(q or "").strip().lower()
     for r in rows:
