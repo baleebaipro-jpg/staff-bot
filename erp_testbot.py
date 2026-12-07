@@ -596,6 +596,9 @@ def me_data(uid: int, main: bool = False) -> dict:
         with core.db() as c:
             tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
         res["tier"] = erp_clients.tier_info(tk)
+        if tk == "bronza" and getattr(config, "SILVER_UPGRADE_URL", ""):  # «🥈 Стать Silver» — как в старом кабинете XUPING Bonus
+            res["upgrade"] = "" if getattr(config, "SILVER_UPGRADE_SOON", False) else config.SILVER_UPGRADE_URL
+            res["upgrade_soon"] = bool(getattr(config, "SILVER_UPGRADE_SOON", False))
     mid = cl["manager_id"] if cl and "manager_id" in cl.keys() else None
     if mid and (core.employee(mid) or core.is_admin(mid)):  # «👤 Ваш менеджер» — из RADI ERP (карточка клиента)
         import managers
@@ -733,6 +736,13 @@ html.xp .slide{box-shadow:none}html.xp .dots i{background:rgba(255,255,255,.2)}h
 html.xp .mgr .av{background:#1c1c1f;border:1px solid rgba(201,168,106,.5);color:var(--gold);box-shadow:none}
 html.xp .mgr button{background:#f5f5f7;color:#000}
 html.xp .e{color:#8e8e93}
+html.xp .su{margin-bottom:12px;padding:18px;border:1px solid rgba(209,213,219,.35);background:linear-gradient(160deg,#1c1c1f 0%,#0e0e10 100%)}
+html.xp .su-k{font-size:11.5px;font-weight:550;letter-spacing:.08em;text-transform:uppercase;color:#9ea3ab}
+html.xp .su-t{font-size:20px;font-weight:700;letter-spacing:-.02em;margin:4px 0 12px;color:#e5e7eb}
+html.xp .su-p{display:grid;gap:8px;font-size:14px;color:#d1d1d6}html.xp .su-p div{display:flex;gap:10px;align-items:flex-start}
+html.xp .su-p svg{width:16px;height:16px;flex:none;margin-top:2px;color:#d1d5db}
+html.xp .su-c{margin-top:14px;text-align:center;padding:11px;border-radius:12px;font-weight:600;font-size:15px;background:#f5f5f7;color:#000}
+html.xp .su-off .su-c{background:none;color:#9ea3ab;border:1px dashed rgba(158,163,171,.5)}
 html.xp .load .xl{font-size:22px;font-weight:600;letter-spacing:.32em;color:var(--gold);animation:pulse 1.4s ease-in-out infinite}
 </style><script>if (/[?&]bot=main\b/.test(location.search)) { document.documentElement.classList.add("xp"); document.title = "XUPING"; }</script></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
 <script>
@@ -751,16 +761,19 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
+  su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
   more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", k_import: "BILLZ dan o'tkazildi", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
+  su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
   more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", k_import: "Перенос из BILLZ", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
+  su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
   more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", k_import: "Moved from BILLZ", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -786,6 +799,14 @@ function bindSlider() {
   clearInterval(timer);
   timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
   trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
+}
+// XUPING Bonus: вместо слайдов — «Стать Silver» (только Bronza), как в старом кабинете
+function silverUp(t) {
+  if (!("upgrade" in D)) return "";
+  const s = t.su, ck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg>';
+  return `<div class="card su ${D.upgrade ? "tap" : "su-off"}" id="su"><div class="su-k">${s[0]}</div><div class="su-t">${s[1]}</div>
+    <div class="su-p">${s.slice(2, 5).map(x => `<div>${ck}<span>${x}</span></div>`).join("")}</div>
+    <div class="su-c">${D.upgrade ? s[5] + " ›" : s[6]}</div></div>`;
 }
 let view = null, bTab = "act", mainY = 0;
 function go(v) { haptic(); if (!view) mainY = window.scrollY; view = v; render(); window.scrollTo(0, 0);
@@ -839,7 +860,7 @@ function render() {
     <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div></div></div>
-   ${slider(t)}
+   ${XP ? silverUp(t) : slider(t)}
    <div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="more">${t.more}<span>›</span></div></div>
@@ -864,7 +885,8 @@ function render() {
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
   if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
-  bindSlider();
+  if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
+  if (document.getElementById("trk")) bindSlider();
 }
 (async () => {
   try { const r = await post("/api/erptest/me", {}); D = await r.json(); if (!r.ok) throw 0; }
