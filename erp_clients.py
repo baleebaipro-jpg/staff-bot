@@ -27,6 +27,8 @@ def init() -> None:
         c.execute("CREATE TABLE IF NOT EXISTS shop_client_notes(id INTEGER PRIMARY KEY, client_id INTEGER, text TEXT, by_uid INTEGER, "
                   "by_name TEXT, src TEXT, created_at TEXT)")
         c.execute("CREATE INDEX IF NOT EXISTS shop_client_notes_c ON shop_client_notes(client_id)")
+        if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:  # XUPING Bonus «пробно из ERP»
+            c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
     if core.flag_once("client_notes_v1"):
         _migrate_notes()
 
@@ -125,7 +127,7 @@ def debt_reminders() -> None:
             days = (datetime.strptime(d["due_iso"][:10], "%Y-%m-%d").date() - today).days
         except (ValueError, AttributeError):
             continue
-        if days in REMIND_DAYS:
+        if days in REMIND_DAYS and s.get("company_id") == erp_testbot.radi_co():  # тестовый бот — только долги RADI
             groups.setdefault((s["client_id"], days), []).append(d)
         if days in (-1, -5):
             late.append((s, d, -days))
@@ -247,6 +249,18 @@ def _tier_of(r, bot, store) -> str:
 def tier_info(key: str) -> dict:
     t = config.CLIENT_TIERS.get(key, {})
     return {"key": key, "title": t.get("title", key), "emoji": t.get("emoji", "")}
+
+
+def set_trial(uid: int, cid: int, on: bool):
+    """XUPING Bonus «пробно из ERP» для этого клиента (только владелец): в боте он видит кабинет с данными RADI ERP."""
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Только владелец."
+    import erp_testbot
+    erp_testbot.init()
+    with core.db() as c:
+        if not c.execute("UPDATE shop_clients SET erp_trial=? WHERE id=?", (1 if on else 0, int(cid))).rowcount:
+            return False, "Клиент не найден."
+    return True, ("Пробно включено: в XUPING Bonus клиент видит данные из RADI ERP" if on else "Пробно выключено: снова данные BILLZ")
 
 
 def set_tier(uid: int, cid: int, tier: str):
@@ -491,7 +505,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib, "shop": shop_n, "reg": reg}, a, r, cos):
             continue
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
-                    "manager": manager_name(r.get("manager_id")), "tier": tier, "in_bot": ib,
+                    "manager": manager_name(r.get("manager_id")), "tier": tier, "in_bot": ib, "erp_trial": bool(r.get("erp_trial")),
                     "cos": [co_title.get(k, "") for k in sorted(cos) if co_title.get(k)],
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
@@ -607,7 +621,7 @@ def client(uid: int, cid: int):
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "all_notes": _merge_notes(nl, sale_notes),
-            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "frozen_list": _frozen_list(fb),
@@ -933,7 +947,7 @@ def repay(uid: int, d: dict):
     left_after = total_left - amount
     try:  # клиенту в тестовый бот: оплата принята, сколько осталось
         import erp_testbot
-        erp_testbot.notify_repay(open_[0][0]["client_id"], amount)
+        erp_testbot.notify_repay(open_[0][0]["client_id"], amount, open_[0][0]["company_id"])
     except Exception:  # noqa: BLE001
         logging.exception("ERP: сообщение клиенту о погашении")
     return True, ("✅ Долг погашен полностью" if left_after < 0.5 else

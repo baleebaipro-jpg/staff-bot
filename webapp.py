@@ -656,6 +656,12 @@ def api_me(uid, data):
     if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
+    if getattr(g, "via", "") == "client":  # XUPING Bonus «пробно из ERP» (владелец включил в карточке клиента ERP)
+        try:
+            import erp_testbot
+            res["erp_trial"] = bool(erp_testbot.trial_client(uid))
+        except Exception:  # noqa: BLE001
+            logging.exception("ERP пробно")
     if res["is_client"]:
         # покупки и бонусы из BILLZ: при открытии кабинета и по «🔄» — свежие (fresh), при автообновлении — из кэша
         billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() else {}
@@ -1049,10 +1055,10 @@ def slide_image(token):
 def api_erptest_lang():
     import erp_testbot
     body = request.get_json(silent=True) or {}
-    uid = erp_testbot.check_init(body.get("initData") or "")
+    uid, main = erp_testbot.check_any(body.get("initData") or "")
     if not uid:
         return jsonify(ok=False), 403
-    return jsonify(ok=erp_testbot.set_lang(uid, body.get("lang")))
+    return jsonify(ok=erp_testbot.set_lang(uid, body.get("lang"), main))
 
 
 @app.post("/api/shop/slides")
@@ -1081,10 +1087,10 @@ def api_shop_slides(uid, data):
 @app.post("/api/erptest/me")
 def api_erptest_me():
     import erp_testbot
-    uid = erp_testbot.check_init((request.get_json(silent=True) or {}).get("initData") or "")
+    uid, main = erp_testbot.check_any((request.get_json(silent=True) or {}).get("initData") or "")
     if not uid:
         return jsonify(ok=False, msg="Откройте через бот"), 403
-    return jsonify(erp_testbot.me_data(uid))
+    return jsonify(erp_testbot.me_data(uid, main))
 
 
 @app.post("/api/shop/clients")
@@ -1137,6 +1143,9 @@ def api_shop_clients(uid, data):
         return jsonify(ok=ok, msg=msg)
     if a == "delete":
         ok, msg = ec.delete_client(uid, int(data.get("id") or 0))
+        return jsonify(ok=ok, msg=msg)
+    if a == "trial":  # XUPING Bonus «пробно из ERP» — только владелец
+        ok, msg = ec.set_trial(uid, int(data.get("id") or 0), bool(data.get("on")))
         return jsonify(ok=ok, msg=msg)
     if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
         ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
@@ -3532,6 +3541,7 @@ PAGE = r"""<!doctype html>
   .cf-row { margin-bottom: 8px !important; padding: 13px 15px !important; }
   .cf-row .ra { font-weight: 600; font-size: 13.5px; }
   .cf-x { font-style: normal; margin-left: 6px; color: var(--hint); padding: 2px 4px; }
+  .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
@@ -6088,6 +6098,7 @@ function brandSheet() {
 async function load(fresh = false) {
   try {
     data = await api("/api/me", fresh ? {fresh: true} : {});
+    if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
@@ -8079,7 +8090,8 @@ const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]]
 const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
 const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
-  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "");
+  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "")
+  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "");
 function cliFList() {  // выбранные условия — короткими подписями
   const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
   if ((f.tier || []).length) out.push(f.tier.map(t => (CLI_TIERS.find(x => x[0] === t) || [, t])[1]).join(", "));
@@ -8342,7 +8354,7 @@ async function shopClient() {
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
       ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
   if (cliTab === "hist") {
     const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
     const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
@@ -8419,6 +8431,8 @@ async function shopClient() {
     cpost({action: "delete", id: c.id}).then(r => { toast(r.msg); if (r.ok) { shopSub = shopSubPrev || "clients"; shopSubPrev = null; renderShop(); } }).catch(e => toast(e.message)));
   if ($("cn-add")) $("cn-add").onclick = () => { const t = $("cn-text").value.trim(); if (!t) return toast("Напишите заметку");
     cpost({action: "note_add", id: c.id, text: t}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); };
+  if ($("cc-trial")) $("cc-trial").onchange = e => cpost({action: "trial", id: c.id, on: e.target.checked})
+    .then(r => { toast(r.msg); if (!r.ok) e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   document.querySelectorAll("[data-cns]").forEach(b => b.onclick = () => {  // заметка продажи → открыть эту продажу в «Истории»
     const k = b.dataset.cns; cliTab = "hist"; cliPayF = ""; cliOpenH = k;
     shopClient().then(() => { const el = [...document.querySelectorAll("[data-ch]")].find(x => x.dataset.ch === k); if (el) el.scrollIntoView({block: "center", behavior: "smooth"}); }); });

@@ -1463,7 +1463,7 @@ def unfreeze(uid: int, bonus_id: int):
                 lang, "erp_released", sum=_money(b["amount"], lang), bal=_money(loyalty_balance(b["client_id"]), lang))))
     try:  # тестовый бот «XUPING Bonus TEST»
         import erp_testbot
-        erp_testbot.notify_release(b["client_id"], b["amount"])
+        erp_testbot.notify_release(b["client_id"], b["amount"], b["sale_id"])
     except Exception:  # noqa: BLE001
         logging.exception("ERP тест-бот: разморозка")
     return True, f"🔓 Бонус {b['amount']:,.0f} разморожен — переведён в баллы".replace(",", " ")
