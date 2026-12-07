@@ -2232,6 +2232,8 @@ def team() -> list:
                 "icon": icon,
                 "status": status,
                 "late": fmt_min(first["late_min"]) if first and first["late_min"] else None,
+                "rests": rests_for(uid, now().strftime("%Y-%m")),
+                "rest_stats": rest_stats(uid),
                 "penalties_month": penalties_month(c, uid),
                 "penalties": penalties_list(c, uid),
                 "penalties_total": penalties_total(c, uid),
