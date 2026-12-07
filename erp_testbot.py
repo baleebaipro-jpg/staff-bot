@@ -89,6 +89,45 @@ def init() -> None:
     with core.db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS erp_test_users(user_id INTEGER PRIMARY KEY, client_id INTEGER, phone TEXT, "
                   "lang TEXT DEFAULT 'uz', created_at TEXT)")
+        if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:
+            c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
+
+
+# ---------- компании: тестовый бот — только RADI; XUPING Bonus «пробно из ERP» — только XUPING ----------
+XUPING_CO = 1  # компания по умолчанию (всё, что было до компаний)
+
+
+def radi_co() -> int:
+    with core.db() as c:
+        r = c.execute("SELECT id FROM shop_companies WHERE upper(title)='RADI'").fetchone()
+    return r[0] if r else 2
+
+
+def points(cid: int, co: int) -> float:
+    """Баллы клиента в одной компании (ручные изменения без продажи — у XUPING)."""
+    with core.db() as c:
+        return round(c.execute("SELECT COALESCE(SUM(l.amount), 0) FROM shop_loyalty l LEFT JOIN shop_sales s ON s.id=l.sale_id "
+                               "WHERE l.client_id=? AND COALESCE(s.company_id, ?)=?", (cid, XUPING_CO, co)).fetchone()[0], 2)
+
+
+def frozen(cid: int, co: int) -> list:
+    with core.db() as c:
+        return [dict(r) for r in c.execute("SELECT b.* FROM shop_bonus b JOIN shop_sales s ON s.id=b.sale_id WHERE b.client_id=? "
+                                           "AND b.status='frozen' AND s.company_id=? ORDER BY b.unfreeze_at", (cid, co))]
+
+
+def trial_client(uid: int):
+    """XUPING Bonus «пробно из ERP»: клиент ERP с включённой галочкой — по номеру из бота (или привязке bot_uid)."""
+    import shop
+    with core.db() as c:
+        r = c.execute("SELECT phone FROM clients WHERE user_id=?", (uid,)).fetchone()
+        t = shop._tail(r["phone"]) if r and r["phone"] else ""
+        x = None
+        if len(t) >= 9:
+            x = c.execute("SELECT id FROM shop_clients WHERE erp_trial=1 AND (phone LIKE ? OR phone2 LIKE ?)", ("%" + t, "%" + t)).fetchone()
+        if not x:
+            x = c.execute("SELECT id FROM shop_clients WHERE erp_trial=1 AND bot_uid=?", (uid,)).fetchone()
+    return x[0] if x else None
 
 
 def _user(uid: int):
@@ -125,29 +164,28 @@ def bind(uid: int, phone: str, lang: str = "uz"):
         return None
     with core.db() as c:
         r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
-        if not r:
-            return None
+        if not r or not c.execute("SELECT 1 FROM shop_sales WHERE client_id=? AND company_id=?", (r["id"], radi_co())).fetchone():
+            return None  # тестовый бот — только клиенты компании RADI
         c.execute("INSERT OR REPLACE INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?)",
                   (uid, r["id"], shop._phone(phone), lang, core.now().strftime(core.FMT)))
     return r["name"] or ""
 
 
-def bonus_text(cid: int, lang: str) -> str:
-    import shop
-    t = T[lang]
+def bonus_text(cid: int, lang: str, co: int = None) -> str:
+    t, co = T[lang], co or radi_co()
     with core.db() as c:
         s = c.execute("SELECT COUNT(*), COALESCE(SUM(amount - COALESCE(discount, 0)), 0) FROM shop_sales "
-                      "WHERE client_id=? AND status='ok'", (cid,)).fetchone()
-    fb = shop.frozen_bonuses(cid)
-    frozen = t["frozen"].format(sum=_money(sum(b["amount"] for b in fb), lang), date=_date(fb[0]["unfreeze_at"])) if fb else ""
-    return t["bal"].format(bal=_money(shop.loyalty_balance(cid), lang), frozen=frozen, total=_money(s[1], lang), n=s[0])
+                      "WHERE client_id=? AND status='ok' AND company_id=?", (cid, co)).fetchone()
+    fb = frozen(cid, co)
+    fz = t["frozen"].format(sum=_money(sum(b["amount"] for b in fb), lang), date=_date(fb[0]["unfreeze_at"])) if fb else ""
+    return t["bal"].format(bal=_money(points(cid, co), lang), frozen=fz, total=_money(s[1], lang), n=s[0])
 
 
-def buys_text(cid: int, lang: str) -> str:
-    t = T[lang]
+def buys_text(cid: int, lang: str, co: int = None) -> str:
+    t, co = T[lang], co or radi_co()
     with core.db() as c:
         rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p "
-                                           "ON p.id=s.point_id WHERE client_id=? AND status='ok' ORDER BY s.id DESC LIMIT 10", (cid,))]
+                                           "ON p.id=s.point_id WHERE client_id=? AND status='ok' AND s.company_id=? ORDER BY s.id DESC LIMIT 10", (cid, co))]
         for r in rows:
             r["items"] = [dict(x) for x in c.execute("SELECT name, qty FROM shop_sale_items WHERE sale_id=?", (r["id"],))]
     if not rows:
@@ -165,12 +203,12 @@ def buys_text(cid: int, lang: str) -> str:
     return "\n".join(out)
 
 
-def open_debts(cid: int) -> list:
+def open_debts(cid: int, co: int = None) -> list:
     """Непогашенные покупки в долг клиента (с учётом оплат): [{sale_id, date, due, amount, paid, left, state}]."""
     import erp_clients
     with core.db() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE client_id=? AND status='ok' AND debt_amount>0 ORDER BY "
-                                           "COALESCE(debt_due, created_at), id", (cid,))]
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_sales WHERE client_id=? AND status='ok' AND debt_amount>0 "
+                                           "AND company_id=? ORDER BY COALESCE(debt_due, created_at), id", (cid, co or radi_co()))]
         paid = erp_clients._paid_map(c)
     return [d for d in (erp_clients._debt_row(r, paid, {}) for r in rows) if d["state"] != "paid"]
 
@@ -198,7 +236,7 @@ def thanks_text(sid: int):
     with core.db() as c:
         s = c.execute("SELECT s.*, sc.name AS cname FROM shop_sales s LEFT JOIN shop_clients sc ON sc.id=s.client_id "
                       "WHERE s.id=?", (sid,)).fetchone()
-        if not s:
+        if not s or s["company_id"] != radi_co():  # тестовый бот — только продажи RADI
             return []
         users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (s["client_id"],))]
         b = c.execute("SELECT amount, unfreeze_at FROM shop_bonus WHERE sale_id=?", (sid,)).fetchone()
@@ -217,7 +255,7 @@ def thanks_text(sid: int):
             extra += t["debt_new"].format(sum=_money(s["debt_amount"], lang), due=_date(s["debt_due"] or "")) + "\n"
         name = html.escape((s["cname"] or "").split(" ")[0]) or t["client"]
         res.append((u["user_id"], lang, t["thanks"].format(name=name, sum=_money(s["amount"] - (s["discount"] or 0), lang),
-                                                            extra=extra, bal=_money(shop.loyalty_balance(s["client_id"]), lang))
+                                                            extra=extra, bal=_money(points(s["client_id"], s["company_id"]), lang))
                     + ("\n\n" + debt_block(s["client_id"], lang) if s["debt_amount"] else ""),
                     _url(s["rtoken"])))
     return res
@@ -324,8 +362,10 @@ def repay_texts(cid: int, amount: float) -> list:
     return out
 
 
-def notify_repay(cid: int, amount: float) -> None:
-    """Из erp_clients.repay: клиенту в тестовый бот — оплата принята, остаток долга."""
+def notify_repay(cid: int, amount: float, co: int = None) -> None:
+    """Из erp_clients.repay: клиенту в тестовый бот — оплата принята, остаток долга (только долг компании RADI)."""
+    if co is not None and co != radi_co():
+        return
     try:
         _send_bg(repay_texts(cid, amount))
     except Exception:  # noqa: BLE001 — погашение уже сохранено
@@ -345,15 +385,18 @@ def debt_remind_texts(cid: int, rows: list, days: int) -> list:
     return out
 
 
-def notify_release(cid: int, amount: float) -> None:
-    """Из shop.unfreeze: замороженный бонус перешёл в баллы — клиенту в тестовый бот."""
-    import shop
+def notify_release(cid: int, amount: float, sale_id: int = None) -> None:
+    """Из shop.unfreeze: замороженный бонус перешёл в баллы — клиенту в тестовый бот (только бонус компании RADI)."""
     with core.db() as c:
+        if sale_id:
+            s = c.execute("SELECT company_id FROM shop_sales WHERE id=?", (sale_id,)).fetchone()
+            if s and s[0] != radi_co():
+                return
         users = [dict(r) for r in c.execute("SELECT * FROM erp_test_users WHERE client_id=?", (cid,))]
     msgs = []
     for u in users:
         lang = u["lang"] if u["lang"] in T else "uz"
-        msgs.append((u["user_id"], T[lang]["rel"].format(sum=_money(amount, lang), bal=_money(shop.loyalty_balance(cid), lang))))
+        msgs.append((u["user_id"], T[lang]["rel"].format(sum=_money(amount, lang), bal=_money(points(cid, radi_co()), lang))))
     if msgs:
         _send_bg(msgs)
 
@@ -434,19 +477,20 @@ def app_url() -> str:
     return f"{config.WEBAPP_URL}/erptest"
 
 
-def check_init(init_data: str):
-    """Подпись Telegram от тестового бота → id пользователя (или None)."""
+def check_init(init_data: str, token: str = None):
+    """Подпись Telegram от тестового бота (или от бота token) → id пользователя (или None)."""
     import hashlib
     import hmac
     from urllib.parse import parse_qsl
-    if not TOKEN or not init_data:
+    token = TOKEN if token is None else token
+    if not token or not init_data:
         return None
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
     received = pairs.pop("hash", None)
     if not received:
         return None
     check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
-    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), received):
         return None
     if time.time() - int(pairs.get("auth_date", 0) or 0) > 86400:
@@ -462,19 +506,38 @@ APP_LANGS = ("uz", "ru", "en")
 TEST_BIRTH = "1999-01-10"  # у кого в ERP нет даты рождения — тестовая (решение владельца)
 
 
-def set_lang(uid: int, lang: str) -> bool:
+def check_any(init_data: str):
+    """(uid, main): тестовый бот → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False)."""
+    uid = check_init(init_data)
+    if uid:
+        return uid, False
+    uid = check_init(init_data, getattr(config, "CLIENT_BOT_TOKEN", "") or "")
+    if uid and trial_client(uid):
+        return uid, True
+    return None, False
+
+
+def set_lang(uid: int, lang: str, main: bool = False) -> bool:
     if lang not in APP_LANGS:
         return False
     with core.db() as c:
+        if main:  # XUPING Bonus — язык клиента бота
+            return c.execute("UPDATE clients SET lang=? WHERE user_id=?", (lang, uid)).rowcount > 0
         return c.execute("UPDATE erp_test_users SET lang=? WHERE user_id=?", (lang, uid)).rowcount > 0
 
 
-def me_data(uid: int) -> dict:
-    """Всё для мини-приложения одним запросом — только из базы RADI ERP."""
+def me_data(uid: int, main: bool = False) -> dict:
+    """Всё для мини-приложения одним запросом — только из базы RADI ERP.
+    Тестовый бот — компания RADI (без статусов); main — XUPING Bonus «пробно из ERP», компания XUPING (со статусом)."""
     import erp_clients
-    import shop
     t0 = time.perf_counter()
-    u = _user(uid)
+    if main:
+        cid = trial_client(uid)
+        cl0 = core.get_client(uid) or {}
+        u = {"client_id": cid, "lang": cl0.get("lang") or "uz", "phone": cl0.get("phone") or ""} if cid else None
+        co = XUPING_CO
+    else:
+        u, co = _user(uid), radi_co()
     if not u:
         return {"linked": False, "lang": "uz", "slides": _slides()}
     cid = u["client_id"]
@@ -482,26 +545,29 @@ def me_data(uid: int) -> dict:
     with core.db() as c:
         cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()
         rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p ON p.id=s.point_id "
-                                           "WHERE client_id=? AND status IN ('ok', 'return') ORDER BY s.id DESC", (cid,))]
+                                           "WHERE client_id=? AND status IN ('ok', 'return') AND s.company_id=? ORDER BY s.id DESC", (cid, co))]
         items = {}
         if rows:
             for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows[:50])):
                 items.setdefault(r["sale_id"], []).append({"name": r["name"], "qty": r["qty"], "price": r["price"]})
         paid = erp_clients._paid_map(c)
-        loy = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? ORDER BY id DESC LIMIT 100", (cid,))]
-        pays = [dict(r) for r in c.execute("SELECT * FROM shop_debt_pays WHERE client_id=? ORDER BY id DESC", (cid,))]
+        loy = [dict(r) for r in c.execute("SELECT l.* FROM shop_loyalty l LEFT JOIN shop_sales s ON s.id=l.sale_id WHERE l.client_id=? "
+                                          "AND COALESCE(s.company_id, ?)=? ORDER BY l.id DESC LIMIT 100", (cid, XUPING_CO, co))]
+        pays = [dict(r) for r in c.execute("SELECT p.* FROM shop_debt_pays p JOIN shop_sales s ON s.id=p.sale_id WHERE p.client_id=? "
+                                           "AND s.company_id=? ORDER BY p.id DESC", (cid, co))]
         inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
             "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst "
             "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
-            "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' ORDER BY s.id DESC", (cid,))]
+            "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' AND s.company_id=? "
+            "ORDER BY s.id DESC", (cid, co))]
     net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
-    fb = shop.frozen_bonuses(cid)
+    fb = frozen(cid, co)
     debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
     debts = [d for d in debts if d["state"] != "paid"]
     birth = (cl["birth"] if cl and "birth" in cl.keys() else "") or TEST_BIRTH
     res = {"linked": True, "lang": u["lang"] if u["lang"] in APP_LANGS else "uz", "name": (cl["name"] if cl else "") or "",
            "birth": _date(birth)[:5], "slides": _slides(),
-           "phone": u["phone"] or "", "points": shop.loyalty_balance(cid),
+           "phone": u["phone"] or "", "points": points(cid, co), "main": main,
            "frozen": sum(b["amount"] for b in fb), "frozen_until": _date(fb[0]["unfreeze_at"]) if fb else "",
            "total": sum(net(r) for r in rows), "count": sum(1 for r in rows if r["status"] == "ok"),
            "month": sum(net(r) for r in rows if r["created_at"][:7] == month),
@@ -526,7 +592,7 @@ def me_data(uid: int) -> dict:
     for e in res["dhist"]:
         e.pop("i", None)
         e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
-    if cl:  # статус Bronza / Silver / Gold — тот же, что в ERP и в боте XUPING Bonus
+    if cl and main:  # статус Bronza / Silver / Gold — только XUPING (в RADI статусов пока нет)
         with core.db() as c:
             tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
         res["tier"] = erp_clients.tier_info(tk)
