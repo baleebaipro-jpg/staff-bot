@@ -2230,6 +2230,13 @@ PAGE = r"""<!doctype html>
 
   /* списки */
   .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .emp-sec { margin-bottom: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 20px; }
+  .emp-sec > summary { list-style: none; cursor: pointer; padding: 14px 16px; font-weight: 700; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .emp-sec > summary::-webkit-details-marker { display: none; }
+  .emp-sec > summary::after { content: "▾"; color: var(--hint); transition: transform .2s; }
+  .emp-sec[open] > summary::after { transform: rotate(180deg); }
+  .emp-sec > .card { border: 0; margin: 0; border-radius: 0; padding: 0 16px 16px; background: none; }
+  .emp-sec > .card > .head h3 { display: none; }
   .head h3 { margin: 0; display: flex; align-items: center; gap: 8px; }
   .link { background: none; color: var(--ea, #8b7bff); font-weight: 600; padding: 0; }
   .visit { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -4868,6 +4875,11 @@ $("as-add").onclick = () => {
   if (!title) return toast(uz ? "Vazifani yozing" : "Напишите задачу");
   action("/api/add_task", {user_ids: [...asSel], title}).then(() => { $("as-text").value = ""; asSel.clear(); renderAssign(); });
 };
+/* Свёрнутый блок в карточке сотрудника: заголовок — в строке, содержимое — по нажатию */
+function secBox(title, html, open = false) {
+  if (!html) return "";
+  return `<details class="emp-sec" ${open ? "open" : ""}><summary>${title}</summary>${html}</details>`;
+}
 function renderEmp() {
   const e = data.team.find(x => x.id === empId);
   if (!e) { $("emp-body").innerHTML = `<div class="card empty">Сотрудник не найден</div>`; return; }
@@ -4890,11 +4902,11 @@ function renderEmp() {
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button>
       <button class="card" id="ec-rest" style="grid-column:1/-1"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rest_stats || {}).month_days || 0} в этом месяце · штрафов отменено: ${(e.rest_stats || {}).month_fines || 0}</div></button></div>
-    <div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>
-    ${teamCardAdmin(e)}
-    ${packCardAdmin(e)}
-    ${kpiCardAdmin(e)}
-    ${dmCard("staff", e.id, "")}
+    ${secBox("🗓 График на неделю", `<div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>`)}
+    ${secBox("👥 Команда", teamCardAdmin(e))}
+    ${secBox("📦 Упаковка", packCardAdmin(e))}
+    ${secBox("🧾 Касса · KPI", kpiCardAdmin(e))}
+    ${secBox("✉️ Сообщение в бот", dmCard("staff", e.id, ""))}
     <div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
       ${e.tasks.length ? e.tasks.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
           ? `<div style="font-size:12px" class="hint">📅 на ${t.due}</div>`
