@@ -559,6 +559,28 @@ def shop_ids() -> list:
     return ids
 
 
+def sync_sale_note(c, order_id, old: str, new: str) -> bool:
+    """Заметка продажи в BILLZ изменилась — обновить её и в уже перенесённой продаже RADI ERP (только из BILLZ к нам).
+    Если в ERP заметку правили сами — не затираем: старый текст BILLZ заменяем новым, иначе дописываем."""
+    new, old = str(new or "").strip(), str(old or "").strip()
+    if not new or not order_id:
+        return False
+    r = c.execute("SELECT id, note FROM shop_sales WHERE billz_order=?", (order_id,)).fetchone()
+    if not r:
+        return False
+    cur = str(r["note"] or "").strip()
+    if cur == new or new in cur:
+        return False
+    if not cur or cur == old:
+        val = new
+    elif old and old in cur:
+        val = cur.replace(old, new, 1)
+    else:
+        val = cur + "\n" + new
+    c.execute("UPDATE shop_sales SET note=? WHERE id=?", (val[:2000], r["id"]))
+    return True
+
+
 def mirror_sales(day_from: str, day_to: str = None) -> int:
     """Скопировать транзакции BILLZ (продажи, возвраты, обмены) за период в таблицу billz_sales."""
     day_to = day_to or day_from
@@ -587,11 +609,17 @@ def mirror_sales(day_from: str, day_to: str = None) -> int:
         r0 = rows[0]
         core.flag_json("billz_mirror_keys", {"keys": sorted(r0.keys())[:80], "order_type": r0.get("order_type"), "seller_fields": {
             k: r0.get(k) for k in r0 if "sell" in k.lower() or "employee" in k.lower() or "cashier" in k.lower()}})
+    fresh = []  # клиенты с новой продажей / новой заметкой — обновим их карточки (заметки клиента)
     with core.db() as c:
         for r in rows:
             oid = r.get("order_id") or r.get("row_id")
             if not oid:
                 continue
+            o = c.execute("SELECT comment FROM billz_sales WHERE order_id=?", (oid,)).fetchone()
+            if o is None or (o[0] or "") != (r.get("comment") or ""):
+                if r.get("customer_id"):
+                    fresh.append(r.get("customer_id"))
+                sync_sale_note(c, oid, o[0] if o is not None else "", r.get("comment"))
             c.execute("INSERT OR REPLACE INTO billz_sales(order_id, external_id, date, shop_id, shop_name, customer_name, customer_id, "
                       "sellers, cashier, order_type, total, gross, discount_pct, units, payments, comment, synced) "
                       "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -602,6 +630,14 @@ def mirror_sales(day_from: str, day_to: str = None) -> int:
                        float(r.get("sold_measurement_value") or 0) - float(r.get("returned_measurement_value") or 0),
                        json.dumps([{"name": p.get("payment_type_name"), "sum": float(p.get("sum") or 0)}
                                    for p in (r.get("payments") or [])], ensure_ascii=False), r.get("comment") or "", now))
+    if fresh:
+        def cards():
+            try:
+                import billz_import
+                billz_import.refresh_cards(fresh)
+            except Exception:  # noqa: BLE001
+                logging.exception("BILLZ: заметки клиентов")
+        threading.Thread(target=cards, daemon=True).start()
     st = core.flag_json("billz_mirror") or {}
     core.flag_json("billz_mirror", dict(st, at=core.now().strftime("%d.%m %H:%M"), last=f"{day_from}…{day_to}: {len(rows)}"))
     return len(rows)

@@ -27,6 +27,8 @@ def init() -> None:
         c.execute("CREATE TABLE IF NOT EXISTS shop_client_notes(id INTEGER PRIMARY KEY, client_id INTEGER, text TEXT, by_uid INTEGER, "
                   "by_name TEXT, src TEXT, created_at TEXT)")
         c.execute("CREATE INDEX IF NOT EXISTS shop_client_notes_c ON shop_client_notes(client_id)")
+        if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:  # XUPING Bonus «пробно из ERP»
+            c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
     if core.flag_once("client_notes_v1"):
         _migrate_notes()
 
@@ -58,6 +60,16 @@ def notes(cid: int) -> list:
         rows = [dict(r) for r in c.execute("SELECT * FROM shop_client_notes WHERE client_id=? ORDER BY created_at DESC, id DESC", (int(cid),))]
     return [{"id": r["id"], "text": r["text"], "date": _dmy(r["created_at"]), "time": (r["created_at"] or "")[11:16],
              "by": core.name(r["by_uid"]) if r["by_uid"] else (r["by_name"] or ""), "by_uid": r["by_uid"], "billz": r["src"] == "billz"} for r in rows]
+
+
+def _merge_notes(nl: list, sale_notes: list) -> list:
+    """Все заметки клиента: свои + из продаж, новые сверху."""
+    key = lambda d, t: f"{d[6:10]}-{d[3:5]}-{d[0:2]} {t or ''}" if len(d or "") >= 10 else ""
+    out = [dict(n, _t=key(n["date"], n["time"])) for n in nl] + sale_notes
+    out.sort(key=lambda n: n["_t"], reverse=True)
+    for n in out:
+        n.pop("_t", None)
+    return out
 
 
 def last_note(cid: int) -> dict:
@@ -115,7 +127,7 @@ def debt_reminders() -> None:
             days = (datetime.strptime(d["due_iso"][:10], "%Y-%m-%d").date() - today).days
         except (ValueError, AttributeError):
             continue
-        if days in REMIND_DAYS:
+        if days in REMIND_DAYS and s.get("company_id") == erp_testbot.radi_co():  # тестовый бот — только долги RADI
             groups.setdefault((s["client_id"], days), []).append(d)
         if days in (-1, -5):
             late.append((s, d, -days))
@@ -208,6 +220,19 @@ def _tier_maps(c):
     return bot, store
 
 
+_BOT_REAL = "NOT (COALESCE(source,'')='import' AND lang IS NULL)"  # импорт из файла без входа в бот — не считается
+
+
+def _bot_tails(c) -> set:
+    """Номера (хвосты) клиентов, которые сами зарегистрировались в боте XUPING Bonus."""
+    out = set()
+    for (ph,) in c.execute(f"SELECT phone FROM clients WHERE phone IS NOT NULL AND phone<>'' AND {_BOT_REAL}"):
+        t = shop._tail(ph)
+        if t:
+            out.add(t)
+    return out
+
+
 def _tier_of(r, bot, store) -> str:
     """Текущий статус клиента ERP (строка shop_clients)."""
     t = shop._tail(r["phone"])
@@ -224,6 +249,18 @@ def _tier_of(r, bot, store) -> str:
 def tier_info(key: str) -> dict:
     t = config.CLIENT_TIERS.get(key, {})
     return {"key": key, "title": t.get("title", key), "emoji": t.get("emoji", "")}
+
+
+def set_trial(uid: int, cid: int, on: bool):
+    """XUPING Bonus «пробно из ERP» для этого клиента (только владелец): в боте он видит кабинет с данными RADI ERP."""
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Только владелец."
+    import erp_testbot
+    erp_testbot.init()
+    with core.db() as c:
+        if not c.execute("UPDATE shop_clients SET erp_trial=? WHERE id=?", (1 if on else 0, int(cid))).rowcount:
+            return False, "Клиент не найден."
+    return True, ("Пробно включено: в XUPING Bonus клиент видит данные из RADI ERP" if on else "Пробно выключено: снова данные BILLZ")
 
 
 def set_tier(uid: int, cid: int, tier: str):
@@ -376,9 +413,29 @@ def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
         cut = (core.now() - timedelta(days=int(last[2:] or 30))).strftime(core.FMT)
         if not a["n"] or a["last"] < cut:
             return False
+    if f.get("bot") == "yes" and not x.get("in_bot"):
+        return False
+    if f.get("bot") == "no" and x.get("in_bot"):
+        return False
     if f.get("bday"):
         b = str(r.get("birth") or "")
         if len(b) < 10 or b[5:7] != core.now().strftime("%m"):
+            return False
+    if f.get("shop") and (x.get("shop") or "") != f["shop"]:
+        return False
+    for key, val in (("reg", (x.get("reg") or "")[:10]), ("last", (a["last"] or "")[:10])):  # периоды «с … по …» (ГГГГ-ММ-ДД)
+        lo, hi = str(f.get(key + "_from") or ""), str(f.get(key + "_to") or "")
+        if (lo or hi) and not val:
+            return False
+        if (lo and val < lo) or (hi and val > hi):
+            return False
+    lo, hi = str(f.get("bd_from") or ""), str(f.get("bd_to") or "")  # день рождения: «ММ-ДД» … «ММ-ДД», через Новый год тоже
+    if lo or hi:
+        b = str(r.get("birth") or "")
+        if len(b) < 10:
+            return False
+        md, lo, hi = b[5:10], lo or "01-01", hi or "12-31"
+        if not ((lo <= md <= hi) if lo <= hi else (md >= lo or md <= hi)):
             return False
     return True
 
@@ -406,10 +463,15 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
         tbot, tstore = _tier_maps(c)
         bx = _bx_info(c)
+        pt_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_points")}
+        first_pt = {}  # магазин первой покупки — «магазин регистрации» у клиентов, созданных в ERP
+        for cid_, pid_ in c.execute("SELECT client_id, point_id FROM shop_sales WHERE status='ok' ORDER BY created_at DESC, id DESC"):
+            first_pt[cid_] = pid_
         cos_of = {}  # в каких компаниях клиент покупал (пометка XUPING / RADI)
         for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok'"):
             cos_of.setdefault(cid_, set()).add(co_ or 1)
         co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
+        in_bot = _bot_tails(c)
         hay_extra = {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes"):
@@ -418,7 +480,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                 hay_extra[s["client_id"]] = (hay_extra.get(s["client_id"], "") + f" #{s['id']} {s['id']} "
                                              f"{s.get('contract') or ''} {s.get('note') or ''}")
     owner = _owner_view(uid)
-    out, mgr_ids = [], set()
+    out, mgr_ids, shops = [], set(), set()
     for r in rows:
         a = agg.get(r["id"])
         if mine and r["id"] not in my:
@@ -434,23 +496,27 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
         tier = _tier_of(r, tbot, tstore)
         cos = cos_of.get(r["id"]) or set()
-        if flt and not _flt_ok(flt, {"tier": tier}, a, r, cos):
-            continue
         b = bx.get(r.get("billz_id") or "") or {}
         reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
+        shop_n = b.get("shop") or pt_title.get(first_pt.get(r["id"])) or ""
+        if shop_n:
+            shops.add(shop_n)
+        ib = shop._tail(r["phone"]) in in_bot or shop._tail(r.get("phone2")) in in_bot
+        if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib, "shop": shop_n, "reg": reg}, a, r, cos):
+            continue
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
-                    "manager": manager_name(r.get("manager_id")), "tier": tier,
+                    "manager": manager_name(r.get("manager_id")), "tier": tier, "in_bot": ib, "erp_trial": bool(r.get("erp_trial")),
                     "cos": [co_title.get(k, "") for k in sorted(cos) if co_title.get(k)],
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
-                    "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": b.get("shop") or "",
+                    "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": shop_n,
                     "_reg": reg, "_id": r["id"]})
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     for o in out:
         o.pop("_reg"); o.pop("_id")
     mgrs = sorted(({"id": m, "name": manager_name(m)} for m in mgr_ids if manager_name(m)), key=lambda x: x["name"])
     return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my),
-            "managers": mgrs, "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
+            "managers": mgrs, "shops": sorted(shops), "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
 
 
 def _billz_history(c, r) -> list:
@@ -511,7 +577,7 @@ def client(uid: int, cid: int):
         pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")}
         pays = [dict(x) for x in c.execute("SELECT d.*, t.title, t.icon FROM shop_debt_pays d LEFT JOIN shop_pay_types t "
                                             "ON t.id=d.pay_type_id WHERE d.client_id=? ORDER BY d.id DESC", (int(cid),))]
-        bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + shop._tail(r["phone"]),)).fetchone() \
+        bot = c.execute(f"SELECT user_id FROM clients WHERE phone LIKE ? AND {_BOT_REAL}", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) else None
         tier = _tier_of(r, *_tier_maps(c))
         bx = _billz_history(c, r)
@@ -537,6 +603,10 @@ def client(uid: int, cid: int):
              "units": None, "note": s.get("note") or "", "loyalty": s["loyalty_amount"] or 0, "bonus": s.get("bonus_amount") or 0,
              "debt": s.get("debt_amount") or 0, "contract": s.get("contract") or "", "token": s["rtoken"] or ""} for s in sales] + bx
     hist.sort(key=lambda h: h["t"], reverse=True)
+    # заметки продаж (ERP, перенесённые из BILLZ и из копии продаж BILLZ) — тоже в «Заметки» клиента, с пометкой
+    sale_notes = [{"sale": True, "text": h["note"].strip(), "sale_id": str(h["id"]), "src": h["src"], "date": h["date"], "time": h["time"],
+                   "point": h.get("point") or "", "seller": h.get("seller") or "", "status": h["status"], "_t": h["t"]}
+                  for h in hist if str(h.get("note") or "").strip()]
     for h in hist:
         h.pop("t")
     hok = [h for h in hist if h["status"] == "ok"]
@@ -550,7 +620,8 @@ def client(uid: int, cid: int):
             "added": _dmy(r["created_at"]), "hidden": bool("hidden" in r.keys() and r["hidden"]),
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
-            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "birth": r["birth"] or "",
+            "all_notes": _merge_notes(nl, sale_notes),
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "frozen_list": _frozen_list(fb),
@@ -876,7 +947,7 @@ def repay(uid: int, d: dict):
     left_after = total_left - amount
     try:  # клиенту в тестовый бот: оплата принята, сколько осталось
         import erp_testbot
-        erp_testbot.notify_repay(open_[0][0]["client_id"], amount)
+        erp_testbot.notify_repay(open_[0][0]["client_id"], amount, open_[0][0]["company_id"])
     except Exception:  # noqa: BLE001
         logging.exception("ERP: сообщение клиенту о погашении")
     return True, ("✅ Долг погашен полностью" if left_after < 0.5 else

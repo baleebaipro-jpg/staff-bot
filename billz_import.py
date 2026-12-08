@@ -132,6 +132,14 @@ def _dl_sales(full: bool) -> None:
 
         def orders(batch):
             with core.db() as c:
+                for x in batch:  # заметка продажи изменилась в BILLZ — обновить и в перенесённой продаже ERP
+                    oid = x.get("order_id") or x.get("row_id")
+                    o = c.execute("SELECT data FROM bx_orders WHERE id=?", (oid,)).fetchone() if oid else None
+                    if o:
+                        try:
+                            erp.sync_sale_note(c, oid, json.loads(o[0] or "{}").get("comment"), x.get("comment"))
+                        except ValueError:
+                            pass
                 c.executemany("INSERT OR REPLACE INTO bx_orders(id, day, data) VALUES(?, ?, ?)",
                               [(x.get("order_id") or x.get("row_id"), str(x.get("date") or "")[:10], json.dumps(x, ensure_ascii=False))
                                for x in batch if x.get("order_id") or x.get("row_id")])
@@ -157,6 +165,17 @@ def _dl_cards() -> None:
     """Карточки клиентов (заметки, долг, пол…) — по одному клиенту, докачиваются после перерыва."""
     with core.db() as c:
         ids = [r[0] for r in c.execute("SELECT id FROM bx_clients WHERE id NOT IN (SELECT id FROM bx_cards)")]
+        since = (core.now() - timedelta(days=62)).strftime("%Y-%m-%d")
+        recent = set()  # у кого были покупки за 2 месяца — карточку скачать заново (могли появиться заметки)
+        for (data,) in c.execute("SELECT data FROM bx_orders WHERE day>=?", (since,)):
+            try:
+                cu = json.loads(data or "{}").get("customer_id")
+            except ValueError:
+                continue
+            if cu:
+                recent.add(cu)
+        have = set(ids)
+        ids += [i for i in recent if i not in have]
     total = len(ids)
     for i, cid in enumerate(ids):
         try:
@@ -172,6 +191,9 @@ def _dl_cards() -> None:
         if i % 50 == 0:
             _st(step=f"Карточки и заметки: {i} из {total}")
         time.sleep(0.12)
+    n = cards_notes_sync()  # новые заметки из BILLZ — сразу в карточки клиентов ERP (без повторного «Перенести»)
+    if n:
+        _st(notes_added=n)
 
 
 def _dl_debts() -> None:
@@ -270,6 +292,83 @@ def _gender(g) -> str:
     return "f" if g.startswith("f") or g.startswith("ж") else "m" if g.startswith("m") else ""
 
 
+def _card_notes(c, sid: int, card: dict) -> int:
+    """Заметки из карточки клиента BILLZ → «Заметки» клиента ERP (только недостающие, без повторов)."""
+    added, now = 0, core.now().strftime(core.FMT)
+    for n in (card.get("notes") or []):
+        txt = str(n.get("value") or "").strip()[:1000]
+        if txt and not c.execute("SELECT 1 FROM shop_client_notes WHERE client_id=? AND text=?", (sid, txt)).fetchone():
+            at = str(n.get("created_at") or "")[:19].replace("T", " ")
+            c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at) VALUES(?, ?, 'BILLZ', 'billz', ?)",
+                      (sid, txt, at or now))
+            added += 1
+    return added
+
+
+def _erp_client_of(c, bid: str, card: dict):
+    """Клиент ERP для клиента BILLZ: по billz_id, иначе по номеру."""
+    row = c.execute("SELECT id FROM shop_clients WHERE billz_id=?", (bid,)).fetchone()
+    if row:
+        return row[0]
+    for p in (card.get("phone_numbers") or []):
+        t = shop._tail(p)
+        if len(t) >= 9:
+            row = c.execute("SELECT id FROM shop_clients WHERE phone LIKE ? OR phone2 LIKE ?", ("%" + t, "%" + t)).fetchone()
+            if row:
+                return row[0]
+    return None
+
+
+def cards_notes_sync(ids=None) -> int:
+    """Скачанные карточки BILLZ (bx_cards) → заметки клиентов ERP. ids — только эти клиенты BILLZ."""
+    added = 0
+    with core.db() as c:
+        if ids is not None:
+            ids = [i for i in ids if i]
+            if not ids:
+                return 0
+            rows = c.execute(f"SELECT id, data FROM bx_cards WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        else:
+            rows = c.execute("SELECT id, data FROM bx_cards").fetchall()
+        for bid, data in rows:
+            try:
+                card = json.loads(data or "{}")
+            except ValueError:
+                continue
+            if not card.get("notes"):
+                continue
+            sid = _erp_client_of(c, bid, card)
+            if sid:
+                added += _card_notes(c, sid, card)
+    return added
+
+
+_card_at = {}
+
+
+def refresh_cards(ids, limit: int = 15) -> int:
+    """Свежие карточки BILLZ (заметки клиента) для клиентов с новыми продажами / заметками.
+    Только чтение из BILLZ; одного клиента — не чаще раза в 30 минут."""
+    now = time.time()
+    todo = [i for i in dict.fromkeys(ids) if i and now - _card_at.get(i, 0) > 1800][:limit]
+    if not todo:
+        return 0
+    init()
+    got = []
+    for bid in todo:
+        _card_at[bid] = now
+        try:
+            d = erp._api("GET", f"/v1/customer/{bid}") or {}
+        except erp.BillzError:
+            continue
+        with core.db() as c:
+            c.execute("INSERT OR REPLACE INTO bx_cards(id, data, at) VALUES(?, ?, ?)",
+                      (bid, json.dumps(d, ensure_ascii=False), core.now().strftime(core.FMT)))
+        got.append(bid)
+        time.sleep(0.12)
+    return cards_notes_sync(got)
+
+
 def _clients(c, cid: int) -> dict:
     """bx_clients → shop_clients. Возвращает {billz_id: id клиента ERP}."""
     cards = {r[0]: json.loads(r[1] or "{}") for r in c.execute("SELECT id, data FROM bx_cards")}
@@ -311,12 +410,7 @@ def _clients(c, cid: int) -> dict:
                             "VALUES(?, ?, ?, ?, ?, ?, 1, ?)", (phones[0], name or None, birth or None, gender or None, p2, r[0],
                                                                 str(x.get("created_at") or "")[:19].replace("T", " ") or now)).lastrowid
             old = ""
-        for n in (card.get("notes") or []):  # заметки BILLZ — во вкладку «Заметки» клиента (с датой)
-            txt = str(n.get("value") or "").strip()[:1000]
-            if txt and not c.execute("SELECT 1 FROM shop_client_notes WHERE client_id=? AND text=?", (sid, txt)).fetchone():
-                at = str(n.get("created_at") or "")[:19].replace("T", " ")
-                c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at) VALUES(?, ?, 'BILLZ', 'billz', ?)",
-                          (sid, txt, at or now))
+        _card_notes(c, sid, card)  # заметки BILLZ — во вкладку «Заметки» клиента (с датой)
         add = [n for n in notes if n not in old]
         if add:
             c.execute("UPDATE shop_clients SET note=? WHERE id=?", (("\n".join(([old] if old else []) + add))[:4000], sid))

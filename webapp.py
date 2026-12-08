@@ -557,13 +557,24 @@ def _ranks(uid):
     return ranks
 
 
+def _erp_trial(uid: int):
+    """XUPING Bonus «пробно из ERP»: цифры кабинета клиента из RADI ERP (None — не включено)."""
+    try:
+        import erp_testbot
+        return erp_testbot.trial_cabinet(uid)
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP пробно")
+        return None
+
+
 @app.post("/api/client_debts")
 @need_user()
 def api_client_debts(uid, data):
     """Клиент: каждый непогашенный долг отдельно."""
     if not as_client(uid):
         return jsonify(ok=False, items=[])
-    return jsonify(ok=True, items=erp.debts(uid))
+    trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None
+    return jsonify(ok=True, items=trial["debts"] if trial else erp.debts(uid))
 
 
 @app.post("/api/client_purchases")
@@ -572,6 +583,9 @@ def api_client_purchases(uid, data):
     """Клиент: покупки по чекам — сумма за выбранный месяц и список."""
     if not as_client(uid):
         return jsonify(ok=False, items=[])
+    trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None
+    if trial:
+        return jsonify(ok=True, items=trial["items"])
     return jsonify(ok=True, **erp.client_purchases(uid))
 
 
@@ -656,11 +670,17 @@ def api_me(uid, data):
     if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
+    trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None  # XUPING Bonus «пробно из ERP»
+    res["erp_trial"] = bool(trial)
     if res["is_client"]:
         # покупки и бонусы из BILLZ: при открытии кабинета и по «🔄» — свежие (fresh), при автообновлении — из кэша
-        billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() else {}
+        if trial:  # тот же кабинет, но цифры из RADI ERP (компания XUPING)
+            billz = {"linked": True, "purchases": trial["purchases"], "balance": trial["points"], "debt": trial["debt"],
+                     "synced": core.now().strftime(core.FMT), "erp_trial": True}
+        else:
+            billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() else {}
         cl = core.get_client(uid) or {}
-        tier = core.tier_of(cl)
+        tier = trial["tier"] if trial and trial["tier"] in core.CLIENT_TIERS else core.tier_of(cl)
         birth = cl.get("birth_date")
         res["client"] = {"id": uid, "name": core.client_full_name(cl), "first": core.client_first_name(cl),
                          "phone": cl.get("phone"),
@@ -669,7 +689,8 @@ def api_me(uid, data):
                          "registered": cl.get("step") == "done",
                          "birth": f"{birth[8:10]}.{birth[5:7]}" if birth else None,
                          "billz": dict(billz, enabled=bool(billz) or erp.enabled()),
-                         "erp": shop.client_wallet_for_bot(uid),
+                         "erp": ({"points": trial["points"], "frozen": trial["frozen"], "frozen_until": trial["frozen_until"]}
+                                 if trial else shop.client_wallet_for_bot(uid)),
                          # «📢 Канал» — личная ссылка-заявка (как кнопка в боте клиентов)
                          "channel": i18n.t(i18n.lang_of(cl.get("lang")), "btn_channel") if _channel_on() else "",
                          # «🥈 Стать Silver» — клиентам Bronza: ссылка на бот подписки
@@ -829,7 +850,8 @@ def api_client_channel(uid, data):
             return jsonify(ok=True, status="already", msg=i18n.t(lang, "channel_already"), link=core.channel_open_url(chat))
     except Exception:  # noqa: BLE001 — не смогли проверить, продолжаем
         pass
-    stats = erp.sync_client(uid, True) if erp.enabled() else {}
+    trial = _erp_trial(uid)  # XUPING Bonus «пробно из ERP» — покупки из RADI ERP
+    stats = {"purchases": trial["purchases"]} if trial else erp.sync_client(uid, True) if erp.enabled() else {}
     if float((stats or {}).get("purchases") or 0) < getattr(config, "CLIENT_CHANNEL_MIN_PURCHASES", 1):
         return jsonify(ok=False, status="no_purchase", msg=i18n.t(lang, "channel_no_purchase"))
     link = core.channel_link_get(uid, chat)
@@ -1049,10 +1071,10 @@ def slide_image(token):
 def api_erptest_lang():
     import erp_testbot
     body = request.get_json(silent=True) or {}
-    uid = erp_testbot.check_init(body.get("initData") or "")
+    uid, main = erp_testbot.check_any(body.get("initData") or "")
     if not uid:
         return jsonify(ok=False), 403
-    return jsonify(ok=erp_testbot.set_lang(uid, body.get("lang")))
+    return jsonify(ok=erp_testbot.set_lang(uid, body.get("lang"), main))
 
 
 @app.post("/api/shop/slides")
@@ -1081,10 +1103,15 @@ def api_shop_slides(uid, data):
 @app.post("/api/erptest/me")
 def api_erptest_me():
     import erp_testbot
-    uid = erp_testbot.check_init((request.get_json(silent=True) or {}).get("initData") or "")
+    uid, main = erp_testbot.check_any((request.get_json(silent=True) or {}).get("initData") or "")
     if not uid:
         return jsonify(ok=False, msg="Откройте через бот"), 403
-    return jsonify(erp_testbot.me_data(uid))
+    res = erp_testbot.me_data(uid, main)
+    if main and res.get("linked"):  # XUPING Bonus «пробно из ERP»: как в кабинете XUPING Bonus — фото, Канал, Квитанции, Новости
+        lang = i18n.lang_of((core.get_client(uid) or {}).get("lang"))
+        res.update(uid=uid, ava_v=ava_version(uid), receipts=receipts.count_for_client(uid), news=core.news_list(10, lang),
+                   channel=i18n.t(lang, "btn_channel") if _channel_on() else "")
+    return jsonify(res)
 
 
 @app.post("/api/shop/clients")
@@ -1137,6 +1164,9 @@ def api_shop_clients(uid, data):
         return jsonify(ok=ok, msg=msg)
     if a == "delete":
         ok, msg = ec.delete_client(uid, int(data.get("id") or 0))
+        return jsonify(ok=ok, msg=msg)
+    if a == "trial":  # XUPING Bonus «пробно из ERP» — только владелец
+        ok, msg = ec.set_trial(uid, int(data.get("id") or 0), bool(data.get("on")))
         return jsonify(ok=ok, msg=msg)
     if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
         ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
@@ -3518,6 +3548,42 @@ PAGE = r"""<!doctype html>
   .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
   .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
   .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
+  /* кнопка внизу (Новый клиент / Период) — вплотную к нижней панели, под ней ничего не просвечивает */
+  body.erp-ui:not(.erp-desk) #shop-body > .bottom-bar { bottom: 81px; padding-bottom: 8px; box-shadow: 0 48px 0 var(--bg); }
+  body.erp-ui .sd-stick .row-btn { margin: 0 !important; }
+  /* кнопки-строки «Период» / «Дата … Выбрать ›» — прозрачно-фиолетовые */
+  body.erp-ui .row-btn.tint-row, body.erp-ui #view-shop .row-btn.tint-row { background: rgba(var(--ebr, 124,58,237),.1) !important;
+    box-shadow: inset 0 0 0 1px rgba(var(--ebr, 124,58,237),.3) !important; border: 0 !important; }
+  body.erp-ui .sd-stick .row-btn.tint-row { background: color-mix(in srgb, rgb(var(--ebr, 124,58,237)) 10%, var(--bg)) !important; }
+  body.erp-ui .row-btn.tint-row .ri, body.erp-ui .row-btn.tint-row .ri svg { color: var(--blue-t, #6d28d9) !important; }
+  body.erp-ui .row-btn.tint-row .ri { background: rgba(var(--ebr, 124,58,237),.14) !important; }
+  body.erp-ui .row-btn.tint-row .ra { color: var(--blue-t, #6d28d9) !important; font-weight: 600 !important; }
+  body.erp-ui .row-btn.tint-row .rt b { color: var(--text) !important; }
+  body.erp-ui #shop-body > .bottom-bar .btn-main { box-shadow: 0 8px 22px rgba(var(--ebr, 124,58,237),.32) !important; }
+  /* значимые кнопки — свой цвет */
+  body.erp-ui .btn.tone-del, body.erp-ui #view-shop .btn.tone-del { background: rgba(239,68,68,.12) !important; color: #e5484d !important; }
+  body.erp-ui .btn.tone-pay, body.erp-ui #view-shop .btn.tone-pay { background: rgba(16,185,129,.14) !important; color: #0f9f6e !important; }
+  body.erp-ui:not(.erp-light) .btn.tone-pay { color: #34d399 !important; } body.erp-ui:not(.erp-light) .btn.tone-del { color: #ff6b6b !important; }
+  body.erp-ui .btn.tone-mute { color: var(--hint) !important; }
+  body.erp-ui .row-btn.pick-on { background: rgba(var(--ebr, 124,58,237),.1) !important; box-shadow: inset 0 0 0 1.5px rgba(var(--ebr, 124,58,237),.55) !important; }
+  body.erp-ui .row-btn.pick-on b, body.erp-ui .row-btn.pick-on .ra { color: var(--blue-t, #6d28d9) !important; }
+  /* заметки клиента — прозрачно-красные карточки */
+  .cn-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+  .cn-note { background: rgba(239,68,68,.07); border: 1px solid rgba(239,68,68,.2); border-left: 4px solid #ef4444; border-radius: 16px; padding: 13px 15px 10px; }
+  body.erp-ui:not(.erp-light) .cn-note { background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.3); border-left-color: #f87171; }
+  .cn-t { white-space: pre-line; font-size: 15px; line-height: 1.45; color: var(--text); }
+  .cn-m { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; font-size: 12.5px; color: var(--hint); }
+  .cn-tag { display: inline-block; border: 0; margin: 0 0 7px; padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 600;
+    background: rgba(239,68,68,.12); color: #d93d42; }
+  body.erp-ui:not(.erp-light) .cn-tag { color: #ff8a8a; }
+  .cn-del { border: 0; background: none; color: #e5484d; font-weight: 600; font-size: 13px; padding: 4px 0 4px 10px; }
+  /* фильтр: строки с датами / магазин */
+  .cf-sel { margin: 0 0 8px !important; width: 100%; }
+  .cf-row { margin-bottom: 8px !important; padding: 13px 15px !important; }
+  .cf-row .ra { font-weight: 600; font-size: 13.5px; }
+  .cf-x { font-style: normal; margin-left: 6px; color: var(--hint); padding: 2px 4px; }
+  .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
+  .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
@@ -6098,6 +6164,7 @@ async function load(fresh = false, cached = null) {
   try {
     const d = cached || await api("/api/me", fresh ? {fresh: true} : {});
     data = d; if (!cached) teamFresh = true;  // teamFresh — данные с сервера в этом запуске (для отметки прихода)
+    if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
@@ -6208,7 +6275,7 @@ function newsHtml(items, admin) {
 }
 const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
 const CL_T = {
-  uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
+  uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_buy: "Xarid", bm_ret_t: "Qaytarish", bm_list: "Xaridlar ›", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
        invest_soon: "Bo'lim tez orada paydo bo'ladi", soon_pill: "Tez orada ⏳", news: "📰 Yangiliklar",
        no_news: "Hozircha yangiliklar yo'q", no_phone: "raqam ko'rsatilmagan", client: "Mijoz",
@@ -6221,7 +6288,7 @@ const CL_T = {
        su_cta: "🥈 Silver bo'lish →",
        channel_open: "Kanal ochiladi — «Qo'shilish so'rovi»ni bosing, bot darhol tasdiqlaydi ✅",
        channel_sub: "Xaridorlar uchun yopiq kanal — shaxsiy havola"},
-  ru: {hello: "Здравствуйте, {n}! 👋", this_month: "Этот месяц", other_months: "Другие месяцы ›", bm_close: "Свернуть ˄", total_buy: "Всего покупок", bm_cnt: "покупок: {n}", bm_ret: "возврат", bm_none: "В этом месяце покупок нет", bm_more: "Все покупки ({n})", bm_months: ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"], bm_since: "История по месяцам — с {d}", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
+  ru: {hello: "Здравствуйте, {n}! 👋", this_month: "Этот месяц", other_months: "Другие месяцы ›", bm_close: "Свернуть ˄", total_buy: "Всего покупок", bm_cnt: "покупок: {n}", bm_ret: "возврат", bm_buy: "Покупка", bm_ret_t: "Возврат", bm_list: "Покупки ›", bm_none: "В этом месяце покупок нет", bm_more: "Все покупки ({n})", bm_months: ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"], bm_since: "История по месяцам — с {d}", rc_title: "🧾 Квитанции", rc_btn: "Квитанции", rc_sub: "Квитанции о доставке", rc_n: "шт.", rc_empty: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_close: "Нажмите, чтобы закрыть", debt: "Ваш долг · подробнее", debt_order: "Заказ", debt_one: "Долг", debt_sum: "сумма", debt_paid_lbl: "оплачено",
        debt_due: "до", debt_no_list: "Подробности пока недоступны — общий долг указан выше", purchases: "сумма покупок", bonuses: "бонусы", soon: "скоро", invest: "Инвестиции",
        invest_soon: "Раздел скоро появится", soon_pill: "Скоро ⏳", news: "📰 Новости",
        no_news: "Новостей пока нет", no_phone: "номер не указан", client: "Клиент",
@@ -6234,7 +6301,7 @@ const CL_T = {
        su_cta: "🥈 Стать Silver →",
        channel_open: "Откроется канал — нажмите «Подать заявку», бот сразу одобрит ✅",
        channel_sub: "Закрытый канал для покупателей — личная ссылка"},
-  en: {hello: "Hello, {n}! 👋", this_month: "This month", other_months: "Other months ›", bm_close: "Collapse ˄", total_buy: "Total purchases", bm_cnt: "{n} purchases", bm_ret: "return", bm_none: "No purchases this month", bm_more: "All purchases ({n})", bm_months: ["January","February","March","April","May","June","July","August","September","October","November","December"], bm_since: "Monthly history since {d}", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
+  en: {hello: "Hello, {n}! 👋", this_month: "This month", other_months: "Other months ›", bm_close: "Collapse ˄", total_buy: "Total purchases", bm_cnt: "{n} purchases", bm_ret: "return", bm_buy: "Purchase", bm_ret_t: "Return", bm_list: "Purchases ›", bm_none: "No purchases this month", bm_more: "All purchases ({n})", bm_months: ["January","February","March","April","May","June","July","August","September","October","November","December"], bm_since: "Monthly history since {d}", rc_title: "🧾 Receipts", rc_btn: "Receipts", rc_sub: "Delivery receipts", rc_n: "receipts", rc_empty: "No receipts yet — they will appear here when your order is shipped", rc_close: "Tap to close", debt: "Your debt · details", debt_order: "Order", debt_one: "Debt", debt_sum: "amount", debt_paid_lbl: "paid",
        debt_due: "due", debt_no_list: "Details are not available yet — the total debt is shown above", purchases: "total purchases", bonuses: "bonuses", soon: "soon", invest: "Investments",
        invest_soon: "This section is coming soon", soon_pill: "Soon ⏳", news: "📰 News",
        no_news: "No news yet", no_phone: "no phone number", client: "Client",
@@ -6421,8 +6488,9 @@ const BM_PAST = false;  // «Другие месяцы» (прошлые мес�
 let bmData = null, bmMonth = null, bmKey = null, bmAll = false, bmOpen = false;
 const bmSign = x => x.type === "RETURN" ? -Math.abs(x.total) : x.total;
 const curYm = () => { const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0"); };
+const bmOn = () => BM_PAST || !!data.erp_trial;  // пробно из ERP: список покупок этого месяца
 $("cl-st-month").onclick = () => {
-  if (!BM_PAST) return;
+  if (!bmOn()) return;
   bmOpen = !bmOpen; bmMonth = curYm(); bmAll = false;
   $("cl-bm").classList.toggle("hidden", !bmOpen);
   $("cl-st-month").classList.toggle("open", bmOpen);
@@ -6449,9 +6517,9 @@ function renderBuyMonth(money) {
   const mine = items.filter(x => ymOf(x.date) === cur);
   $("cl-month").textContent = money(mine.reduce((a, x) => a + bmSign(x), 0));
   $("cl-month-cnt").textContent = mine.length ? ct("bm_cnt").replace("{n}", mine.filter(x => x.type !== "RETURN").length) : ct("bm_none");
-  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : "other_months");
-  $("cl-st-month").querySelector(".mc-more").classList.toggle("hidden", !BM_PAST);
-  $("cl-st-month").style.cursor = BM_PAST ? "" : "default";
+  $("cl-st-month").querySelector(".mc-more").textContent = ct(bmOpen ? "bm_close" : BM_PAST ? "other_months" : "bm_list");
+  $("cl-st-month").querySelector(".mc-more").classList.toggle("hidden", !bmOn());
+  $("cl-st-month").style.cursor = bmOn() ? "" : "default";
   if (!bmMonth) bmMonth = cur;
   const [y, m] = bmMonth.split("-").map(Number);
   $("bm-title").textContent = ct("bm_months")[m - 1] + " " + y;
@@ -6461,13 +6529,13 @@ function renderBuyMonth(money) {
   $("bm-cnt").textContent = list.length ? ct("bm_cnt").replace("{n}", cnt) : ct("bm_none");
   const dt = d => d.slice(8, 10) + "." + d.slice(5, 7) + " " + d.slice(11, 16);
   const show = bmAll ? list : list.slice(0, 5);
-  $("bm-list").innerHTML = show.map(x => `<div class="bm-row"><span>${x.type === "RETURN" ? "↩️" : "🛍"} ${dt(x.date)}${x.shop ? ` <span class="hint">· ${esc(x.shop)}</span>` : ""}${x.type === "RETURN" ? ` <span class="hint">(${ct("bm_ret")})</span>` : ""}</span>
+  $("bm-list").innerHTML = show.map(x => `<div class="bm-row"><span>${x.type === "RETURN" ? "↩️ " + ct("bm_ret_t") : "🛍 " + ct("bm_buy")} · ${dt(x.date)}${x.shop ? ` <span class="hint">· ${esc(x.shop)}</span>` : ""}</span>
       <b style="${x.type === "RETURN" ? "color:var(--red)" : ""}">${x.type === "RETURN" ? "−" : ""}${money(Math.abs(x.total))}</b></div>`).join("")
     + (list.length > 5 && !bmAll ? `<button class="link" id="bm-more" style="display:block;margin:8px auto 0;font-size:13px">${ct("bm_more").replace("{n}", list.length)}</button>` : "")
     + (bmData && bmData.since && bmMonth <= ymOf(bmData.since) ? `<div class="hint" style="font-size:11.5px;text-align:center;margin-top:6px">${ct("bm_since").replace("{d}", bmData.since.split("-").reverse().join("."))}</div>` : "");
   if ($("bm-more")) $("bm-more").onclick = e => { e.stopPropagation(); bmAll = true; renderBuyMonth(money); };
-  $("bm-prev").disabled = bmMonth <= first;
-  $("bm-next").disabled = bmMonth >= cur;
+  $("bm-prev").disabled = bmMonth <= first || !BM_PAST;
+  $("bm-next").disabled = bmMonth >= cur || !BM_PAST;
   $("bm-prev").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, -1); bmAll = false; renderBuyMonth(money); };
   $("bm-next").onclick = e => { e.stopPropagation(); bmMonth = ymShift(bmMonth, 1); bmAll = false; renderBuyMonth(money); };
 }
@@ -6793,11 +6861,19 @@ function erpCleanText(n) {
   }
   n.data = rest;
 }
+const TONE = [[/^\s*Удалить(?![а-яё])/i, "tone-del"], [/^\s*(＋\s*)?(Погасить|Массовое погашение)/, "tone-pay"],
+              [/^\s*(Отмена|Отменить|Назад|Закрыть)\s*$/, "tone-mute"]];
+function erpTone(root) {
+  const list = root.matches && root.matches(".btn") ? [root] : [];
+  list.push(...root.querySelectorAll(".btn"));
+  list.forEach(b => { if (b.classList.contains("btn-main")) return; const t = b.textContent || "";
+    TONE.forEach(([re, c]) => b.classList.toggle(c, re.test(t))); });
+}
 function erpClean(root) {
   if (!document.body.classList.contains("erp-ui") || !root) return;
   if (root.nodeType === 3) return erpCleanText(root);
   if (!root.querySelectorAll) return;
-  erpIcons(root);
+  erpIcons(root); erpTone(root);
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), list = []; let n;
   while ((n = w.nextNode())) if (EMO_HAS.test(n.data)) list.push(n);
   list.forEach(erpCleanText);
@@ -6957,12 +7033,14 @@ const dmy = v => v ? v.split("-").reverse().join(".") : "";
 function dateBar() {
   const d = shopDay || {from: todayISO(), to: todayISO()}, t = todayISO();
   const txt = d.from === t && d.to === t ? "Сегодня" : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
-  return `<button class="card row-btn" id="sd-range"><span class="ri">${ERP_ICONS.cal}</span><span class="rt"><b>Период</b></span><span class="ra">${txt} ›</span></button>`;
+  const btn = `<button class="card row-btn tint-row" id="sd-range"><span class="ri">${ERP_ICONS.cal}</span><span class="rt"><b>Период</b></span><span class="ra">${txt} ›</span></button>`;
+  return isDesk() ? btn : `<div class="bottom-bar sd-stick" style="grid-template-columns:1fr">${btn}</div>`;  // телефон — закреплён внизу
 }
 function bindDateBar() {
   $("sd-range").onclick = () => rangePicker(shopDay || {from: todayISO(), to: todayISO()}, v => { shopDay = v; loadShop(); });
 }
-function rangePicker(cur, cb) {
+function rangePicker(cur, cb, opt) {
+  opt = opt || {};
   const iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
   const now = new Date(), T = iso(now), add = (x, n) => { const y = new Date(x); y.setDate(y.getDate() + n); return y; };
   const mon = add(now, -((now.getDay() + 6) % 7)), m0 = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -6970,17 +7048,18 @@ function rangePicker(cur, cb) {
     ["Прошлая неделя", iso(add(mon, -7)), iso(add(mon, -1))], ["Этот месяц", iso(m0), T],
     ["Прошлый месяц", iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))],
     ["Этот год", `${now.getFullYear()}-01-01`, T]];
+  if (opt.presets) presets.splice(0, presets.length, ...opt.presets);
   let a = cur.from, b = cur.to;
   const MN = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
   let months = "";
-  for (let k = 24; k >= 0; k--) {
+  for (let k = opt.back != null ? opt.back : 24; k >= -(opt.ahead || 0); k--) {
     const f = new Date(now.getFullYear(), now.getMonth() - k, 1), days = new Date(f.getFullYear(), f.getMonth() + 1, 0).getDate(), off = (f.getDay() + 6) % 7;
     let cells = "<i></i>".repeat(off);
     for (let dd = 1; dd <= days; dd++) { const v = iso(new Date(f.getFullYear(), f.getMonth(), dd));
-      cells += `<button data-rd="${v}" ${v > T ? "disabled" : ""} class="${v === T ? "rt-today" : ""}">${dd}</button>`; }
+      cells += `<button data-rd="${v}" ${v > T && !opt.future ? "disabled" : ""} class="${v === T ? "rt-today" : ""}">${dd}</button>`; }
     months += `<div class="rg-m"><div class="rg-mt">${MN[f.getMonth()]} ${f.getFullYear()}</div><div class="rg-grid">${cells}</div></div>`;
   }
-  invSheet(`<div class="rg-head"><button id="rg-cancel">Отменить</button><b>Выбрать дату</b><span></span></div>
+  invSheet(`<div class="rg-head"><button id="rg-cancel">Отменить</button><b>${esc(opt.title || "Выбрать дату")}</b><span></span></div>
     <div class="rg-chips">${presets.map((p, i) => `<button data-rp="${i}">${p[0]}</button>`).join("")}</div>
     <div class="rg-wd">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(x => `<span>${x}</span>`).join("")}</div>
     <div class="rg-scroll" id="rg-scroll">${months}</div>
@@ -6997,7 +7076,7 @@ function rangePicker(cur, cb) {
     if (!a || b) { a = v; b = null; } else if (v < a) { a = v; } else b = v;
     try { tg.HapticFeedback.selectionChanged(); } catch (z) {} paint(); };
   document.querySelectorAll("[data-rp]").forEach(x => x.onclick = () => { const p = presets[+x.dataset.rp]; a = p[1]; b = p[2]; paint(); show(a); });
-  $("rg-cancel").onclick = invSheetClose;
+  $("rg-cancel").onclick = () => { invSheetClose(); if (opt.onCancel) opt.onCancel(); };
   $("rg-ok").onclick = () => { if (!a) return toast("Выберите день"); invSheetClose(); cb({from: a, to: b && b >= a ? b : a}); };
   paint(); setTimeout(() => show(a || T), 20);
 }
@@ -8075,12 +8154,13 @@ async function shopCompanyPage() {
       staffSheet({id: t.id, name: t.name, role: "none", perms: [], kpi_pct: 0, senior_pct: 0}); }); };
 }
 /* --- все клиенты --- */
-let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: []};
+let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: [], shops: []};
 const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
 const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
 const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
-  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("");
+  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "")
+  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "");
 function cliFList() {  // выбранные условия — короткими подписями
   const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
   if ((f.tier || []).length) out.push(f.tier.map(t => (CLI_TIERS.find(x => x[0] === t) || [, t])[1]).join(", "));
@@ -8090,11 +8170,21 @@ function cliFList() {  // выбранные условия — коротким
   if (f.sum_min || f.sum_max) out.push("Сумма " + (f.sum_min ? "от " + fmt(f.sum_min) + " " : "") + (f.sum_max ? "до " + fmt(f.sum_max) : ""));
   if (f.debt) out.push(f.debt === "yes" ? "Есть долг" : "Без долга");
   if (f.last) out.push((CLI_LAST.find(x => x[0] === f.last) || [, ""])[1]);
+  if (f.bot) out.push(f.bot === "yes" ? "В боте" : "Не в боте");
   if (f.bday) out.push("День рождения в этом месяце");
+  if (f.shop) out.push("Магазин: " + f.shop);
+  const rg = (a, b) => a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`, md = v => v ? v.split("-").reverse().join(".") : "";
+  if (f.reg_from) out.push("Регистрация " + rg(f.reg_from, f.reg_to));
+  if (f.last_from) out.push("Покупка " + rg(f.last_from, f.last_to));
+  if (f.bd_from) out.push("ДР " + (f.bd_from === f.bd_to ? md(f.bd_from) : md(f.bd_from) + " — " + md(f.bd_to)));
   return out;
 }
-function cliFilterSheet() {
-  const f = JSON.parse(JSON.stringify(cliF)); f.tier = f.tier || [];
+function cliFilterSheet(draft) {
+  const f = draft || JSON.parse(JSON.stringify(cliF)); f.tier = f.tier || [];
+  const keep = () => { ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, "")); f.manager = $("cf-mgr").value; };
+  const rgTxt = (a, b) => !a ? "" : a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`;
+  const bdTxt = (a, b) => { const m = v => v.split("-").reverse().join("."); return !a ? "" : a === b ? m(a) : `${m(a)} — ${m(b)}`; };
+  const pickRow = (id, label, val) => `<button class="card row-btn cf-row tint-row" id="${id}"><span class="rt"><b>${label}</b></span><span class="ra">${val ? esc(val) + ' <i class="cf-x" data-x="' + id + '">✕</i>' : "Выбрать ›"}</span></button>`;
   const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
   const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
   invSheet(`<h3>Фильтр клиентов</h3>
@@ -8104,21 +8194,43 @@ function cliFilterSheet() {
       ${cliFacets.managers.map(m => `<option value="${m.id}" ${String(f.manager) === String(m.id) ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>
     <div class="cf-l">Количество покупок</div><div class="cf-2">${inp("n_min", "от")}${inp("n_max", "до")}</div>
     <div class="cf-l">Сумма покупок, UZS</div><div class="cf-2">${inp("sum_min", "от")}${inp("sum_max", "до")}</div>
+    <div class="cf-l">Бот XUPING Bonus</div>${chips("bot", [["", "Все"], ["yes", "В боте"], ["no", "Не в боте"]], f.bot)}
     <div class="cf-l">Долг</div>${chips("debt", [["", "Все"], ["yes", "Есть долг"], ["no", "Без долга"]], f.debt)}
     <div class="cf-l">Последняя покупка</div>${chips("last", CLI_LAST, f.last)}
     <div class="cf-l">День рождения</div>${chips("bday", [["", "Любой"], ["1", "В этом месяце"]], f.bday ? "1" : "")}
+    <div class="cf-l">Даты и магазин</div>
+    ${cliFacets.shops.length ? `<select id="cf-shop" class="cf-sel"><option value="">Магазин регистрации — любой</option>${cliFacets.shops.map(x => `<option ${f.shop === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>` : ""}
+    ${pickRow("cf-reg", "Дата регистрации", rgTxt(f.reg_from, f.reg_to))}
+    ${pickRow("cf-last", "Дата последней покупки", rgTxt(f.last_from, f.last_to))}
+    ${pickRow("cf-bd", "День рождения (период)", bdTxt(f.bd_from, f.bd_to))}
     <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:10px;margin-top:16px"><button class="btn btn-soft" id="cf-reset">Сбросить</button><button class="btn btn-main" id="cf-go">Показать</button></div>`);
   document.querySelectorAll(".cf-chips button").forEach(b => b.onclick = () => {
     const k = b.parentElement.dataset.f, v = b.dataset.v;
     if (k === "tier") { b.classList.toggle("on"); f.tier = [...b.parentElement.querySelectorAll(".on")].map(x => x.dataset.v); return; }
     b.parentElement.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); f[k] = v;
   });
+  if ($("cf-shop")) $("cf-shop").onchange = e => f.shop = e.target.value;
+  const back = () => cliFilterSheet(f);
+  const rng = (key, title) => { keep(); rangePicker({from: f[key + "_from"] || "", to: f[key + "_to"] || ""}, v => { f[key + "_from"] = v.from; f[key + "_to"] = v.to; back(); },
+    {title, onCancel: back}); };
+  $("cf-reg").onclick = () => rng("reg", "Дата регистрации");
+  $("cf-last").onclick = () => rng("last", "Дата последней покупки");
+  $("cf-bd").onclick = () => { keep();
+    const Y = new Date().getFullYear(), now = new Date(), iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+    const mon = new Date(now); mon.setDate(now.getDate() - (now.getDay() + 6) % 7); const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+    const ns = new Date(now); ns.setDate(now.getDate() + 7); const m1 = new Date(Y, now.getMonth() + 1, 1), m1e = new Date(Y, now.getMonth() + 2, 0);
+    const cur = f.bd_from ? {from: `${f.bd_from > f.bd_to ? Y - 1 : Y}-${f.bd_from}`, to: `${Y}-${f.bd_to}`} : {from: "", to: ""};
+    rangePicker(cur, v => { f.bd_from = v.from.slice(5); f.bd_to = v.to.slice(5); f.bday = false; back(); },
+      {title: "День рождения", onCancel: back, future: true, back: 1, ahead: 12,
+       presets: [["Сегодня", iso(now), iso(now)], ["Эта неделя", iso(mon), iso(sun)], ["Ближайшие 7 дней", iso(now), iso(ns)],
+                 ["Этот месяц", iso(new Date(Y, now.getMonth(), 1)), iso(new Date(Y, now.getMonth() + 1, 0))], ["Следующий месяц", iso(m1), iso(m1e)]]}); };
+  document.querySelectorAll(".cf-x").forEach(x => x.onclick = e => { e.stopPropagation(); keep();
+    const k = {"cf-reg": "reg", "cf-last": "last", "cf-bd": "bd"}[x.dataset.x]; delete f[k + "_from"]; delete f[k + "_to"]; back(); });
   ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => $("cf-" + k).oninput = e => {
     const d = e.target.value.replace(/\D/g, ""); e.target.value = k.startsWith("sum") && d ? (+d).toLocaleString("ru-RU") : d; });
   $("cf-reset").onclick = () => { cliF = {}; invSheetClose(); shopClients(); };
   $("cf-go").onclick = () => {
-    ["n_min", "n_max", "sum_min", "sum_max"].forEach(k => f[k] = $("cf-" + k).value.replace(/\D/g, ""));
-    f.manager = $("cf-mgr").value; f.bday = f.bday === "1" || f.bday === true;
+    keep(); f.bday = f.bday === "1" || f.bday === true;
     const nf = {}; Object.keys(f).forEach(k => { const v = f[k]; if (Array.isArray(v) ? v.length : v) nf[k] = v; });
     cliF = nf; invSheetClose(); shopClients();
   };
@@ -8132,10 +8244,10 @@ async function shopClients(more) {
   if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button></div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
-    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
+    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
-  cliFacets = {managers: r.managers || [], companies: r.companies || []};
+  cliFacets = {managers: r.managers || [], companies: r.companies || [], shops: r.shops || []};
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
@@ -8209,7 +8321,7 @@ function tierSheet(c) {  // статус клиента: меняется сра
 function managerSheet(cur, onPick) {
   const list = (shopS.staff || []).filter(x => x.role && x.role !== "none");
   invSheet(`<h3>👤 Менеджер клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Менеджер видит всех своих клиентов в «Клиенты → Мои клиенты».</div>
-    ${[[0, "— без менеджера —"], ...list.map(x => [x.id, x.name])].map(([v, t]) => `<button class="card row-btn" data-mg="${v}" style="padding:14px 16px !important">
+    ${[[0, "— без менеджера —"], ...list.map(x => [x.id, x.name])].map(([v, t]) => `<button class="card row-btn${+v === +(cur || 0) ? " pick-on" : ""}" data-mg="${v}" style="padding:14px 16px !important">
       <span class="rt"><b style="font-size:15px">${esc(t)}</b></span>${+v === +(cur || 0) ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
     <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
   $("is-cancel").onclick = invSheetClose;
@@ -8282,7 +8394,7 @@ async function shopClient() {
   let c; try { c = await cpost({action: "get", id: shopCid}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (shopSub !== "client") return;
   const P = shopS.me.perms, owner = shopS.me.role === "owner", canB = P.includes("bonus_edit"), canUnf = canB || P.includes("unfreeze");
-  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["notes", "Заметки" + ((c.notes || []).length ? " · " + c.notes.length : "")],
+  const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["notes", "Заметки" + ((c.all_notes || c.notes || []).length ? " · " + (c.all_notes || c.notes).length : "")],
     ["hist", "История"], ["bonus", "Бонусы"], ["debt", "Долги" + (c.debt ? " · 1" : "")]];
   if (!tabs.some(t => t[0] === cliTab)) cliTab = "dash";
   const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
@@ -8311,7 +8423,7 @@ async function shopClient() {
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
       ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
   if (cliTab === "hist") {
     const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
     const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
@@ -8350,9 +8462,13 @@ async function shopClient() {
   }
   if (cliTab === "notes") body = `<div class="card"><textarea id="cn-text" rows="3" maxlength="1000" placeholder="Новая заметка: размер 17, любит серебро, звонить после 18:00" style="margin:0 0 10px"></textarea>
       <button class="btn btn-main" style="width:100%" id="cn-add">Добавить заметку</button></div>
-    ${(c.notes || []).length ? `<div class="card" style="padding:4px 16px">${c.notes.map(n => `<div class="sale"><div style="white-space:pre-line;font-size:15px;line-height:1.4">${esc(n.text)}</div>
-      <div class="pmeta" style="margin-top:6px"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.by ? " · " + esc(n.by) : ""}${n.billz ? ' <span class="pill" style="font-size:11px;padding:2px 7px">BILLZ</span>' : ""}</span>
-        ${n.by_uid === shopS.me.id || owner ? `<button class="btn btn-soft btn-sm" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
+    ${(c.all_notes || c.notes || []).length ? `<div class="cn-list">${(c.all_notes || c.notes).map(n => n.sale ? `<div class="cn-note cn-sale">
+      <button class="cn-tag" data-cns="${esc(n.src + ":" + n.sale_id)}">${n.status === "return" ? "Заметка возврата" : "Заметка продажи"} №${esc(n.sale_id)}${n.src !== "erp" ? " · BILLZ" : ""} ›</button>
+      <div class="cn-t">${esc(n.text)}</div>
+      <div class="cn-m"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.point ? " · " + esc(n.point) : ""}${n.seller ? " · " + esc(n.seller) : ""}</span></div></div>`
+    : `<div class="cn-note"><div class="cn-t">${esc(n.text)}</div>
+      <div class="cn-m"><span>${esc(n.date)}${n.time && n.time !== "00:00" ? " " + esc(n.time) : ""}${n.by ? " · " + esc(n.by) : ""}${n.billz ? " · BILLZ" : ""}</span>
+        ${n.by_uid === shopS.me.id || owner ? `<button class="cn-del" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
       : `<div class="card empty">Заметок пока нет</div>`}`;
   if (cliTab === "bonus") body = `<div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, pen: canB ? pen("cc-pts") : ""})}
@@ -8384,6 +8500,11 @@ async function shopClient() {
     cpost({action: "delete", id: c.id}).then(r => { toast(r.msg); if (r.ok) { shopSub = shopSubPrev || "clients"; shopSubPrev = null; renderShop(); } }).catch(e => toast(e.message)));
   if ($("cn-add")) $("cn-add").onclick = () => { const t = $("cn-text").value.trim(); if (!t) return toast("Напишите заметку");
     cpost({action: "note_add", id: c.id, text: t}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); };
+  if ($("cc-trial")) $("cc-trial").onchange = e => cpost({action: "trial", id: c.id, on: e.target.checked})
+    .then(r => { toast(r.msg); if (!r.ok) e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
+  document.querySelectorAll("[data-cns]").forEach(b => b.onclick = () => {  // заметка продажи → открыть эту продажу в «Истории»
+    const k = b.dataset.cns; cliTab = "hist"; cliPayF = ""; cliOpenH = k;
+    shopClient().then(() => { const el = [...document.querySelectorAll("[data-ch]")].find(x => x.dataset.ch === k); if (el) el.scrollIntoView({block: "center", behavior: "smooth"}); }); });
   document.querySelectorAll("[data-cnd]").forEach(b => b.onclick = () => tg.showConfirm("Удалить заметку?", ok => ok &&
     cpost({action: "note_del", nid: +b.dataset.cnd}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message))));
   if ($("cc-tier") && owner) $("cc-tier").onclick = () => tierSheet(c);
