@@ -3407,6 +3407,7 @@ PAGE = r"""<!doctype html>
   .cat-tagrow input{flex:1;min-width:0}
   .cat-item{cursor:pointer;position:relative}
   .cat-stk{position:absolute!important;top:8px;right:8px;margin:0!important;z-index:2}
+  .cat-item .stk{font-size:10px!important;min-width:72px;text-align:center;padding:2px 5px!important;letter-spacing:.6px}
   .prow{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px 0;white-space:nowrap}
   .prow b{padding:0!important}
   .sv-row{padding-bottom:9px;margin-top:auto}
