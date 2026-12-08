@@ -31,6 +31,7 @@ import tgnumbers
 import posts
 import projects
 import receipts
+import showcase
 import staff_text as st
 
 AVATAR_DIR = getattr(config, "AVATAR_DIR", "/home/abdullohbe/avatars")
@@ -121,6 +122,13 @@ def invest_closed():
 
 
 _PAGE_CACHE = {}
+
+
+@app.route("/katalog")
+def katalog_page():
+    """Отдельная ссылка на каталог: та же страница, но сразу КАТАЛОГ, без остального кабинета."""
+    html = PAGE.replace("<head>", "<head><script>window.KATALOG_ONLY = true;</script>", 1)
+    return app.response_class(html, mimetype="text/html")
 
 
 @app.route("/health")
@@ -460,6 +468,67 @@ def ava_version(uid) -> int:
     return int(os.path.getmtime(path)) if os.path.exists(path) else 0
 
 
+# ---------- КАТАЛОГ (витрина Silver / Bronza) ----------
+
+@app.route("/catalog/<token>.jpg")
+def catalog_photo(token):
+    """Фото витрины: имя — случайный токен, открыть без ссылки нельзя."""
+    path = showcase.photo_path(token)
+    if not path:
+        abort(404)
+    return send_file(path, max_age=86400)
+
+
+@app.post("/api/catalog")
+@need_user()
+def api_catalog(uid, data):
+    """Каталог: клиент получает только свой раздел (Bronza — Bronza, Silver / Gold — Silver),
+    сотрудник и руководитель — оба. Чужой раздел в ответе не появляется."""
+    if g.via == "client":
+        tiers = showcase.tiers_for(core.tier_of(core.get_client(uid) or {}))
+    else:
+        tiers = showcase.TIERS
+    # ссылка на оплату Silver — только Bronza (для строки «Silver — ******»)
+    # пока оплата Silver не открыта (SILVER_UPGRADE_SOON = True) — строку не показываем
+    upgrade_url = ""
+    if g.via == "client" and "bronza" in tiers and not getattr(config, "SILVER_UPGRADE_SOON", True):
+        upgrade_url = getattr(config, "SILVER_UPGRADE_URL", "")
+    return jsonify(ok=True, tiers=showcase.public_items(tiers), tags=showcase.get_tags(),
+                   allowed=list(tiers), upgrade_url=upgrade_url)
+
+
+@app.post("/api/catalog_admin")
+@need_user(admin=True)
+def api_catalog_admin(uid, data):
+    return jsonify(ok=True, items=showcase.admin_items(), tags=showcase.get_tags())
+
+
+@app.post("/api/catalog_tags")
+@need_user(admin=True)
+def api_catalog_tags(uid, data):
+    ok, msg = showcase.set_tags(data.get("tags") or [])
+    if not ok:
+        return jsonify(error=msg), 400
+    return jsonify(ok=True, msg=msg, tags=showcase.get_tags())
+
+
+@app.post("/api/catalog_item")
+@need_user(admin=True)
+def api_catalog_item(uid, data):
+    """Скрыть / показать фото (hidden: true|false) или удалить (delete: true)."""
+    try:
+        item_id = int(data.get("id") or 0)
+    except (TypeError, ValueError):
+        return jsonify(error="Не найдено."), 400
+    if data.get("delete"):
+        if not showcase.delete_item(item_id):
+            return jsonify(error="Фото не найдено."), 404
+        return jsonify(ok=True, msg="🗑 Фото удалено")
+    if not showcase.set_hidden(item_id, bool(data.get("hidden"))):
+        return jsonify(error="Фото не найдено."), 404
+    return jsonify(ok=True, msg="Сохранено ✅")
+
+
 # ---------- квитанции о доставке ----------
 
 @app.route("/receipt/<token>.jpg")
@@ -731,6 +800,7 @@ def api_me(uid, data):
         res["shifts"] = {k: v["title"] for k, v in core.SHIFTS.items()}
         res["shifts"][core.OFF] = "Выходной"
         res["team"] = core.team()
+        res["pins"] = core.pins_of(uid)  # что закреплено у этого руководителя (сотрудники, задачи, проекты)
         res["team_leads"] = {str(k): v for k, v in core.team_leads().items()}
         bl = sellers.links()
         import managers
@@ -1496,6 +1566,15 @@ def api_add_task(uid, data):
     if not targets or not title:
         return jsonify(ok=False, msg="Выберите сотрудников и введите задачу.")
     repeat = str(data.get("repeat") or "once")
+    pen = None  # штраф, привязанный к задаче: выпишется, если её вернут как невыполненную
+    pk = str((data.get("pen") or {}).get("kind") or "")
+    if pk in ("nopeni", "peni"):
+        pa = str((data.get("pen") or {}).get("amount") or "").strip()
+        if pk == "peni" and not core._digits(pa):
+            return jsonify(ok=False, msg="Для штрафа «с пеней» укажите сумму.")
+        if repeat in ("daily", "weekly"):
+            return jsonify(ok=False, msg="Штраф пока можно привязать только к разовой задаче.")
+        pen = (pk, pa)
     if repeat in ("daily", "weekly"):  # повторяющаяся: каждый рабочий день / каждую неделю
         results = [core.add_recurring(t, title, repeat, data.get("weekday")) for t in targets]
         if not all(ok for ok, _ in results):
@@ -1506,7 +1585,7 @@ def api_add_task(uid, data):
         return jsonify(ok=True, msg=f"🔁 Задача {when} поставлена {len(targets)} сотрудникам: " +
                                     ", ".join(core.name(t) for t in targets))
     for t in targets:
-        core.add_task(t, title, by=uid)
+        core.add_task(t, title, by=uid, pen=pen)
     who = ", ".join(core.name(t) for t in targets)
     if not core.is_admin(uid):  # руководителю — кто кому что поставил
         with core.db() as c:
@@ -1964,6 +2043,20 @@ def api_add_news(uid, data):
 def api_delete_news(uid, data):
     core.delete_news(int(data.get("id", 0)))
     return jsonify(ok=True, msg="Новость удалена.")
+
+
+@app.post("/api/pin")
+@need_user(admin=True)
+def api_pin(uid, data):
+    ok, pinned = core.toggle_pin(uid, str(data.get("kind") or ""), int(data.get("id", 0)))
+    return jsonify(ok=ok, pinned=pinned, msg="📍 Закреплено" if pinned else "Откреплено")
+
+
+@app.post("/api/task_penalty")
+@need_user(admin=True)
+def api_task_penalty(uid, data):
+    ok, msg = core.set_task_penalty(int(data.get("id", 0)), str(data.get("kind") or ""), str(data.get("amount") or ""))
+    return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/delete_task")
@@ -3292,6 +3385,47 @@ PAGE = r"""<!doctype html>
   body.erp-ui .rp-bar i { background: var(--text) !important; }
   body.erp-ui .ei { display: inline-flex; width: 1.15em; height: 1.15em; vertical-align: -.2em; }
   body.erp-ui .ei svg { width: 100%; height: 100%; }
+  /* ===== КАТАЛОГ (витрина Silver / Bronza, см. showcase.py) ===== */
+  .cat-tabs{display:flex;gap:8px;margin:6px 0 10px}
+  .cat-tab{flex:1;padding:10px 6px;border-radius:12px;border:1px solid rgba(127,127,127,.3);background:var(--card2);font-weight:600;font-size:14px}
+  .cat-tab.on{background:linear-gradient(150deg,#a78bfa,#7c3aed);color:#fff;border-color:transparent}
+  .cat-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .cat-chip{padding:6px 12px;border-radius:999px;border:1px solid rgba(127,127,127,.3);background:var(--card2);font-size:13px}
+  .cat-chip.on{background:var(--ea,#7c3aed);color:#fff;border-color:transparent}
+  .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .cat-item{background:var(--card2);border-radius:14px;overflow:hidden;padding-bottom:8px}
+  .cat-item img{width:100%;aspect-ratio:1/1;object-fit:cover;display:block;background:rgba(127,127,127,.12)}
+  .cat-item b{display:block;padding:7px 9px 0;font-size:15px}
+  .cat-item span{display:block;padding:2px 9px 0;font-size:12px;opacity:.75}
+  .cat-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(127,127,127,.15)}
+  .cat-row.off{opacity:.5}
+  .cat-row img{width:56px;height:56px;border-radius:10px;object-fit:cover;flex:none}
+  .cat-tagrow{display:flex;gap:6px;margin-bottom:6px}
+  .cat-tagrow input{flex:1;min-width:0}
+  .cat-item{cursor:pointer}
+  .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+  .ci-bar .btn:disabled{opacity:.4}
+  .cat-up{display:block;margin:8px 9px 2px;padding:6px 10px;border-radius:999px;border:1px dashed rgba(167,139,250,.75);background:transparent;color:#c4b5fd;font-size:12.5px;font-weight:600;text-align:center}
+  /* ===== RADI Team: шрифт как в RADI ERP (docs/ERP.md, «Шрифт ERP») — Inter с оптическим размером, меньше жирного, цифры ровно в суммах ===== */
+  body.team-ui, body.team-ui button, body.team-ui input, body.team-ui select, body.team-ui textarea {
+    font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+    font-feature-settings: normal; font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
+  body.team-ui { letter-spacing: -.009em; font-weight: 400; }
+  body.team-ui h2, body.team-ui h3, body.team-ui .sh-title, body.team-ui .head h3 { font-weight: 700; letter-spacing: -.02em; }
+  body.team-ui b, body.team-ui strong { font-weight: 590; }
+  body.team-ui .dtile b, body.team-ui .goal, body.team-ui .big-sum, body.team-ui .pad-sum { font-weight: 700; }
+  /* имена, значения, кнопки и аватарки — 590, а не 800 (главные цифры и заголовки выше — 700) */
+  body.team-ui .pname, body.team-ui .kpi-row .k, body.team-ui .tx-a, body.team-ui .tx-date, body.team-ui .su-cta, body.team-ui .sh-ava,
+  body.team-ui .cl-ava, body.team-ui .pf-ava, body.team-ui .f-badge, body.team-ui .kpi-sum input, body.team-ui .page-title { font-weight: 590; }
+  body.team-ui .sh-title, body.team-ui .page-title { font-weight: 700; }
+  body.team-ui .btn { font-weight: 590; letter-spacing: -.008em; }
+  body.team-ui .tabbar, body.team-ui .tabbar * { font-weight: 500 !important; }
+  body.team-ui .seg button, body.team-ui .pill, body.team-ui .chips button { font-weight: 550 !important; }
+  body.team-ui .hint, body.team-ui .f-sub { font-weight: 400; letter-spacing: -.003em; }
+  body.team-ui th { font-weight: 500; }
+  /* суммы, таблицы и счётчики — цифры одинаковой ширины; в обычном тексте — обычные */
+  body.team-ui .tbl td, body.team-ui .num, body.team-ui td.num, body.team-ui .dtile b, body.team-ui .big-sum, body.team-ui .kv b,
+  body.team-ui .goal, body.team-ui .pad-sum, body.team-ui .bd-row { font-variant-numeric: tabular-nums; }
   /* ===== ERP: ровно и плавно — один шрифт (Inter, встроен) на всех устройствах, сетка по центру, лёгкие анимации ===== */
   body.erp-ui, body.erp-ui button, body.erp-ui input, body.erp-ui select, body.erp-ui textarea {
     font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
@@ -3768,6 +3902,11 @@ PAGE = r"""<!doctype html>
       <div style="min-width:0"><b data-sx="posting_title"></b><div class="f-sub" data-sx="posting_sub"></div></div>
       <div class="f-arrow">›</div>
     </button>
+    <button class="card folder hidden" id="go-catalog-me">
+      <div class="f-ic">📚</div>
+      <div style="min-width:0"><b>КАТАЛОГ · KATALOG</b><div class="f-sub">Silver · Bronza · фото с ценами</div></div>
+      <div class="f-arrow">›</div>
+    </button>
     <button class="card folder" id="go-receipts-me">
       <div class="f-ic">📦</div>
       <div style="min-width:0"><b data-sx="rc_title"></b><div class="f-sub" data-sx="rc_sub"></div></div>
@@ -3875,7 +4014,7 @@ PAGE = r"""<!doctype html>
       <div class="head"><h3>Проекты</h3><span class="hint" style="font-size:13px" id="proj-count"></span></div>
       <div class="add-row"><input id="np-title" placeholder="Название нового проекта" maxlength="100">
         <button class="btn btn-main" id="np-add">＋</button></div>
-      <div id="proj-list" style="margin-top:6px"></div>
+      <input id="proj-q" placeholder="🔍 Поиск проекта" style="margin:6px 0 4px"><div id="proj-list" style="margin-top:6px"></div>
     </div>
   </div>
 
@@ -4175,6 +4314,10 @@ PAGE = r"""<!doctype html>
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📦</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-sx="rc_title"></b><div class="hint" style="font-size:13px" data-sx="rc_staff_only"></div></div>
       <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
+    <button class="card" id="cl-catalog" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
+      <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📚</div>
+      <div style="flex:1;min-width:0"><b style="font-size:17px">КАТАЛОГ · KATALOG</b><div class="hint" style="font-size:13px" id="cl-catalog-s"></div></div>
+      <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
     <button class="card" id="cl-receipts" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">🧾</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-t="rc_btn"></b><div class="hint" style="font-size:13px" id="cl-receipts-s"></div></div>
@@ -4186,6 +4329,34 @@ PAGE = r"""<!doctype html>
     </div>
     <!-- «Инвестиции» клиентам не показываем -->
     <div class="card"><h3 data-t="news"></h3><div id="cl-news"></div></div>
+  </div>
+
+  <!-- КАТАЛОГ: клиенты и сотрудники листают фото с ценами (Silver / Bronza) -->
+  <div id="view-catalog" class="hidden">
+    <div class="card">
+      <h3>📚 КАТАЛОГ · KATALOG</h3>
+      <div class="cat-tabs" id="cat-tabs"></div>
+      <div class="cat-chips" id="cat-chips"></div>
+      <div class="cat-grid" id="cat-grid"></div>
+      <div class="hint" style="font-size:12px;text-align:center;margin-top:12px" id="cat-note"></div>
+    </div>
+  </div>
+  <!-- КАТАЛОГ: карточка товара — внизу кнопка ведёт на пост в Telegram -->
+  <div id="view-catalog-item" class="hidden">
+    <div class="card" style="padding:0;overflow:hidden"><img id="ci-img" alt="" style="width:100%;max-height:62vh;object-fit:contain;display:block;background:rgba(127,127,127,.12)"></div>
+    <div class="card"><b id="ci-price" style="font-size:24px;display:block"></b><div class="hint" id="ci-tier" style="font-size:13px;margin-top:4px"></div></div>
+    <div class="card hidden" id="ci-up" style="padding:12px"><button class="cat-up" style="margin:0;width:100%"></button></div>
+    <div class="card"><b id="ci-title" style="font-size:17px;line-height:1.35;display:block"></b><div class="cat-chips" id="ci-tags" style="margin:10px 0 0"></div></div>
+    <div style="height:96px"></div>
+    <div class="ci-bar"><button class="btn btn-main" id="ci-open" style="width:100%"></button><div class="hint" id="ci-hint" style="text-align:center;font-size:12px;margin-top:6px"></div></div>
+  </div>
+  <!-- КАТАЛОГ — руководитель: скрыть / удалить фото, настроить теги -->
+  <div id="view-catalog-admin" class="hidden">
+    <div class="card"><h3 id="cadm-h"></h3><div class="hint" id="cadm-hint" style="margin-bottom:8px"></div><div id="cadm-list"></div></div>
+    <div class="card"><h3 id="cadm-ht"></h3><div class="hint" id="cadm-th" style="margin-bottom:10px"></div>
+      <div id="cadm-tags"></div>
+      <button class="btn btn-soft" id="cadm-add" style="width:100%;margin-top:6px"></button>
+      <button class="btn btn-main" id="cadm-save" style="width:100%;margin-top:8px"></button></div>
   </div>
 
   <!-- КВИТАНЦИИ О ДОСТАВКЕ (клиент — свои; сотрудник — добавить и последние) -->
@@ -4640,6 +4811,111 @@ async function action(path, body) {
 }
 
 /* ---------- экраны ---------- */
+/* ===== КАТАЛОГ: витрина Silver / Bronza (showcase.py). Клиенты листают, руководитель скрывает фото и ведёт теги ===== */
+const CG_T = {
+  ru: {silver_mask: "Silver — ****** so'm", open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
+  uz: {silver_mask: "Silver — ****** so'm", open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
+};
+const cgS = k => ((CG_T[meLang()] || CG_T.ru)[k] || CG_T.ru[k] || k);
+const cgMoney = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " so'm";
+let cgData = null, cgTier = null, cgTag = "all", cgAdmTags = [], cgOpenedOnce = false;
+let cgAllowed = ["silver", "bronza"], cgCur = null, cgUpgradeUrl = "";
+/* Строка «Silver — ******» у Bronza: цену Silver сервер не отдаёт, по нажатию — бот оплаты Silver */
+function cgUpgrade() {
+  if (!cgUpgradeUrl) return;
+  if (typeof tg.openTelegramLink === "function") tg.openTelegramLink(cgUpgradeUrl); else window.open(cgUpgradeUrl, "_blank");
+}
+
+/* Ссылка из закреплённого поста (?open=catalog) — сразу в каталог; только при первом открытии */
+function cgStartNow() {
+  if (window.KATALOG_ONLY) return "catalog";  // отдельная ссылка /katalog — только каталог
+  if (cgOpenedOnce) return "client";
+  cgOpenedOnce = true;
+  return new URLSearchParams(location.search).get("open") === "catalog" ? "catalog" : "client";
+}
+function cgLabels() {
+  $("cadm-h").textContent = cgS("adm_h");
+  $("cadm-hint").textContent = cgS("adm_hint");
+  $("cadm-ht").textContent = cgS("tags_t");
+  $("cadm-th").textContent = cgS("tags_h");
+  $("cadm-add").textContent = cgS("add_tag");
+  $("cadm-save").textContent = cgS("save_tags");
+}
+async function loadCatalog() {
+  try { cgData = await api("/api/catalog", {}); } catch (e) { toast(e.message); return; }
+  cgAllowed = cgData.allowed || ["silver", "bronza"];  // клиент — один свой раздел, сотрудник — оба
+  if (!cgAllowed.includes(cgTier)) cgTier = cgAllowed[0];
+  cgUpgradeUrl = cgData.upgrade_url || "";
+  renderCatalog();
+}
+function renderCatalog() {
+  if (!cgData) return;
+  $("cat-tabs").innerHTML = cgAllowed.length < 2 ? "" : cgAllowed.map(t => `<button class="cat-tab${t === cgTier ? " on" : ""}" data-tier="${t}">${cgS(t)}</button>`).join("");
+  $("cat-tabs").querySelectorAll("[data-tier]").forEach(b => b.onclick = () => { cgTier = b.dataset.tier; cgTag = "all"; renderCatalog(); });
+  const chips = [{tag: "all", label: cgS("all")}].concat(cgData.tags.filter(t => t.tag !== "toplam"));
+  $("cat-chips").innerHTML = chips.map(t => `<button class="cat-chip${t.tag === cgTag ? " on" : ""}" data-tag="${esc(t.tag)}">${esc(t.label)}</button>`).join("");
+  $("cat-chips").querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { cgTag = b.dataset.tag; renderCatalog(); });
+  const items = (cgData.tiers[cgTier] || []).filter(it => cgTag === "all" || it.tags.includes(cgTag) || it.tags.includes("toplam"));
+  $("cat-grid").innerHTML = items.length
+    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${it.upgrade && cgUpgradeUrl ? `<button class="cat-up" data-up>${cgS("silver_mask")}</button>` : ""}</div>`).join("")
+    : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
+  $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
+    cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
+    show("catalog-item");
+  });
+  $("cat-grid").querySelectorAll("[data-up]").forEach(el => el.onclick = e => { e.stopPropagation(); cgUpgrade(); });
+  $("cat-note").textContent = cgS("note");
+}
+/* Карточка товара: кнопка открывает пост в Telegram (без ссылки — пояснение) */
+function renderCatalogItem() {
+  const it = cgCur;
+  if (!it) { show("catalog"); return; }
+  $("ci-img").src = it.url;
+  $("ci-price").textContent = cgMoney(it.price);
+  $("ci-tier").textContent = it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza";
+  $("ci-title").textContent = it.title || "";
+  $("ci-tags").innerHTML = it.tags.filter(t => t !== "toplam").map(t => `<span class="cat-chip">#${esc(t)}</span>`).join("");
+  const btn = $("ci-open");
+  btn.textContent = cgS("open_post");
+  btn.disabled = !it.link;
+  $("ci-hint").textContent = it.link ? cgS("open_hint") : cgS("no_post");
+  const up = $("ci-up");
+  up.classList.toggle("hidden", !(it.upgrade && cgUpgradeUrl));
+  up.querySelector("button").textContent = cgS("silver_mask");
+  up.querySelector("button").onclick = cgUpgrade;
+  btn.onclick = () => {
+    if (!it.link) return;
+    if (typeof tg.openTelegramLink === "function") tg.openTelegramLink(it.link); else window.open(it.link, "_blank");
+  };
+}
+async function loadCatalogAdmin(withTags = true) {
+  let r; try { r = await api("/api/catalog_admin", {}); } catch (e) { toast(e.message); return; }
+  if (withTags) { cgAdmTags = r.tags.map(t => ({...t})); renderCgTags(); }
+  $("cadm-list").innerHTML = r.items.length ? r.items.map(it => `<div class="cat-row${it.hidden ? " off" : ""}">
+      <img src="${esc(it.url)}" alt=""><div style="flex:1;min-width:0"><b style="font-size:15px">${cgMoney(it.price)} · ${it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza"}</b>
+      <div class="hint" style="font-size:12px">${esc(it.tags.map(t => "#" + t).join(" ") || "—")}${it.hidden ? " · " + cgS("hidden") : ""}</div></div>
+      <button class="btn btn-soft" data-hide="${it.id}" data-h="${it.hidden ? 0 : 1}">${it.hidden ? cgS("show") : cgS("hide")}</button>
+      <button class="btn btn-soft" data-del="${it.id}">${cgS("del")}</button></div>`).join("") : `<div class="empty">${cgS("adm_none")}</div>`;
+  $("cadm-list").querySelectorAll("[data-hide]").forEach(b => b.onclick = () => cgAction({id: +b.dataset.hide, hidden: b.dataset.h === "1"}));
+  $("cadm-list").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { if (confirm(cgS("del_q"))) cgAction({id: +b.dataset.del, delete: true}); });
+}
+async function cgAction(body) {
+  try { const r = await api("/api/catalog_item", body); toast(r.msg); } catch (e) { toast(e.message); }
+  loadCatalogAdmin(false);
+}
+function renderCgTags() {
+  $("cadm-tags").innerHTML = cgAdmTags.map((t, i) => `<div class="cat-tagrow"><input data-k="${i}" data-f="tag" value="${esc(t.tag)}" placeholder="${cgS("tag_ph")}"><input data-k="${i}" data-f="label" value="${esc(t.label)}" placeholder="${cgS("label_ph")}"><button class="btn btn-soft" data-rm="${i}">✕</button></div>`).join("");
+  $("cadm-tags").querySelectorAll("input").forEach(inp => inp.oninput = () => { cgAdmTags[+inp.dataset.k][inp.dataset.f] = inp.value; });
+  $("cadm-tags").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { cgAdmTags.splice(+b.dataset.rm, 1); renderCgTags(); });
+}
+$("cadm-add").onclick = () => { cgAdmTags.push({tag: "", label: ""}); renderCgTags(); };
+$("cadm-save").onclick = async () => {
+  try { const r = await api("/api/catalog_tags", {tags: cgAdmTags}); cgAdmTags = r.tags.map(t => ({...t})); renderCgTags(); toast(r.msg); }
+  catch (e) { toast(e.message); }
+};
+$("cl-catalog").onclick = () => show("catalog");
+$("go-catalog-me").onclick = () => show("catalog-admin");
+
 const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
                   projects: "team", project: "projects", posting: "team", earn: "me", "earn-admin": "team", msgr: "team", appsec: "team"};  // страница → куда ведёт «назад»
 /* Разделы, скрытые руководителем в приложении RADI Team (в Telegram-боте видно всё) */
@@ -4655,13 +4931,18 @@ function applyAppSections() {
   Object.entries(APP_SEC_BTN).forEach(([id, sec]) => { const el = $(id); if (el) el.classList.toggle("app-hide", appHiddenSec(sec)); });
 }
 function show(v, refresh = false) {
+  if (window.KATALOG_ONLY && !["catalog", "catalog-item"].includes(v)) v = "catalog";  // /katalog — только каталог
   if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  teamRender(v);
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  if (v === "catalog") { if (window.KATALOG_ONLY) delete SUBPAGES.catalog; else SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
+  if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
+  if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
@@ -4903,17 +5184,21 @@ function renderTeam() {
   if (teamRole && !roles.includes(teamRole)) teamRole = "";
   const chips = roles.length > 1 ? `<div class="quick" style="margin:0 0 10px">${[["", "Все", data.team.length], ...roles.map(r => [r, r, data.team.filter(e => e.role === r).length])]
     .map(([k, t, n]) => `<button data-trole="${esc(k)}" class="${k === teamRole ? "on" : ""}">${k ? roleIc(k) + " " : ""}${esc(t)} · ${n}</button>`).join("")}</div>` : "";
-  const list = data.team.filter(e => !teamRole || e.role === teamRole);
+  const tq = teamQ.trim().toLowerCase();
+  const list = data.team.filter(e => (!teamRole || e.role === teamRole) && (!tq || (e.name + " " + e.role).toLowerCase().includes(tq)))
+    .sort((a, b) => (isPin("emp", a.id) ? 0 : 1) - (isPin("emp", b.id) ? 0 : 1));
   // компактный список: нажатие — карточка сотрудника
-  $("team").innerHTML = chips + `<div class="card" style="padding:4px 14px">${list.map(e => {
+  const search = `<input id="team-q" placeholder="🔍 Поиск сотрудника" value="${esc(teamQ)}" style="margin-bottom:10px">`;
+  $("team").innerHTML = search + chips + `<div class="card" style="padding:4px 14px">${list.map(e => {
     const review = e.tasks.filter(t => t.status === "review" && !t.due).length, open = e.tasks.filter(t => !t.due).length;
     return `<button class="emp-row" data-emp="${e.id}"><div class="ava">${avatar(e.id, e.name, e.ava_v)}</div>
-      <div style="flex:1;min-width:0;text-align:left"><b>${esc(e.name)}</b> <span class="hint" style="font-size:12px">· ${esc(e.role)}</span>
+      <div style="flex:1;min-width:0;text-align:left"><b>${isPin("emp", e.id) ? "📍 " : ""}${esc(e.name)}</b> <span class="hint" style="font-size:12px">· ${esc(e.role)}</span>
         <div class="hint" style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.status)}${e.late ? ` · <span style="color:var(--red)">опоздание ${e.late}</span>` : ""}</div>
         <div class="emp-badges">${review ? `<span class="badge" style="color:var(--orange)">⏳ ${review} на проверке</span>` : ""}${open ? `<span class="badge">📌 ${open}</span>` : ""}${e.penalties_active ? `<span class="badge" style="color:var(--red)">🔴 ${e.penalties_active}</span>` : ""}</div></div>
       <span style="font-size:18px">${e.icon}</span><span class="f-arrow" style="font-size:22px;color:var(--ea, #c4b5fd)">›</span></button>`; }).join("")}</div>`;
   document.querySelectorAll("[data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; show("emp"); renderEmp(); });
   document.querySelectorAll("[data-trole]").forEach(b => b.onclick = () => { teamRole = b.dataset.trole; renderTeam(); });
+  $("team-q").oninput = ev => { teamQ = ev.target.value; renderTeam(); const el = $("team-q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   if (view === "emp") renderEmp();
 }
 /* Карточка сотрудника: всё о нём и все действия */
@@ -5285,14 +5570,23 @@ function secBox(title, html, open = false) {
   if (!html) return "";
   return `<details class="emp-sec" ${open ? "open" : ""}><summary>${title}</summary>${html}</details>`;
 }
+/* Ключ блока карточки: дата (для группы штрафов за день) или заголовок — чтобы открытое осталось открытым после обновления */
+const detKey = d => { const t = (d.querySelector("summary") || {}).textContent || ""; return (t.match(/\d{2}\.\d{2}/) || [t.trim().slice(0, 60)])[0]; };
+let renderedEmp = null;
 function renderEmp() {
   const e = data.team.find(x => x.id === empId);
+  // та же карточка после действия (отмена штрафа и т.п.) — не сворачивать открытое и не прыгать по экрану
+  const sameCard = renderedEmp === empId, prevOpen = new Map([...document.querySelectorAll("#emp-body details")].map(d => [detKey(d), d.open])), y = window.scrollY;
+  renderedEmp = empId;
   if (!e) { $("emp-body").innerHTML = `<div class="card empty">Сотрудник не найден</div>`; return; }
   const [lvl] = levelOf(e.total_hours, data.goal), pct = Math.min(100, e.total_hours / data.goal * 100);
   const earn = (data.earnings_team || []).find(x => x.id === e.id);
+  if (empTqFor !== empId) { empTq = ""; empTqFor = empId; }
+  const tq = empTq.trim().toLowerCase();
+  const tasksView = e.tasks.filter(t => !tq || t.title.toLowerCase().includes(tq)).sort((a, b) => (isPin("task", a.id) ? 0 : 1) - (isPin("task", b.id) ? 0 : 1));
   $("emp-body").innerHTML = `
     <div class="card"><div class="member"><div class="ava" style="width:72px;height:72px">${avatar(e.id, e.name, e.ava_v)}</div>
-      <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="font-size:20px">${e.icon}</span></div>
+      <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="display:flex;gap:8px;align-items:center">${pinBtn("emp", e.id)}<span style="font-size:20px">${e.icon}</span></span></div>
         <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">${roleIc(e.role)} ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
         <button class="link" id="ec-billz" style="font-size:12.5px;padding:2px 0">🔗 ${(e.billz || []).length ? "В BILLZ: " + e.billz.map(esc).join(", ") + " ✏️" : "Связать с продавцом BILLZ"}</button>
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
@@ -5316,11 +5610,14 @@ function renderEmp() {
     ${secBox("🧾 Касса · KPI", kpiCardAdmin(e))}
     ${secBox("✉️ Сообщение в бот", dmCard("staff", e.id, ""))}
     ${secBox("📋 Задачи", `<div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
-      ${e.tasks.length ? e.tasks.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
+      <input id="ec-tq" placeholder="🔍 Поиск задачи" value="${esc(empTq)}" style="margin-bottom:8px">
+      ${tasksView.length ? tasksView.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
           ? `<div style="font-size:12px" class="hint">📅 на ${t.due}</div>`
-          : t.status === "review" ? `<div style="font-size:12px;color:var(--orange)">⏳ ждёт вашей проверки</div>` : ""}</div>
+          : t.status === "review" ? `<div style="font-size:12px;color:var(--orange)">⏳ ждёт вашей проверки</div>` : ""}${t.pen && !t.pen_done ? `<div style="font-size:12px;color:var(--red)">🔴 штраф ${t.pen === "peni" ? "с пени" : "без пени"}${t.pen_amount ? " · " + esc(t.pen_amount) : ""}</div>` : ""}</div>
         ${t.status === "review" && !t.due ? `<button class="btn btn-main btn-sm" data-review="${t.id}" data-act="ok">✅</button>
         <button class="btn btn-soft btn-sm" data-review="${t.id}" data-act="back">↩️</button>` : ""}
+        ${pinBtn("task", t.id)}
+        ${t.pen_done ? "" : `<button class="btn btn-soft btn-sm" data-tpen="${t.id}" data-tk="${t.pen || ""}" data-ta="${esc(t.pen_amount || "")}" title="Штраф за задачу">⚠️</button>`}
         ${t.due ? "" : `<button class="btn btn-soft btn-sm" data-review="${t.id}" data-act="later" title="На завтра">📅</button>`}
         ${t.status === "review" ? "" : `<button class="btn btn-soft btn-sm" data-del="${t.id}">✕</button>`}</div>`).join("") : `<div class="empty">Открытых задач нет</div>`}
       ${(e.recurring || []).length ? `<div class="hint" style="font-size:12.5px;margin-top:8px">🔁 Повторяющиеся:</div>` +
@@ -5365,13 +5662,13 @@ function renderEmp() {
     invSheet(`<h3>📌 Задача — ${esc(e.name)}</h3><input id="ek-t" maxlength="500" placeholder="Что нужно сделать?">
       <div class="quick" id="ek-rep" style="margin:0 0 10px"><button data-r="once" class="on">Один раз</button><button data-r="daily">🔁 Каждый день</button><button data-r="weekly">🔁 Каждую неделю</button></div>
       <select id="ek-wd" class="hidden">${["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"].map((d, i) => `<option value="${i}">по ${d}</option>`).join("")}</select>
-      ${sheetBtns("Поставить")}`);
-    let rep = "once";
+      ${penBlock("ek-pen", "", "")}${sheetBtns("Поставить")}`);
+    let rep = "once"; const pb = penBind("ek-pen");
     document.querySelectorAll("#ek-rep [data-r]").forEach(b => b.onclick = () => { rep = b.dataset.r;
       document.querySelectorAll("#ek-rep [data-r]").forEach(x => x.classList.toggle("on", x === b)); $("ek-wd").classList.toggle("hidden", rep !== "weekly"); });
     $("is-cancel").onclick = invSheetClose;
     $("is-ok").onclick = () => { const title = $("ek-t").value.trim(); if (!title) return toast("Введите задачу");
-      const body = {user_ids: [e.id], title, repeat: rep}; if (rep === "weekly") body.weekday = +$("ek-wd").value;
+      const body = {user_ids: [e.id], title, repeat: rep, pen: pb()}; if (rep === "weekly") body.weekday = +$("ek-wd").value;
       invSheetClose(); action("/api/add_task", body); };
   };
   $("ec-fine").onclick = () => {
@@ -5396,6 +5693,13 @@ function renderEmp() {
     tg.showConfirm("Отметить штраф как оплаченный?", ok => ok && action("/api/pay_penalty", {id: +b.dataset.paypen})));
   document.querySelectorAll("#emp-body [data-delpen]").forEach(b => b.onclick = () =>
     tg.showConfirm("Отменить штраф?", ok => ok && action("/api/delete_penalty", {id: +b.dataset.delpen})));
+  document.querySelectorAll("#emp-body [data-tpen]").forEach(b => b.onclick = () => taskPenSheet(+b.dataset.tpen, b.dataset.tk, b.dataset.ta));
+  bindPins($("emp-body"));
+  if ($("ec-tq")) $("ec-tq").oninput = ev => { empTq = ev.target.value; renderEmp(); const el = $("ec-tq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
+  if (sameCard) {
+    document.querySelectorAll("#emp-body details").forEach(d => { const k = detKey(d); if (prevOpen.has(k)) d.open = prevOpen.get(k); });
+    window.scrollTo(0, y);
+  }
   document.querySelectorAll("#emp-body [data-del]").forEach(b => b.onclick = () =>
     tg.showConfirm("Удалить задачу?", ok => ok && action("/api/delete_task", {id: +b.dataset.del})));
   document.querySelectorAll("#emp-body [data-stoprep]").forEach(b => b.onclick = () =>
@@ -5497,6 +5801,28 @@ function bgLoad() {
 function invSheet(html) { $("inv-sheet").innerHTML = html; $("inv-sheet-bg").classList.remove("hidden"); }
 function invSheetClose() { $("inv-sheet-bg").classList.add("hidden"); $("inv-sheet").innerHTML = ""; if (typeof earnOpen !== "undefined") earnOpen = null; }
 $("inv-sheet-bg").onclick = ev => { if (ev.target.id === "inv-sheet-bg") invSheetClose(); };
+/* Штраф, привязанный к задаче: «без пени» / «с пени» — выпишется, если задачу вернули как невыполненную */
+const penBlock = (id, kind, amount) => `<div class="quick" id="${id}-k" style="margin:0 0 8px">
+  <button data-k="" class="${!kind ? "on" : ""}">Без штрафа</button><button data-k="nopeni" class="${kind === "nopeni" ? "on" : ""}">Без пени</button><button data-k="peni" class="${kind === "peni" ? "on" : ""}">С пени</button></div>
+  <input id="${id}-a" inputmode="numeric" placeholder="Сумма штрафа, сум" value="${esc(amount || "")}" class="${kind ? "" : "hidden"}" style="margin-bottom:10px">`;
+function penBind(id) {
+  const on = document.querySelector(`#${id}-k .on`); let kind = on ? on.dataset.k : "";
+  document.querySelectorAll(`#${id}-k [data-k]`).forEach(b => b.onclick = () => { kind = b.dataset.k;
+    document.querySelectorAll(`#${id}-k [data-k]`).forEach(x => x.classList.toggle("on", x === b)); $(`${id}-a`).classList.toggle("hidden", !kind); });
+  return () => ({kind, amount: kind ? $(`${id}-a`).value.trim() : ""});
+}
+function taskPenSheet(id, kind, amount) {
+  invSheet(`<h3>⚠️ Штраф за задачу</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Выпишется, если задачу вернуть как невыполненную. Один раз.</div>${penBlock("tp", kind, amount)}${sheetBtns("Сохранить")}`);
+  const pb = penBind("tp");
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const p = pb(); invSheetClose(); action("/api/task_penalty", {id, kind: p.kind, amount: p.amount}); };
+}
+/* Закрепить сверху — личное для руководителя (📌 — закрепить, 📍 — уже закреплено) */
+const isPin = (k, id) => !!(data && data.pins && (data.pins[k] || []).includes(id));
+const pinBtn = (k, id) => `<button class="btn btn-soft btn-sm" data-pin="${k}:${id}" title="${isPin(k, id) ? "Открепить" : "Закрепить сверху"}">${isPin(k, id) ? "📍" : "📌"}</button>`;
+function bindPins(root) { (root || document).querySelectorAll("[data-pin]").forEach(b => b.onclick = ev => {
+  ev.stopPropagation(); ev.preventDefault(); const [k, id] = b.dataset.pin.split(":"); action("/api/pin", {kind: k, id: +id}); }); }
+let teamQ = "", empTq = "", empTqFor = null, projQ = "";
 const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px">
   <button class="btn btn-soft" id="is-cancel">Отмена</button><button class="btn btn-main" id="is-ok">${ok}</button></div>`;
 
@@ -5737,13 +6063,18 @@ function renderProjects() {
       + sec(`🗓 Ближайшие 7 дней`, d.upcoming)
     : `<div class="empty">На сегодня задач нет. Поставьте дату задаче в проекте — она появится здесь.</div>`;
   $("proj-count").textContent = o.projects.length ? `всего: ${o.projects.length}` : "";
-  $("proj-list").innerHTML = o.projects.length ? o.projects.map(p => `
+  const pq = projQ.trim().toLowerCase();
+  const projView = o.projects.filter(p => !pq || p.title.toLowerCase().includes(pq)).sort((a, b) => (isPin("proj", a.id) ? 0 : 1) - (isPin("proj", b.id) ? 0 : 1));
+  if (!$("proj-q").dataset.b) { $("proj-q").dataset.b = "1"; $("proj-q").oninput = ev => { projQ = ev.target.value; renderProjects(); const el = $("proj-q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }; }
+  $("proj-q").value = projQ;
+  $("proj-list").innerHTML = o.projects.length ? (projView.length ? projView.map(p => `
     <div class="prow" data-popen="${p.id}"><div class="f-ic">📁</div>
       <div style="flex:1;min-width:0"><b style="word-break:break-word">${esc(p.title)}</b>
         <div class="pmeta"><span>задач: ${p.open}</span>${p.undated ? `<span>без даты: ${p.undated}</span>` : ""}
           ${p.overdue ? `<span class="late">просрочено: ${p.overdue}</span>` : ""}${p.done ? `<span>сделано: ${p.done}</span>` : ""}</div></div>
-      <div class="f-arrow" style="font-size:24px;color:var(--hint)">›</div></div>`).join("")
+      ${pinBtn("proj", p.id)}<div class="f-arrow" style="font-size:24px;color:var(--hint)">›</div></div>`).join("") : `<div class="empty">Ничего не найдено</div>`)
     : `<div class="empty">Проектов пока нет — создайте первый</div>`;
+  bindPins($("proj-list"));
   document.querySelectorAll("[data-popen]").forEach(r => r.onclick = () => { curProject = +r.dataset.popen; renderProject(); show("project"); });
   if (curProject && !o.projects.some(p => p.id === curProject)) { curProject = null; if (view === "project") view = "projects"; }
   if (curProject) renderProject();
@@ -6185,33 +6516,62 @@ function brandSheet() {
   $("is-ok").onclick = () => { const body = {title: $("bs-title").value, sub: $("bs-sub").value, welcome: $("bs-wl").value, welcome_sub: $("bs-wls").value};
     invSheetClose(); action("/api/branding", body); };
 }
-async function load(fresh = false) {
+/* RADI Team (приложение): последние данные /api/me хранятся в телефоне — экран рисуется сразу, свежие приходят тихо (docs/APP_SPEED.md) */
+const TEAM_CACHE_KEY = "radi_team_state";
+let teamSig = "", teamFresh = false, teamDirty = new Set();
+// разделы: какие функции рисуют, и в каких экранах они видны; нарисованные — не трогаем, пока раздел не открыт
+const TEAM_GROUPS = [
+  {views: ["me", "history", "earn"], fn: () => { if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); } }},
+  {views: ["invest"], fn: () => { if (data.invest) renderInvestMe(); }},
+  {views: ["team", "staff", "clients", "projects", "project", "earn-admin", "invest-admin", "posting"], fn: () => {
+    if (!data.is_admin) return;
+    renderTeam(); renderNewsAdmin(); renderClientsAdmin(); if (data.invest_admin) renderInvestAdmin();
+    if (data.projects) renderProjects(); if (data.earnings_team) renderEarnAdmin(); renderDash(); }},
+  {views: ["posting", "team"], fn: () => { if (data.posting) renderPosting(); }},
+  // карточка сотрудника: после отмены штрафа / оплаты / задачи перерисовываем на том же месте (прокрутка — в applyMe)
+  {views: ["emp"], fn: () => { if (data.is_admin) renderEmp(); }},
+];
+function teamRender(v) {  // нарисовать непрорисованные разделы, которые нужны открытому экрану v
+  TEAM_GROUPS.forEach((g, i) => { if (teamDirty.has(i) && g.views.includes(v)) { teamDirty.delete(i); g.fn(); } });
+}
+// старт из памяти телефона: экран сразу, потом свежие данные с сервера
+function teamFastStart() {
+  let raw = null; try { raw = localStorage.getItem(TEAM_CACHE_KEY); } catch (e) {}
+  let st = null; try { st = raw && JSON.parse(raw); } catch (e) {}
+  if (!st || st.is_client || !(st.is_employee || st.is_admin)) return;
+  load(false, st); hideSplash(true);
+}
+async function load(fresh = false, cached = null) {
   try {
-    data = await api("/api/me", fresh ? {fresh: true} : {});
+    const d = cached || await api("/api/me", fresh ? {fresh: true} : {});
+    data = d; if (!cached) teamFresh = true;  // teamFresh — данные с сервера в этом запуске (для отметки прихода)
     if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
-    if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
+    if (data.is_client) { renderClient(); if (view !== "receipts") show(cgStartNow()); hideSplash(true); return; }
+    const sig = JSON.stringify(d);
+    if (!ERP_APP) {
+      if (!cached && sig === teamSig) { hideSplash(); return; }  // ничего не изменилось — экран не трогаем
+      teamSig = sig;
+      if (IS_APP && !cached && sig.length < 1500000) { try { localStorage.setItem(TEAM_CACHE_KEY, sig); } catch (e) {} }
+    }
+    document.body.classList.toggle("team-ui", !ERP_APP && !data.is_client);  // кабинет RADI Team — шрифт как в ERP (см. docs/ERP.md)
     applyBranding(); hideSplash(ERP_APP);
     if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
       if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
       else if (view !== "shop") { view = "shop"; show(view); }
       return;
     }
-    if (data.is_employee) { renderMe(); renderEarn(); renderPackMe(); renderKpiMe(); renderAssign(); }
+    teamDirty = new Set(TEAM_GROUPS.map((_, i) => i));  // разделы нарисуются при открытии (teamRender в show)
     $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
     $("go-shop").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.shop = data.is_admin && !data.is_employee ? "team" : (view === "shop" && SUBPAGES.shop) || (data.is_employee ? "me" : "team");
-    if (data.invest) renderInvestMe();
     // руководитель без кабинета сотрудника открывает свои инвестиции с вкладки «Команда»
     $("go-inv-own").classList.toggle("hidden", !(data.invest_enabled && data.is_admin && !data.is_employee));
     if (!data.invest_enabled) investSoon();
     SUBPAGES.invest = data.is_employee ? "me" : "team";
-    if (data.is_admin) { renderTeam(); renderNewsAdmin(); renderClientsAdmin(); if (data.invest_admin) renderInvestAdmin();
-                         if (data.projects) renderProjects();
-                         if (data.earnings_team) renderEarnAdmin(); renderDash(); }
-    if (data.posting) renderPosting();
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
+    $("go-catalog-me").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
     if (ERP_APP && !data.shop_access) { show("shop"); $("view-shop").classList.add("hidden"); $("shop-nav").classList.add("hidden");
@@ -6228,7 +6588,7 @@ async function load(fresh = false) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
-    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); return appLogin(); }  // сессия кончилась
+    if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); document.querySelectorAll('[id^="view-"]').forEach(el => el.classList.add("hidden")); return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
     $("error").textContent = e.message;
@@ -6389,6 +6749,7 @@ function renderClient() {
   $("cl-silver").querySelector(".su-cta").textContent = c.upgrade_soon ? ct("soon_pill") : ct("su_cta");
   $("cl-rc-staff").classList.toggle("hidden", !c.staff);
   document.querySelectorAll("#view-client [data-sx]").forEach(el => el.textContent = sx(el.dataset.sx));
+  $("cl-catalog-s").textContent = cgS("sub");
   $("cl-receipts-s").textContent = c.receipts ? `${c.receipts} ${ct("rc_n")}` : ct("rc_sub");
   $("cl-channel").classList.toggle("hidden", !c.channel);
   $("cl-channel-t").textContent = (c.channel || "").replace(/^[^\p{L}]+/u, "");
@@ -6932,7 +7293,7 @@ document.addEventListener("click", e => { if (!document.body.classList.contains(
 const ERP_CACHE_BASE = "radi_erp_state";
 let shopCo = +(localStorage.getItem("radi_erp_co") || 0);  // выбранная компания (RADI / XUPING …)
 const erpCacheKey = () => ERP_CACHE_BASE + (shopCo ? ":" + shopCo : "");
-const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); } catch (e) {} };
+const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); localStorage.removeItem("radi_team_state"); } catch (e) {} };
 let shopSig = "", shopSeq = 0;
 const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
 async function loadShop(quiet) {
@@ -9235,7 +9596,7 @@ function renderBossDay() {
     <span style="color:var(--muted)">${r.in} – ${r.out || "сейчас"}${r.auto ? " (авто)" : ""}</span><b>${hm(r.h)}</b></div>`).join("")
     : `<div class="empty">Смен пока нет</div>`;
 }
-$("bd-btn").onclick = async () => action(data.boss_day.on_site ? "/api/checkout" : "/api/checkin", {geo: await getGeo()});
+$("bd-btn").onclick = async () => { if (!teamFresh) await load(true); return action(data.boss_day.on_site ? "/api/checkout" : "/api/checkin", {geo: await getGeo()}); };
 /* Микрофон «как есть»: без шумо- и эхоподавления и автоусиления браузера — они глушат начало и рвут голос */
 const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1};
 /* Видео-подтверждение прихода прямо в кабинете: камера на экране, человек говорит вслух число */
@@ -10133,7 +10494,8 @@ $("cl-file").onchange = async (ev) => {
 };
 $("btn-mark").onclick = async () => {  // кружок — прямо в кабинете; геолокация — сама, сотрудник ничего не отправляет
   const b = $("btn-mark"); if (b.disabled) return; b.disabled = true;
-  try { await action(data.profile.on_site ? "/api/checkout" : "/api/checkin", {video: 1, geo: await getGeo()}); }
+  try { if (!teamFresh) await load(true);  // после запуска из памяти — сначала свежие данные
+        await action(data.profile.on_site ? "/api/checkout" : "/api/checkin", {video: 1, geo: await getGeo()}); }
   finally { b.disabled = false; }
 };
 let tRepeat = "once";
@@ -10191,7 +10553,7 @@ function erpFastStart() {
 }
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
 if (IS_APP && APP === "team" && !appToken.get()) location.replace("/?app=erp");  // вход в RADI Team — только из RADI ERP
-else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); else teamFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +

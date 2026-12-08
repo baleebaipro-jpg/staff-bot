@@ -515,6 +515,8 @@ def init_db():
     adopt_legacy_imports()  # клиенты из прежних импортов — в журнал импортов (один раз)
     _drop_rest_bonuses()  # отдых — только отметка, без бонусов (однократно)
     _penalty_migrate()  # штрафы: «с пеней» / «без пени» (колонки добавляются один раз)
+    _task_pen_migrate()  # штраф, привязанный к задаче (тип, сумма, выписан ли)
+    _pins_migrate()  # закрепления (сотрудники, задачи, проекты) — личные для каждого руководителя
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -711,6 +713,7 @@ def check_out(uid: int):
     if not emp:
         return False, st.s(L, "not_staff")
     t = now()
+    th = stat_thread(uid)  # тема сотрудника в группе статистики — туда уходит «ушёл»
     with db() as c:
         _close_stale(c, uid)
         s = _open_session(c, uid)
@@ -737,7 +740,10 @@ def check_out(uid: int):
             text += f"\n⚠️ Ранний уход: на {fmt_min(early)} раньше графика ({shift_end(emp, t)})"
         text += geo_line(uid, "out")
         if not emp.get("boss"):
-            notify_admins(c, text)
+            if STAT_CHAT_ID and th:  # в личную тему сотрудника в группе «RADI Статистика»
+                c.execute("INSERT INTO outbox(chat_id, text, thread_id) VALUES(?, ?, ?)", (STAT_CHAT_ID, text, th))
+            else:  # темы ещё нет — как раньше, руководителю
+                notify_admins(c, text)
     msg = st.s(L, "out_ok", t=f"{t:%H:%M}", w=fmt_min(worked, L))
     if early:
         msg += st.s(L, "early", m=fmt_min(early, L))
@@ -1572,6 +1578,58 @@ def stat_reports_tick() -> int:
     return n
 
 
+SUMMARY_HOUR = 22  # ежедневная сводка руководителю (по Ташкенту)
+
+
+def day_summary_text(day) -> str:
+    """Сводка за день: кто пришёл и ушёл, сколько часов. Коротко, по одной строке на сотрудника."""
+    t = now()
+    lo, hi = day.strftime("%Y-%m-%d"), (day + timedelta(days=1)).strftime("%Y-%m-%d")
+    with db() as c:
+        rows = c.execute("SELECT user_id, check_in, check_out FROM sessions WHERE check_in >= ? AND check_in < ? "
+                         "ORDER BY check_in", (lo, hi)).fetchall()
+    by = {}
+    for r in rows:
+        by.setdefault(r["user_id"], []).append(r)
+    lines = [f"📋 Сводка за {day:%d.%m.%Y}"]
+    for uid in config.EMPLOYEES:
+        if (employee(uid) or {}).get("boss") or uid not in by:
+            continue
+        ss = by[uid]
+        first_in = parse(ss[0]["check_in"])
+        ended = [s for s in ss if s["check_out"]]
+        still = len(ss) > len(ended)  # есть смена без «ушёл» — ещё на работе или не закрыта
+        worked = 0
+        for s in ss:
+            end = parse(s["check_out"]) if s["check_out"] else t
+            worked += max(0, int((end - parse(s["check_in"])).total_seconds() // 60))
+        out = f"{parse(ended[-1]['check_out']):%H:%M}" if ended and not still else "ещё на смене"
+        lines.append(f"• {name(uid)} — пришёл {first_in:%H:%M}, ушёл {out} · {fmt_min(worked)}")
+    absent = []
+    for uid in config.EMPLOYEES:
+        emp = employee(uid) or {}
+        if emp.get("boss") or uid in by:
+            continue
+        if workday(emp, day):
+            absent.append(name(uid))
+    lines.append("")
+    lines.append("❌ Не отметились: " + (", ".join(absent) if absent else "никто"))
+    if len(lines) == 3 and not by:
+        lines.insert(1, "Сегодня никто не отметился.")
+    return "\n".join(lines)
+
+
+def day_summary_tick() -> int:
+    """Раз в день в 22:00 — сводка руководителю в личку. Отправляется один раз за день."""
+    t = now()
+    if t.hour < SUMMARY_HOUR or not flag_once(f"day_sum:{t.date().isoformat()}"):
+        return 0
+    text = day_summary_text(t.date())
+    with db() as c:
+        notify_admins(c, text)
+    return 1
+
+
 def report_text(uid: int, per: dict, days: int, sales: int, bonus: int, prev_total: int, prev_days: int) -> str:
     """Текст «ISH NATIJALARI» по шаблону руководителя."""
     emp = employee(uid) or {}
@@ -1805,6 +1863,45 @@ def shift_reminders() -> int:
 PENI_RATE = 0.10  # пеня: +10% от текущей суммы каждые сутки (сложный процент)
 
 
+PIN_KINDS = ("emp", "task", "proj")
+
+
+def _pins_migrate() -> None:
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS pins(user_id INTEGER, kind TEXT, item_id INTEGER, created_at TEXT, "
+                  "PRIMARY KEY(user_id, kind, item_id))")
+
+
+def pins_of(uid: int) -> dict:
+    """Закреплённое у этого пользователя: {"emp": [id…], "task": [id…], "proj": [id…]} (в порядке закрепления)."""
+    out = {k: [] for k in PIN_KINDS}
+    with db() as c:
+        for r in c.execute("SELECT kind, item_id FROM pins WHERE user_id=? ORDER BY created_at, item_id", (uid,)):
+            if r["kind"] in out:
+                out[r["kind"]].append(r["item_id"])
+    return out
+
+
+def toggle_pin(uid: int, kind: str, item_id: int) -> tuple:
+    """Закрепить / открепить. Возвращает (ok, закреплено_сейчас)."""
+    if kind not in PIN_KINDS:
+        return False, False
+    with db() as c:
+        if c.execute("DELETE FROM pins WHERE user_id=? AND kind=? AND item_id=?", (uid, kind, item_id)).rowcount:
+            return True, False
+        c.execute("INSERT INTO pins(user_id, kind, item_id, created_at) VALUES(?, ?, ?, ?)",
+                  (uid, kind, item_id, now().strftime(FMT)))
+    return True, True
+
+
+def _task_pen_migrate() -> None:
+    with db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
+        for col, ddl in (("pen_kind", "TEXT"), ("pen_amount", "TEXT"), ("pen_done", "INTEGER DEFAULT 0")):
+            if col not in cols:
+                c.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+
+
 def _penalty_migrate() -> None:
     with db() as c:
         cols = {r[1] for r in c.execute("PRAGMA table_info(penalties)")}
@@ -1926,14 +2023,20 @@ def add_penalty(uid: int, reason: str, amount: str = "", peni: bool = False) -> 
     t = now()
     reason = reason.strip()[:300]
     amount = amount.strip()[:50]
-    base = _digits(amount) if peni else None
     with db() as c:
-        c.execute(
-            "INSERT INTO penalties(user_id, day, reason, amount, note, kind, base, peni_days) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
-            (uid, t.strftime("%Y-%m-%d"), f"manual:{t.strftime(FMT)}:{os.urandom(3).hex()}", amount, reason,
-             "peni" if peni else "plain", base),
-        )
-        _announce(c, uid, "penalty", reason, amount)
+        _insert_penalty(c, uid, reason, amount, peni)
+
+
+def _insert_penalty(c, uid: int, reason: str, amount: str, peni: bool) -> None:
+    """Выписать штраф в том же соединении (без вложенного db() — иначе база блокируется)."""
+    t = now()
+    base = _digits(amount) if peni else None
+    c.execute(
+        "INSERT INTO penalties(user_id, day, reason, amount, note, kind, base, peni_days) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
+        (uid, t.strftime("%Y-%m-%d"), f"manual:{t.strftime(FMT)}:{os.urandom(3).hex()}", amount, reason,
+         "peni" if peni else "plain", base),
+    )
+    _announce(c, uid, "penalty", reason, amount)
 
 
 def delete_penalty(pid: int):
@@ -2018,13 +2121,15 @@ def penalties_month(c, uid) -> int:
 
 # ---------- задачи ----------
 
-def add_task(uid: int, title: str, template_id: int = None, by: int = None) -> int:
-    """by — кто поставил (если не руководитель — подпись «Поставил(а): …» в уведомлении)."""
+def add_task(uid: int, title: str, template_id: int = None, by: int = None, pen: tuple = None) -> int:
+    """by — кто поставил (если не руководитель — подпись «Поставил(а): …» в уведомлении).
+    pen — штраф, который выпишется, если задачу вернут как невыполненную: ("nopeni"|"peni", сумма)."""
     title = title.strip()[:500]
+    pk, pa = (pen or (None, None))
     with db() as c:
         cur = c.execute(
-            "INSERT INTO tasks(user_id, title, created_at, template_id) VALUES(?, ?, ?, ?)",
-            (uid, title, now().strftime(FMT), template_id)
+            "INSERT INTO tasks(user_id, title, created_at, template_id, pen_kind, pen_amount) VALUES(?, ?, ?, ?, ?, ?)",
+            (uid, title, now().strftime(FMT), template_id, pk, pa)
         )
         L = staff_lang(uid)
         notify(c, uid, st.s(L, "task_new", t=("🔁 " if template_id else "") + title)
@@ -2117,7 +2222,7 @@ def _unfinished(c, uid) -> list:
 
 def _all_open(c, uid) -> list:
     """Все незакрытые задачи, включая перенесённые на будущие дни."""
-    return c.execute("SELECT id, title, status, due_date, template_id, self FROM tasks WHERE user_id=? AND status IN ('open', 'review') "
+    return c.execute("SELECT id, title, status, due_date, template_id, self, pen_kind, pen_amount, pen_done FROM tasks WHERE user_id=? AND status IN ('open', 'review') "
                      "ORDER BY due_date IS NOT NULL, due_date, id", (uid,)).fetchall()
 
 
@@ -2243,7 +2348,29 @@ def review_task(task_id: int, action):
             return True, f"✅ Принято: {r['title']}"
         c.execute("UPDATE tasks SET status='open' WHERE id=?", (task_id,))
         notify(c, r["user_id"], st.s(staff_lang(r["user_id"]), "task_returned", t=r["title"]))
-        return True, f"↩️ Возвращено: {r['title']}"
+        extra = ""
+        if r["pen_kind"] and not r["pen_done"]:
+            _insert_penalty(c, r["user_id"], f"Задача не выполнена: {r['title']}", r["pen_amount"] or "",
+                            r["pen_kind"] == "peni")
+            c.execute("UPDATE tasks SET pen_done=1 WHERE id=?", (task_id,))
+            extra = " · выписан штраф"
+        return True, f"↩️ Возвращено: {r['title']}{extra}"
+
+
+def set_task_penalty(task_id: int, kind: str, amount: str = "") -> tuple:
+    """Привязать штраф к задаче (kind: "nopeni" / "peni", пусто — убрать). Пока штраф не выписан."""
+    kind = kind if kind in ("nopeni", "peni") else None
+    if kind == "peni" and not _digits(amount):
+        return False, "Для штрафа «с пеней» укажите сумму."
+    with db() as c:
+        r = c.execute("SELECT pen_done FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not r:
+            return False, "Задача не найдена."
+        if r["pen_done"]:
+            return False, "Штраф по этой задаче уже выписан."
+        c.execute("UPDATE tasks SET pen_kind=?, pen_amount=? WHERE id=?",
+                  (kind, (amount or "").strip()[:50] if kind else None, task_id))
+    return True, "Штраф привязан к задаче." if kind else "Штраф у задачи убран."
 
 
 def delete_task(task_id: int):
@@ -2301,7 +2428,8 @@ def team() -> list:
                 "total_hours": round(_hours(c, uid) + emp.get("hours_before", 0), 1),
                 "tasks": [{"id": r["id"], "title": r["title"], "status": r["status"],
                            "due": _due_label(r["due_date"]), "repeat": bool(r["template_id"]),
-                           "self": bool(r["self"])} for r in open_tasks],
+                           "self": bool(r["self"]), "pen": r["pen_kind"] or "", "pen_amount": r["pen_amount"] or "",
+                           "pen_done": bool(r["pen_done"])} for r in open_tasks],
                 "recurring": recurring_list(c, uid),
             })
     return out

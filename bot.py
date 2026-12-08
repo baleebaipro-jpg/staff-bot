@@ -43,6 +43,7 @@ import invest as invest_mod
 import posts
 import projects
 import relay
+import showcase
 import staff_text as st
 
 AVATAR_DIR = getattr(config, "AVATAR_DIR", "/home/abdullohbe/avatars")
@@ -274,13 +275,27 @@ def client_keyboard(uid: int):
     if step in ("name", "birth"):
         return ReplyKeyboardRemove()
     # покупки, новости и остальное клиент смотрит в мини-приложении (кнопка «Кабинет»)
-    return ReplyKeyboardMarkup([
-        [i18n.t(lang, "btn_cabinet")],
+    rows = [[i18n.t(lang, "btn_cabinet")]]
+    if config.WEBAPP_URL:  # КАТАЛОГ — кнопка мини-приложения (открывает витрину Silver / Bronza)
+        rows.append([KeyboardButton("📚 KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "/katalog"))])
+    return ReplyKeyboardMarkup(rows + [
         [i18n.t(lang, "btn_bonus")] + ([i18n.t(lang, "btn_channel")] if getattr(config, "CLIENT_CHANNEL_ID", None) else []),
         [i18n.t(lang, "btn_manager")] + ([i18n.t(lang, "btn_silver")] if _silver_offer_for(cl) else []),
     ] + ([[i18n.t(lang, "btn_debt")]] if float(cl.get("billz_debt") or 0) > 0 else []) + [
         [i18n.t(lang, "btn_lang"), i18n.t(lang, "btn_logout")],
     ], resize_keyboard=True)
+
+
+async def catalog_post_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/katalog_post — черновик поста «КАТАЛОГ» с кнопкой. Руководитель пересылает его в канал клиентов и закрепляет.
+    Сам бот в канал ничего не публикует."""
+    m = update.effective_message
+    if not m or not core.is_admin(update.effective_user.id) or not config.WEBAPP_URL:
+        return
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton(
+        "📚 КАТАЛОГ · KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "/katalog"))]])
+    await m.reply_html(showcase.POST_TEXT, reply_markup=kb)
+    await m.reply_text("👆 Перешлите этот пост в канал клиентов и закрепите. Кнопка откроет каталог.")
 
 
 def lang_buttons() -> InlineKeyboardMarkup:
@@ -1156,6 +1171,7 @@ def _periodic_sync() -> list:
         core.shift_reminders()  # за 15 мин до начала и конца смены — напомнить отметиться
         core.report_reminders()  # утром после конца этапа / месяца — напомнить руководителю про отчёты
         core.stat_reports_tick()  # группа статистики: недельный и месячный отчёт в тему каждого сотрудника
+        core.day_summary_tick()  # в 22:00 — короткая сводка дня руководителю (кто пришёл / ушёл, часы)
     except Exception:
         logging.exception("Ошибка повторяющихся задач")
     try:
@@ -2102,6 +2118,7 @@ def main() -> None:
     app.add_handler(CommandHandler("biz", biz_cmd))
     app.add_handler(CommandHandler("chatid", chat_id))
     app.add_handler(CommandHandler("shtraf", shtraf_topic_cmd))
+    app.add_handler(CommandHandler("katalog_post", catalog_post_cmd))
     app.add_handler(CommandHandler(["savdo", "savdo_tovar", "erp_savdo"], savdo_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("invite", invite_cmd))
