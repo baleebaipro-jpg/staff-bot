@@ -204,15 +204,19 @@ async def _send(album, context):
     # КАТАЛОГ: фото с ценами — в витрину мини-приложения (Silver и Bronza отдельно).
     # Сохраняем до отправки, чтобы после отправки дописать ссылку на пост.
     all_captions = "\n".join(album["captions"])
+    is_test = showcase.is_test_caption(all_captions)
     item_ids = {}
     for name, price in prices.items():
         try:
             item_ids[name] = await showcase.save_album(
                 context.bot, name, price, all_captions, items,
-                has_other=(name == "bronza" and "silver" in prices))
+                has_other=(name == "bronza" and "silver" in prices), test=is_test)
         except Exception:
             logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
             item_ids[name] = []
+    if is_test:  # слово Test в подписи: тестовый альбом только в каталог руководителю, в группы не шлём
+        logging.info("Тестовый альбом (слово Test): только в каталоге, в группы не отправлен")
+        return
     sent, scheduled = [], []
     for name in prices:
         target = TARGETS.get(name) or {}

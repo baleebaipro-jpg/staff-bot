@@ -40,6 +40,8 @@ def _init() -> None:
             c.execute("ALTER TABLE showcase_items ADD COLUMN post_link TEXT")
         if "has_other" not in cols:  # миграция: у альбома есть цена Silver (для строки «Silver — ******» у Bronza)
             c.execute("ALTER TABLE showcase_items ADD COLUMN has_other INTEGER DEFAULT 0")
+        if "is_test" not in cols:  # миграция: тестовый альбом (слово Test в подписи) — только руководителю
+            c.execute("ALTER TABLE showcase_items ADD COLUMN is_test INTEGER DEFAULT 0")
         c.execute("CREATE INDEX IF NOT EXISTS showcase_items_tier ON showcase_items(tier, hidden)")
 
 
@@ -106,6 +108,7 @@ def photo_path(token: str):
 def _clean_title(caption: str) -> str:
     """Заголовок для карточки: без цен и без тегов."""
     text = re.sub(r"#\w+", " ", caption or "")
+    text = TEST_RE.sub(" ", text)
     text = re.sub(r"\b(silver|bronz\w*|силвер\w*|сильвер\w*|серебро|kumush|бронз\w*)\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\d[\d\s.,']*\d|\d", " ", text)
     text = re.sub(r"\bso'?m\b|\bсум\b", " ", text, flags=re.IGNORECASE)
@@ -113,7 +116,16 @@ def _clean_title(caption: str) -> str:
     return " ".join(ln for ln in lines if ln)[:120]
 
 
-async def save_album(bot, tier: str, price: int, caption: str, items, has_other: bool = False) -> list:
+TEST_RE = re.compile(r"\btest\b", re.IGNORECASE)
+
+
+def is_test_caption(caption: str) -> bool:
+    """Слово Test в подписи — тестовый альбом: только в каталог руководителю, в группы не идёт."""
+    return bool(TEST_RE.search(caption or ""))
+
+
+async def save_album(bot, tier: str, price: int, caption: str, items, has_other: bool = False,
+                     test: bool = False) -> list:
     """Сохранить фото альбома в витрину (tier = silver | bronza). items — (kind, file_id).
     has_other — у альбома есть цена другого раздела (для Bronza: строка «Silver — ******»).
     → id сохранённых строк (ссылку на пост допишет set_link). Ошибки не мешают пересылке в группы."""
@@ -121,6 +133,8 @@ async def save_album(bot, tier: str, price: int, caption: str, items, has_other:
         return []
     title = _clean_title(caption)
     tags = tags_in(caption)
+    if test:
+        has_other = False  # у теста нет строки Silver для Bronza
     os.makedirs(DIR, exist_ok=True)
     ids = []
     for kind, file_id in items:
@@ -132,10 +146,10 @@ async def save_album(bot, tier: str, price: int, caption: str, items, has_other:
             tg_file = await bot.get_file(file_id)
             await tg_file.download_to_drive(path)
             with core.db() as c:
-                cur = c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at, has_other) "
-                                "VALUES(?, ?, ?, ?, ?, 0, ?, ?)",
+                cur = c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at, "
+                                "has_other, is_test) VALUES(?, ?, ?, ?, ?, 0, ?, ?, ?)",
                                 (token, tier, int(price), title, ",".join(tags), core.now().strftime(core.FMT),
-                                 int(bool(has_other))))
+                                 int(bool(has_other)), int(bool(test))))
                 ids.append(cur.lastrowid)
         except Exception:
             logging.exception("Каталог: не удалось сохранить фото (%s)", tier)
@@ -157,7 +171,7 @@ def set_link(ids, link) -> None:
 def _row(r, admin: bool = False) -> dict:
     d = {"id": r["id"], "url": f"/catalog/{r['token']}.jpg", "price": r["price"],
          "title": r["title"] or "", "tags": [t for t in (r["tags"] or "").split(",") if t],
-         "tier": r["tier"], "link": r["post_link"] or "",
+         "tier": r["tier"], "link": r["post_link"] or "", "test": bool(r["is_test"]),
          # у Bronza — строка «Silver — ******» (саму цену Silver сервер не отдаёт)
          "upgrade": bool(r["has_other"]) and r["tier"] == "bronza"}
     if admin:
@@ -165,15 +179,17 @@ def _row(r, admin: bool = False) -> dict:
     return d
 
 
-def public_items(tiers=TIERS) -> dict:
-    """Фото по разделам, только для переданных разделов, без скрытых, новые сверху."""
+def public_items(tiers=TIERS, include_test: bool = False) -> dict:
+    """Фото по разделам, только для переданных разделов, без скрытых, новые сверху.
+    Тестовые (слово Test) — только если include_test (руководителю)."""
     tiers = tuple(t for t in tiers if t in TIERS)
     out = {t: [] for t in tiers}
     if not tiers:
         return out
     marks = ",".join("?" * len(tiers))
+    test_sql = "" if include_test else " AND is_test=0"
     with core.db() as c:
-        rows = c.execute(f"SELECT * FROM showcase_items WHERE hidden=0 AND tier IN ({marks}) "
+        rows = c.execute(f"SELECT * FROM showcase_items WHERE hidden=0 AND tier IN ({marks}){test_sql} "
                          "ORDER BY id DESC LIMIT 600", tiers).fetchall()
     for r in rows:
         out[r["tier"]].append(_row(r))
