@@ -733,8 +733,11 @@ def api_me(uid, data):
         res["team"] = core.team()
         res["team_leads"] = {str(k): v for k, v in core.team_leads().items()}
         bl = sellers.links()
+        import managers
+        mlinks = managers.all_links()  # «🔗 Ссылка для клиентов» (кнопка «Мой менеджер» в XUPING Bonus)
         for e in res["team"]:
             e["ava_v"] = ava_version(e["id"])
+            e["client_link"] = mlinks.get(e["id"], "")
             e["billz"] = [n for n, u in bl.items() if u == e["id"]]  # как он записан продавцом в BILLZ
     return jsonify(res)
 
@@ -1708,6 +1711,15 @@ def api_emp_role(uid, data):
         ok, msg = core.edit_roles(str(data.get("add") or ""), str(data.get("remove") or ""))
         return jsonify(ok=ok, msg=msg)
     ok, msg = core.set_role(int(data.get("user_id") or 0), str(data.get("role") or ""))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/emp_link")
+@need_user(admin=True)
+def api_emp_link(uid, data):
+    """Руководитель: ссылка менеджера для клиентов («👤 Мой менеджер» в XUPING Bonus)."""
+    import managers
+    ok, msg = managers.set_link(int(data.get("user_id") or 0), str(data.get("link") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -5004,6 +5016,18 @@ function restSheet(e) {
     catch (err) { toast(err.message); }
   });
 }
+/* 🔗 Ссылка менеджера для клиентов (XUPING Bonus → «👤 Мой менеджер» → кнопка «Написать») */
+function linkSheet(e) {
+  invSheet(`<h3>🔗 Ссылка для клиентов — ${esc(e.name)}</h3>
+    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Клиенты Silver / Gold, у которых он личный менеджер, в боте XUPING Bonus
+      нажимают «👤 Мой менеджер» → «Написать» и попадают по этой ссылке. Вставьте @ник или ссылку t.me/…</div>
+    <input id="lk-in" maxlength="200" placeholder="@xuping_manager или https://t.me/…" value="${esc(e.client_link || "")}" autocomplete="off">
+    ${e.client_link ? `<button class="link" id="lk-clear" style="font-size:13px;margin:8px 0 0">Убрать ссылку</button>` : ""}
+    ${sheetBtns("Сохранить")}`);
+  $("is-cancel").onclick = invSheetClose;
+  if ($("lk-clear")) $("lk-clear").onclick = () => { invSheetClose(); action("/api/emp_link", {user_id: e.id, link: ""}); };
+  $("is-ok").onclick = () => { const link = $("lk-in").value; invSheetClose(); action("/api/emp_link", {user_id: e.id, link}); };
+}
 /* Должность сотрудника */
 const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Лидер менеджер": "👑", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
 const roleIc = r => ROLE_IC[r] || "👤";
@@ -5274,6 +5298,9 @@ function renderEmp() {
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
       <button class="kpi-row" id="ec-role2" style="width:100%;background:none;border:0;border-top:1px solid var(--line);margin-top:10px;color:inherit;cursor:pointer">
         <div class="tt" style="text-align:left">${roleIc(e.role)} Должность: <b>${esc(e.role)}</b></div><span class="link" style="font-size:13px">Изменить ›</span></button>
+      <button class="kpi-row" id="ec-link" style="width:100%;background:none;border:0;border-top:1px solid var(--line);color:inherit;cursor:pointer">
+        <div class="tt" style="text-align:left;min-width:0">🔗 Ссылка для клиентов: ${e.client_link ? `<b style="word-break:break-all">${esc(e.client_link.replace(/^https:\/\//, ""))}</b>` : `<span class="hint">не указана</span>`}</div>
+        <span class="link" style="font-size:13px;flex:none">${e.client_link ? "Изменить" : "Добавить"} ›</span></button>
       ${e.on_site_since ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="ec-out">🚪 Закончить смену за сотрудника</button>` : ""}
       <div class="bar mini-bar" style="margin-top:12px"><div style="width:${pct}%"></div></div>
       <div class="hint" style="font-size:13px;margin-top:6px"><span class="rank-sm">${lvl.icon()}</span> ${esc(lvl.name)} · ${num(e.total_hours)} / ${num(data.goal)} ч</div></div>
@@ -5311,6 +5338,7 @@ function renderEmp() {
   bindKpiAdmin(e);
   bindPackAdmin(e);
   $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
+  $("ec-link").onclick = () => linkSheet(e);
   $("ec-team").onclick = () => teamSheet(e);
   document.querySelectorAll("#emp-body [data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; renderEmp(); window.scrollTo(0, 0); });
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
