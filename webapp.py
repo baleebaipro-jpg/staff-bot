@@ -1493,6 +1493,15 @@ def api_add_task(uid, data):
     if not targets or not title:
         return jsonify(ok=False, msg="Выберите сотрудников и введите задачу.")
     repeat = str(data.get("repeat") or "once")
+    pen = None  # штраф, привязанный к задаче: выпишется, если её вернут как невыполненную
+    pk = str((data.get("pen") or {}).get("kind") or "")
+    if pk in ("nopeni", "peni"):
+        pa = str((data.get("pen") or {}).get("amount") or "").strip()
+        if pk == "peni" and not core._digits(pa):
+            return jsonify(ok=False, msg="Для штрафа «с пеней» укажите сумму.")
+        if repeat in ("daily", "weekly"):
+            return jsonify(ok=False, msg="Штраф пока можно привязать только к разовой задаче.")
+        pen = (pk, pa)
     if repeat in ("daily", "weekly"):  # повторяющаяся: каждый рабочий день / каждую неделю
         results = [core.add_recurring(t, title, repeat, data.get("weekday")) for t in targets]
         if not all(ok for ok, _ in results):
@@ -1503,7 +1512,7 @@ def api_add_task(uid, data):
         return jsonify(ok=True, msg=f"🔁 Задача {when} поставлена {len(targets)} сотрудникам: " +
                                     ", ".join(core.name(t) for t in targets))
     for t in targets:
-        core.add_task(t, title, by=uid)
+        core.add_task(t, title, by=uid, pen=pen)
     who = ", ".join(core.name(t) for t in targets)
     if not core.is_admin(uid):  # руководителю — кто кому что поставил
         with core.db() as c:
@@ -1952,6 +1961,13 @@ def api_add_news(uid, data):
 def api_delete_news(uid, data):
     core.delete_news(int(data.get("id", 0)))
     return jsonify(ok=True, msg="Новость удалена.")
+
+
+@app.post("/api/task_penalty")
+@need_user(admin=True)
+def api_task_penalty(uid, data):
+    ok, msg = core.set_task_penalty(int(data.get("id", 0)), str(data.get("kind") or ""), str(data.get("amount") or ""))
+    return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/delete_task")
@@ -5271,9 +5287,10 @@ function renderEmp() {
     ${secBox("📋 Задачи", `<div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
       ${e.tasks.length ? e.tasks.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
           ? `<div style="font-size:12px" class="hint">📅 на ${t.due}</div>`
-          : t.status === "review" ? `<div style="font-size:12px;color:var(--orange)">⏳ ждёт вашей проверки</div>` : ""}</div>
+          : t.status === "review" ? `<div style="font-size:12px;color:var(--orange)">⏳ ждёт вашей проверки</div>` : ""}${t.pen && !t.pen_done ? `<div style="font-size:12px;color:var(--red)">🔴 штраф ${t.pen === "peni" ? "с пени" : "без пени"}${t.pen_amount ? " · " + esc(t.pen_amount) : ""}</div>` : ""}</div>
         ${t.status === "review" && !t.due ? `<button class="btn btn-main btn-sm" data-review="${t.id}" data-act="ok">✅</button>
         <button class="btn btn-soft btn-sm" data-review="${t.id}" data-act="back">↩️</button>` : ""}
+        ${t.pen_done ? "" : `<button class="btn btn-soft btn-sm" data-tpen="${t.id}" data-tk="${t.pen || ""}" data-ta="${esc(t.pen_amount || "")}" title="Штраф за задачу">⚠️</button>`}
         ${t.due ? "" : `<button class="btn btn-soft btn-sm" data-review="${t.id}" data-act="later" title="На завтра">📅</button>`}
         ${t.status === "review" ? "" : `<button class="btn btn-soft btn-sm" data-del="${t.id}">✕</button>`}</div>`).join("") : `<div class="empty">Открытых задач нет</div>`}
       ${(e.recurring || []).length ? `<div class="hint" style="font-size:12.5px;margin-top:8px">🔁 Повторяющиеся:</div>` +
@@ -5317,13 +5334,13 @@ function renderEmp() {
     invSheet(`<h3>📌 Задача — ${esc(e.name)}</h3><input id="ek-t" maxlength="500" placeholder="Что нужно сделать?">
       <div class="quick" id="ek-rep" style="margin:0 0 10px"><button data-r="once" class="on">Один раз</button><button data-r="daily">🔁 Каждый день</button><button data-r="weekly">🔁 Каждую неделю</button></div>
       <select id="ek-wd" class="hidden">${["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"].map((d, i) => `<option value="${i}">по ${d}</option>`).join("")}</select>
-      ${sheetBtns("Поставить")}`);
-    let rep = "once";
+      ${penBlock("ek-pen", "", "")}${sheetBtns("Поставить")}`);
+    let rep = "once"; const pb = penBind("ek-pen");
     document.querySelectorAll("#ek-rep [data-r]").forEach(b => b.onclick = () => { rep = b.dataset.r;
       document.querySelectorAll("#ek-rep [data-r]").forEach(x => x.classList.toggle("on", x === b)); $("ek-wd").classList.toggle("hidden", rep !== "weekly"); });
     $("is-cancel").onclick = invSheetClose;
     $("is-ok").onclick = () => { const title = $("ek-t").value.trim(); if (!title) return toast("Введите задачу");
-      const body = {user_ids: [e.id], title, repeat: rep}; if (rep === "weekly") body.weekday = +$("ek-wd").value;
+      const body = {user_ids: [e.id], title, repeat: rep, pen: pb()}; if (rep === "weekly") body.weekday = +$("ek-wd").value;
       invSheetClose(); action("/api/add_task", body); };
   };
   $("ec-fine").onclick = () => {
@@ -5348,6 +5365,7 @@ function renderEmp() {
     tg.showConfirm("Отметить штраф как оплаченный?", ok => ok && action("/api/pay_penalty", {id: +b.dataset.paypen})));
   document.querySelectorAll("#emp-body [data-delpen]").forEach(b => b.onclick = () =>
     tg.showConfirm("Отменить штраф?", ok => ok && action("/api/delete_penalty", {id: +b.dataset.delpen})));
+  document.querySelectorAll("#emp-body [data-tpen]").forEach(b => b.onclick = () => taskPenSheet(+b.dataset.tpen, b.dataset.tk, b.dataset.ta));
   document.querySelectorAll("#emp-body [data-del]").forEach(b => b.onclick = () =>
     tg.showConfirm("Удалить задачу?", ok => ok && action("/api/delete_task", {id: +b.dataset.del})));
   document.querySelectorAll("#emp-body [data-stoprep]").forEach(b => b.onclick = () =>
@@ -5449,6 +5467,22 @@ function bgLoad() {
 function invSheet(html) { $("inv-sheet").innerHTML = html; $("inv-sheet-bg").classList.remove("hidden"); }
 function invSheetClose() { $("inv-sheet-bg").classList.add("hidden"); $("inv-sheet").innerHTML = ""; if (typeof earnOpen !== "undefined") earnOpen = null; }
 $("inv-sheet-bg").onclick = ev => { if (ev.target.id === "inv-sheet-bg") invSheetClose(); };
+/* Штраф, привязанный к задаче: «без пени» / «с пени» — выпишется, если задачу вернули как невыполненную */
+const penBlock = (id, kind, amount) => `<div class="quick" id="${id}-k" style="margin:0 0 8px">
+  <button data-k="" class="${!kind ? "on" : ""}">Без штрафа</button><button data-k="nopeni" class="${kind === "nopeni" ? "on" : ""}">Без пени</button><button data-k="peni" class="${kind === "peni" ? "on" : ""}">С пени</button></div>
+  <input id="${id}-a" inputmode="numeric" placeholder="Сумма штрафа, сум" value="${esc(amount || "")}" class="${kind ? "" : "hidden"}" style="margin-bottom:10px">`;
+function penBind(id) {
+  const on = document.querySelector(`#${id}-k .on`); let kind = on ? on.dataset.k : "";
+  document.querySelectorAll(`#${id}-k [data-k]`).forEach(b => b.onclick = () => { kind = b.dataset.k;
+    document.querySelectorAll(`#${id}-k [data-k]`).forEach(x => x.classList.toggle("on", x === b)); $(`${id}-a`).classList.toggle("hidden", !kind); });
+  return () => ({kind, amount: kind ? $(`${id}-a`).value.trim() : ""});
+}
+function taskPenSheet(id, kind, amount) {
+  invSheet(`<h3>⚠️ Штраф за задачу</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Выпишется, если задачу вернуть как невыполненную. Один раз.</div>${penBlock("tp", kind, amount)}${sheetBtns("Сохранить")}`);
+  const pb = penBind("tp");
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const p = pb(); invSheetClose(); action("/api/task_penalty", {id, kind: p.kind, amount: p.amount}); };
+}
 const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px">
   <button class="btn btn-soft" id="is-cancel">Отмена</button><button class="btn btn-main" id="is-ok">${ok}</button></div>`;
 

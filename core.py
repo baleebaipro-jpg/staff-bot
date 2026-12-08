@@ -515,6 +515,7 @@ def init_db():
     adopt_legacy_imports()  # клиенты из прежних импортов — в журнал импортов (один раз)
     _drop_rest_bonuses()  # отдых — только отметка, без бонусов (однократно)
     _penalty_migrate()  # штрафы: «с пеней» / «без пени» (колонки добавляются один раз)
+    _task_pen_migrate()  # штраф, привязанный к задаче (тип, сумма, выписан ли)
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -1861,6 +1862,14 @@ def shift_reminders() -> int:
 PENI_RATE = 0.10  # пеня: +10% от текущей суммы каждые сутки (сложный процент)
 
 
+def _task_pen_migrate() -> None:
+    with db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
+        for col, ddl in (("pen_kind", "TEXT"), ("pen_amount", "TEXT"), ("pen_done", "INTEGER DEFAULT 0")):
+            if col not in cols:
+                c.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+
+
 def _penalty_migrate() -> None:
     with db() as c:
         cols = {r[1] for r in c.execute("PRAGMA table_info(penalties)")}
@@ -1982,14 +1991,20 @@ def add_penalty(uid: int, reason: str, amount: str = "", peni: bool = False) -> 
     t = now()
     reason = reason.strip()[:300]
     amount = amount.strip()[:50]
-    base = _digits(amount) if peni else None
     with db() as c:
-        c.execute(
-            "INSERT INTO penalties(user_id, day, reason, amount, note, kind, base, peni_days) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
-            (uid, t.strftime("%Y-%m-%d"), f"manual:{t.strftime(FMT)}:{os.urandom(3).hex()}", amount, reason,
-             "peni" if peni else "plain", base),
-        )
-        _announce(c, uid, "penalty", reason, amount)
+        _insert_penalty(c, uid, reason, amount, peni)
+
+
+def _insert_penalty(c, uid: int, reason: str, amount: str, peni: bool) -> None:
+    """Выписать штраф в том же соединении (без вложенного db() — иначе база блокируется)."""
+    t = now()
+    base = _digits(amount) if peni else None
+    c.execute(
+        "INSERT INTO penalties(user_id, day, reason, amount, note, kind, base, peni_days) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
+        (uid, t.strftime("%Y-%m-%d"), f"manual:{t.strftime(FMT)}:{os.urandom(3).hex()}", amount, reason,
+         "peni" if peni else "plain", base),
+    )
+    _announce(c, uid, "penalty", reason, amount)
 
 
 def delete_penalty(pid: int):
@@ -2074,13 +2089,15 @@ def penalties_month(c, uid) -> int:
 
 # ---------- задачи ----------
 
-def add_task(uid: int, title: str, template_id: int = None, by: int = None) -> int:
-    """by — кто поставил (если не руководитель — подпись «Поставил(а): …» в уведомлении)."""
+def add_task(uid: int, title: str, template_id: int = None, by: int = None, pen: tuple = None) -> int:
+    """by — кто поставил (если не руководитель — подпись «Поставил(а): …» в уведомлении).
+    pen — штраф, который выпишется, если задачу вернут как невыполненную: ("nopeni"|"peni", сумма)."""
     title = title.strip()[:500]
+    pk, pa = (pen or (None, None))
     with db() as c:
         cur = c.execute(
-            "INSERT INTO tasks(user_id, title, created_at, template_id) VALUES(?, ?, ?, ?)",
-            (uid, title, now().strftime(FMT), template_id)
+            "INSERT INTO tasks(user_id, title, created_at, template_id, pen_kind, pen_amount) VALUES(?, ?, ?, ?, ?, ?)",
+            (uid, title, now().strftime(FMT), template_id, pk, pa)
         )
         L = staff_lang(uid)
         notify(c, uid, st.s(L, "task_new", t=("🔁 " if template_id else "") + title)
@@ -2173,7 +2190,7 @@ def _unfinished(c, uid) -> list:
 
 def _all_open(c, uid) -> list:
     """Все незакрытые задачи, включая перенесённые на будущие дни."""
-    return c.execute("SELECT id, title, status, due_date, template_id, self FROM tasks WHERE user_id=? AND status IN ('open', 'review') "
+    return c.execute("SELECT id, title, status, due_date, template_id, self, pen_kind, pen_amount, pen_done FROM tasks WHERE user_id=? AND status IN ('open', 'review') "
                      "ORDER BY due_date IS NOT NULL, due_date, id", (uid,)).fetchall()
 
 
@@ -2299,7 +2316,29 @@ def review_task(task_id: int, action):
             return True, f"✅ Принято: {r['title']}"
         c.execute("UPDATE tasks SET status='open' WHERE id=?", (task_id,))
         notify(c, r["user_id"], st.s(staff_lang(r["user_id"]), "task_returned", t=r["title"]))
-        return True, f"↩️ Возвращено: {r['title']}"
+        extra = ""
+        if r["pen_kind"] and not r["pen_done"]:
+            _insert_penalty(c, r["user_id"], f"Задача не выполнена: {r['title']}", r["pen_amount"] or "",
+                            r["pen_kind"] == "peni")
+            c.execute("UPDATE tasks SET pen_done=1 WHERE id=?", (task_id,))
+            extra = " · выписан штраф"
+        return True, f"↩️ Возвращено: {r['title']}{extra}"
+
+
+def set_task_penalty(task_id: int, kind: str, amount: str = "") -> tuple:
+    """Привязать штраф к задаче (kind: "nopeni" / "peni", пусто — убрать). Пока штраф не выписан."""
+    kind = kind if kind in ("nopeni", "peni") else None
+    if kind == "peni" and not _digits(amount):
+        return False, "Для штрафа «с пеней» укажите сумму."
+    with db() as c:
+        r = c.execute("SELECT pen_done FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not r:
+            return False, "Задача не найдена."
+        if r["pen_done"]:
+            return False, "Штраф по этой задаче уже выписан."
+        c.execute("UPDATE tasks SET pen_kind=?, pen_amount=? WHERE id=?",
+                  (kind, (amount or "").strip()[:50] if kind else None, task_id))
+    return True, "Штраф привязан к задаче." if kind else "Штраф у задачи убран."
 
 
 def delete_task(task_id: int):
@@ -2357,7 +2396,8 @@ def team() -> list:
                 "total_hours": round(_hours(c, uid) + emp.get("hours_before", 0), 1),
                 "tasks": [{"id": r["id"], "title": r["title"], "status": r["status"],
                            "due": _due_label(r["due_date"]), "repeat": bool(r["template_id"]),
-                           "self": bool(r["self"])} for r in open_tasks],
+                           "self": bool(r["self"]), "pen": r["pen_kind"] or "", "pen_amount": r["pen_amount"] or "",
+                           "pen_done": bool(r["pen_done"])} for r in open_tasks],
                 "recurring": recurring_list(c, uid),
             })
     return out
