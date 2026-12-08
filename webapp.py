@@ -475,8 +475,13 @@ def catalog_photo(token):
 @app.post("/api/catalog")
 @need_user()
 def api_catalog(uid, data):
-    """Каталог для клиентов и сотрудников: фото с ценами по разделам Silver / Bronza."""
-    return jsonify(ok=True, tiers=showcase.public_items(), tags=showcase.get_tags())
+    """Каталог: клиент получает только свой раздел (Bronza — Bronza, Silver / Gold — Silver),
+    сотрудник и руководитель — оба. Чужой раздел в ответе не появляется."""
+    if g.via == "client":
+        tiers = showcase.tiers_for(core.tier_of(core.get_client(uid) or {}))
+    else:
+        tiers = showcase.TIERS
+    return jsonify(ok=True, tiers=showcase.public_items(tiers), tags=showcase.get_tags(), allowed=list(tiers))
 
 
 @app.post("/api/catalog_admin")
@@ -3372,6 +3377,9 @@ PAGE = r"""<!doctype html>
   .cat-row img{width:56px;height:56px;border-radius:10px;object-fit:cover;flex:none}
   .cat-tagrow{display:flex;gap:6px;margin-bottom:6px}
   .cat-tagrow input{flex:1;min-width:0}
+  .cat-item{cursor:pointer}
+  .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+  .ci-bar .btn:disabled{opacity:.4}
   /* ===== RADI Team: шрифт как в RADI ERP (docs/ERP.md, «Шрифт ERP») — Inter с оптическим размером, меньше жирного, цифры ровно в суммах ===== */
   body.team-ui, body.team-ui button, body.team-ui input, body.team-ui select, body.team-ui textarea {
     font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
@@ -4266,6 +4274,14 @@ PAGE = r"""<!doctype html>
       <div class="hint" style="font-size:12px;text-align:center;margin-top:12px" id="cat-note"></div>
     </div>
   </div>
+  <!-- КАТАЛОГ: карточка товара — внизу кнопка ведёт на пост в Telegram -->
+  <div id="view-catalog-item" class="hidden">
+    <div class="card" style="padding:0;overflow:hidden"><img id="ci-img" alt="" style="width:100%;max-height:62vh;object-fit:contain;display:block;background:rgba(127,127,127,.12)"></div>
+    <div class="card"><b id="ci-price" style="font-size:24px;display:block"></b><div class="hint" id="ci-tier" style="font-size:13px;margin-top:4px"></div></div>
+    <div class="card"><b id="ci-title" style="font-size:17px;line-height:1.35;display:block"></b><div class="cat-chips" id="ci-tags" style="margin:10px 0 0"></div></div>
+    <div style="height:96px"></div>
+    <div class="ci-bar"><button class="btn btn-main" id="ci-open" style="width:100%"></button><div class="hint" id="ci-hint" style="text-align:center;font-size:12px;margin-top:6px"></div></div>
+  </div>
   <!-- КАТАЛОГ — руководитель: скрыть / удалить фото, настроить теги -->
   <div id="view-catalog-admin" class="hidden">
     <div class="card"><h3 id="cadm-h"></h3><div class="hint" id="cadm-hint" style="margin-bottom:8px"></div><div id="cadm-list"></div></div>
@@ -4729,12 +4745,13 @@ async function action(path, body) {
 /* ---------- экраны ---------- */
 /* ===== КАТАЛОГ: витрина Silver / Bronza (showcase.py). Клиенты листают, руководитель скрывает фото и ведёт теги ===== */
 const CG_T = {
-  ru: {sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
-  uz: {sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
+  ru: {open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
+  uz: {open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
 };
 const cgS = k => ((CG_T[meLang()] || CG_T.ru)[k] || CG_T.ru[k] || k);
 const cgMoney = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " so'm";
 let cgData = null, cgTier = null, cgTag = "all", cgAdmTags = [], cgOpenedOnce = false;
+let cgAllowed = ["silver", "bronza"], cgCur = null;
 
 /* Ссылка из закреплённого поста (?open=catalog) — сразу в каталог; только при первом открытии */
 function cgStartNow() {
@@ -4752,21 +4769,44 @@ function cgLabels() {
 }
 async function loadCatalog() {
   try { cgData = await api("/api/catalog", {}); } catch (e) { toast(e.message); return; }
-  if (!cgTier) cgTier = (data && data.client && data.client.tier) || "silver";
+  cgAllowed = cgData.allowed || ["silver", "bronza"];  // клиент — один свой раздел, сотрудник — оба
+  if (!cgAllowed.includes(cgTier)) cgTier = cgAllowed[0];
   renderCatalog();
 }
 function renderCatalog() {
   if (!cgData) return;
-  $("cat-tabs").innerHTML = ["silver", "bronza"].map(t => `<button class="cat-tab${t === cgTier ? " on" : ""}" data-tier="${t}">${cgS(t)}</button>`).join("");
+  $("cat-tabs").innerHTML = cgAllowed.length < 2 ? "" : cgAllowed.map(t => `<button class="cat-tab${t === cgTier ? " on" : ""}" data-tier="${t}">${cgS(t)}</button>`).join("");
   $("cat-tabs").querySelectorAll("[data-tier]").forEach(b => b.onclick = () => { cgTier = b.dataset.tier; cgTag = "all"; renderCatalog(); });
   const chips = [{tag: "all", label: cgS("all")}].concat(cgData.tags.filter(t => t.tag !== "toplam"));
   $("cat-chips").innerHTML = chips.map(t => `<button class="cat-chip${t.tag === cgTag ? " on" : ""}" data-tag="${esc(t.tag)}">${esc(t.label)}</button>`).join("");
   $("cat-chips").querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { cgTag = b.dataset.tag; renderCatalog(); });
   const items = (cgData.tiers[cgTier] || []).filter(it => cgTag === "all" || it.tags.includes(cgTag) || it.tags.includes("toplam"));
   $("cat-grid").innerHTML = items.length
-    ? items.map(it => `<div class="cat-item"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}</div>`).join("")
+    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}</div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
+  $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
+    cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
+    show("catalog-item");
+  });
   $("cat-note").textContent = cgS("note");
+}
+/* Карточка товара: кнопка открывает пост в Telegram (без ссылки — пояснение) */
+function renderCatalogItem() {
+  const it = cgCur;
+  if (!it) { show("catalog"); return; }
+  $("ci-img").src = it.url;
+  $("ci-price").textContent = cgMoney(it.price);
+  $("ci-tier").textContent = it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza";
+  $("ci-title").textContent = it.title || "";
+  $("ci-tags").innerHTML = it.tags.filter(t => t !== "toplam").map(t => `<span class="cat-chip">#${esc(t)}</span>`).join("");
+  const btn = $("ci-open");
+  btn.textContent = cgS("open_post");
+  btn.disabled = !it.link;
+  $("ci-hint").textContent = it.link ? cgS("open_hint") : cgS("no_post");
+  btn.onclick = () => {
+    if (!it.link) return;
+    if (typeof tg.openTelegramLink === "function") tg.openTelegramLink(it.link); else window.open(it.link, "_blank");
+  };
 }
 async function loadCatalogAdmin(withTags = true) {
   let r; try { r = await api("/api/catalog_admin", {}); } catch (e) { toast(e.message); return; }
@@ -4816,10 +4856,11 @@ function show(v, refresh = false) {
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
   teamRender(v);
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "catalog") { SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
+  if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();

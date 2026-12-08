@@ -167,18 +167,33 @@ def _later(delay: float, coro) -> None:
     task.add_done_callback(_background.discard)
 
 
-async def _deliver_album(dest, label, items, caption, context) -> bool:
+async def _deliver_album(dest, label, items, caption, context, on_sent=None) -> bool:
     try:
+        first = None
         for start in range(0, len(items), 10):  # в альбоме Telegram максимум 10
             chunk = items[start:start + 10]
             media = _media(chunk, caption if start == 0 else None)
-            await _send_with_retry(lambda m=media: context.bot.send_media_group(
+            res = await _send_with_retry(lambda m=media: context.bot.send_media_group(
                 dest["chat_id"], m, message_thread_id=dest.get("thread_id")))
+            if first is None and res:
+                first = res[0]
         logging.info("Альбом (%s шт.) отправлен в %s", len(items), label)
+        if on_sent and first is not None:
+            try:
+                await on_sent(first)
+            except Exception:
+                logging.exception("Не удалось сохранить ссылку на пост (%s)", label)
         return True
     except Exception as e:
         logging.error("Не удалось переслать в %s: %s", label, e)
         return False
+
+
+def _catalog_link_saver(ids):
+    """После отправки альбома в группу — ссылка на его первое сообщение для карточек КАТАЛОГА."""
+    async def save(msg):
+        showcase.set_link(ids, getattr(msg, "link", None))
+    return save
 
 
 async def _send(album, context):
@@ -186,6 +201,16 @@ async def _send(album, context):
     if not prices:
         return  # подписи с ценами нет — это не товар, пропускаем
     items = [it for _, it in sorted(album["items"])]
+    # КАТАЛОГ: фото с ценами — в витрину мини-приложения (Silver и Bronza отдельно).
+    # Сохраняем до отправки, чтобы после отправки дописать ссылку на пост.
+    all_captions = "\n".join(album["captions"])
+    item_ids = {}
+    for name, price in prices.items():
+        try:
+            item_ids[name] = await showcase.save_album(context.bot, name, price, all_captions, items)
+        except Exception:
+            logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
+            item_ids[name] = []
     sent, scheduled = [], []
     for name in prices:
         target = TARGETS.get(name) or {}
@@ -193,18 +218,12 @@ async def _send(album, context):
         delay = target.get("delay_seconds", 0)
         for dest in destinations(target):
             label = dest.get("title") or name
+            on_sent = _catalog_link_saver(item_ids.get(name) or [])
             if delay:
-                _later(delay, _deliver_album(dest, label, items, caption, context))
+                _later(delay, _deliver_album(dest, label, items, caption, context, on_sent))
                 scheduled.append(label)
-            elif await _deliver_album(dest, label, items, caption, context):
+            elif await _deliver_album(dest, label, items, caption, context, on_sent):
                 sent.append(label)
-    # КАТАЛОГ: фото с ценами — в витрину мини-приложения (Silver и Bronza отдельно)
-    all_captions = "\n".join(album["captions"])
-    for name, price in prices.items():
-        try:
-            await showcase.save_album(context.bot, name, price, all_captions, items)
-        except Exception:
-            logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
     if sent or scheduled:
         if scheduled:
             logging.info("Запланировано позже: %s", ", ".join(scheduled))

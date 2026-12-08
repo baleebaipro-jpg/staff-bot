@@ -34,8 +34,17 @@ def _init() -> None:
     with core.db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS showcase_items("
                   "id INTEGER PRIMARY KEY, token TEXT UNIQUE, tier TEXT, price INTEGER, "
-                  "title TEXT, tags TEXT, hidden INTEGER DEFAULT 0, created_at TEXT)")
+                  "title TEXT, tags TEXT, hidden INTEGER DEFAULT 0, created_at TEXT, post_link TEXT)")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(showcase_items)").fetchall()}
+        if "post_link" not in cols:  # миграция: ссылка на пост в Telegram
+            c.execute("ALTER TABLE showcase_items ADD COLUMN post_link TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS showcase_items_tier ON showcase_items(tier, hidden)")
+
+
+def tiers_for(client_tier: str) -> tuple:
+    """Клиент видит только свой раздел: Bronza — только Bronza; Silver и Gold — Silver.
+    Чужой раздел в ответ сервера не попадает вообще (ни фото, ни ссылки)."""
+    return ("silver",) if client_tier in ("silver", "gold") else ("bronza",)
 
 
 _init()
@@ -102,15 +111,15 @@ def _clean_title(caption: str) -> str:
     return " ".join(ln for ln in lines if ln)[:120]
 
 
-async def save_album(bot, tier: str, price: int, caption: str, items) -> int:
+async def save_album(bot, tier: str, price: int, caption: str, items) -> list:
     """Сохранить фото альбома в витрину (tier = silver | bronza). items — (kind, file_id).
-    → сколько фото сохранено. Ошибки не мешают пересылке в группы."""
+    → id сохранённых строк (ссылку на пост допишет set_link). Ошибки не мешают пересылке в группы."""
     if tier not in TIERS or not price:
-        return 0
+        return []
     title = _clean_title(caption)
     tags = tags_in(caption)
     os.makedirs(DIR, exist_ok=True)
-    saved = 0
+    ids = []
     for kind, file_id in items:
         if kind != "photo":
             continue
@@ -120,34 +129,48 @@ async def save_album(bot, tier: str, price: int, caption: str, items) -> int:
             tg_file = await bot.get_file(file_id)
             await tg_file.download_to_drive(path)
             with core.db() as c:
-                c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at) "
-                          "VALUES(?, ?, ?, ?, ?, 0, ?)",
-                          (token, tier, int(price), title, ",".join(tags), core.now().strftime(core.FMT)))
-            saved += 1
+                cur = c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at) "
+                                "VALUES(?, ?, ?, ?, ?, 0, ?)",
+                                (token, tier, int(price), title, ",".join(tags), core.now().strftime(core.FMT)))
+                ids.append(cur.lastrowid)
         except Exception:
             logging.exception("Каталог: не удалось сохранить фото (%s)", tier)
             if os.path.exists(path):
                 os.remove(path)
-    return saved
+    return ids
+
+
+def set_link(ids, link) -> None:
+    """Ссылка на пост в Telegram для фото альбома. Первая отправка побеждает — не перезаписываем."""
+    if not ids or not link:
+        return
+    marks = ",".join("?" * len(ids))
+    with core.db() as c:
+        c.execute(f"UPDATE showcase_items SET post_link=? WHERE id IN ({marks}) "
+                  "AND (post_link IS NULL OR post_link='')", [str(link), *ids])
 
 
 def _row(r, admin: bool = False) -> dict:
     d = {"id": r["id"], "url": f"/catalog/{r['token']}.jpg", "price": r["price"],
          "title": r["title"] or "", "tags": [t for t in (r["tags"] or "").split(",") if t],
-         "tier": r["tier"]}
+         "tier": r["tier"], "link": r["post_link"] or ""}
     if admin:
         d.update(hidden=bool(r["hidden"]), date=(r["created_at"] or "")[:16])
     return d
 
 
-def public_items() -> dict:
-    """Для клиентов и сотрудников: по разделам, без скрытых, новые сверху."""
-    out = {t: [] for t in TIERS}
+def public_items(tiers=TIERS) -> dict:
+    """Фото по разделам, только для переданных разделов, без скрытых, новые сверху."""
+    tiers = tuple(t for t in tiers if t in TIERS)
+    out = {t: [] for t in tiers}
+    if not tiers:
+        return out
+    marks = ",".join("?" * len(tiers))
     with core.db() as c:
-        rows = c.execute("SELECT * FROM showcase_items WHERE hidden=0 ORDER BY id DESC LIMIT 600").fetchall()
+        rows = c.execute(f"SELECT * FROM showcase_items WHERE hidden=0 AND tier IN ({marks}) "
+                         "ORDER BY id DESC LIMIT 600", tiers).fetchall()
     for r in rows:
-        if r["tier"] in out:
-            out[r["tier"]].append(_row(r))
+        out[r["tier"]].append(_row(r))
     return out
 
 
