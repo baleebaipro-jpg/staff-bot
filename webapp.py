@@ -493,7 +493,8 @@ def api_catalog(uid, data):
     upgrade_url = ""
     if g.via == "client" and "bronza" in tiers and not getattr(config, "SILVER_UPGRADE_SOON", True):
         upgrade_url = getattr(config, "SILVER_UPGRADE_URL", "")
-    return jsonify(ok=True, tiers=showcase.public_items(tiers), tags=showcase.get_tags(),
+    include_test = g.via != "client"  # тестовые альбомы (слово Test) — только сотрудникам и руководителю
+    return jsonify(ok=True, tiers=showcase.public_items(tiers, include_test=include_test), tags=showcase.get_tags(),
                    allowed=list(tiers), upgrade_url=upgrade_url)
 
 
@@ -3402,7 +3403,8 @@ PAGE = r"""<!doctype html>
   .cat-row img{width:56px;height:56px;border-radius:10px;object-fit:cover;flex:none}
   .cat-tagrow{display:flex;gap:6px;margin-bottom:6px}
   .cat-tagrow input{flex:1;min-width:0}
-  .cat-item{cursor:pointer}
+  .cat-item{cursor:pointer;position:relative}
+  .cat-test{position:absolute;top:8px;left:8px;background:#f59e0b;color:#111;font-size:11px;font-weight:700;padding:3px 7px;border-radius:7px;letter-spacing:.3px}
   .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
   .ci-bar .btn:disabled{opacity:.4}
   .cat-up{display:block;margin:8px 9px 2px;padding:6px 10px;border-radius:999px;border:1px dashed rgba(167,139,250,.75);background:transparent;color:#c4b5fd;font-size:12.5px;font-weight:600;text-align:center}
@@ -4857,7 +4859,7 @@ function renderCatalog() {
   $("cat-chips").querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { cgTag = b.dataset.tag; renderCatalog(); });
   const items = (cgData.tiers[cgTier] || []).filter(it => cgTag === "all" || it.tags.includes(cgTag) || it.tags.includes("toplam"));
   $("cat-grid").innerHTML = items.length
-    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${it.upgrade && cgUpgradeUrl ? `<button class="cat-up" data-up>${cgS("silver_mask")}</button>` : ""}</div>`).join("")
+    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt="">${it.test ? '<span class="cat-test">ТЕСТ</span>' : ""}<b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${it.upgrade && cgUpgradeUrl ? `<button class="cat-up" data-up>${cgS("silver_mask")}</button>` : ""}</div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
   $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
     cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
@@ -4872,7 +4874,7 @@ function renderCatalogItem() {
   if (!it) { show("catalog"); return; }
   $("ci-img").src = it.url;
   $("ci-price").textContent = cgMoney(it.price);
-  $("ci-tier").textContent = it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza";
+  $("ci-tier").textContent = (it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza") + (it.test ? " · ТЕСТ" : "");
   $("ci-title").textContent = it.title || "";
   $("ci-tags").innerHTML = it.tags.filter(t => t !== "toplam").map(t => `<span class="cat-chip">#${esc(t)}</span>`).join("");
   const btn = $("ci-open");
@@ -4893,7 +4895,7 @@ async function loadCatalogAdmin(withTags = true) {
   if (withTags) { cgAdmTags = r.tags.map(t => ({...t})); renderCgTags(); }
   $("cadm-list").innerHTML = r.items.length ? r.items.map(it => `<div class="cat-row${it.hidden ? " off" : ""}">
       <img src="${esc(it.url)}" alt=""><div style="flex:1;min-width:0"><b style="font-size:15px">${cgMoney(it.price)} · ${it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza"}</b>
-      <div class="hint" style="font-size:12px">${esc(it.tags.map(t => "#" + t).join(" ") || "—")}${it.hidden ? " · " + cgS("hidden") : ""}</div></div>
+      <div class="hint" style="font-size:12px">${esc(it.tags.map(t => "#" + t).join(" ") || "—")}${it.test ? " · ТЕСТ" : ""}${it.hidden ? " · " + cgS("hidden") : ""}</div></div>
       <button class="btn btn-soft" data-hide="${it.id}" data-h="${it.hidden ? 0 : 1}">${it.hidden ? cgS("show") : cgS("hide")}</button>
       <button class="btn btn-soft" data-del="${it.id}">${cgS("del")}</button></div>`).join("") : `<div class="empty">${cgS("adm_none")}</div>`;
   $("cadm-list").querySelectorAll("[data-hide]").forEach(b => b.onclick = () => cgAction({id: +b.dataset.hide, hidden: b.dataset.h === "1"}));
