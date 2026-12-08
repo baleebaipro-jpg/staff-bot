@@ -3395,9 +3395,9 @@ PAGE = r"""<!doctype html>
   .cat-size{font-family:inherit;color:inherit;cursor:pointer;min-width:46px;font-weight:600}
   .cat-size.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
   .cat-chip.on{background:var(--ea,#7c3aed);color:#fff;border-color:transparent}
-  .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}
-  .cat-item{background:var(--card2);border-radius:14px;overflow:hidden;padding-bottom:8px}
-  .cat-item img{width:100%;height:auto;display:block;background:rgba(127,127,127,.12)}
+  .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .cat-item{background:var(--card2);border-radius:14px;overflow:hidden;padding-bottom:8px;display:flex;flex-direction:column}
+  .cat-item img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block;background:rgba(127,127,127,.12)}
   .cat-item b{display:block;padding:7px 9px 0;font-size:15px}
   .cat-item span{display:block;padding:2px 9px 0;font-size:12px;opacity:.75}
   .cat-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(127,127,127,.15)}
@@ -3409,7 +3409,7 @@ PAGE = r"""<!doctype html>
   .cat-stk{position:absolute!important;top:8px;right:8px;margin:0!important;z-index:2}
   .prow{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px 0;white-space:nowrap}
   .prow b{padding:0!important}
-  .sv-row{padding-bottom:9px}
+  .sv-row{padding-bottom:9px;margin-top:auto}
   .sv-amt{display:inline!important;padding:0!important;font-size:15px;font-weight:700;letter-spacing:.5px;opacity:.95}
   .sv-blur{display:inline-block!important;padding:0!important;filter:blur(4px);user-select:none;opacity:1}
   .stk{display:inline-block!important;padding:2px 5px!important;border-radius:5px;font-size:9px;font-weight:800;letter-spacing:.6px;color:#16131f;white-space:nowrap;flex:none}
