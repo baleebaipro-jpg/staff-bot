@@ -5269,8 +5269,14 @@ function secBox(title, html, open = false) {
   if (!html) return "";
   return `<details class="emp-sec" ${open ? "open" : ""}><summary>${title}</summary>${html}</details>`;
 }
+/* Ключ блока карточки: дата (для группы штрафов за день) или заголовок — чтобы открытое осталось открытым после обновления */
+const detKey = d => { const t = (d.querySelector("summary") || {}).textContent || ""; return (t.match(/\d{2}\.\d{2}/) || [t.trim().slice(0, 60)])[0]; };
+let renderedEmp = null;
 function renderEmp() {
   const e = data.team.find(x => x.id === empId);
+  // та же карточка после действия (отмена штрафа и т.п.) — не сворачивать открытое и не прыгать по экрану
+  const sameCard = renderedEmp === empId, prevOpen = new Map([...document.querySelectorAll("#emp-body details")].map(d => [detKey(d), d.open])), y = window.scrollY;
+  renderedEmp = empId;
   if (!e) { $("emp-body").innerHTML = `<div class="card empty">Сотрудник не найден</div>`; return; }
   const [lvl] = levelOf(e.total_hours, data.goal), pct = Math.min(100, e.total_hours / data.goal * 100);
   const earn = (data.earnings_team || []).find(x => x.id === e.id);
@@ -5385,6 +5391,10 @@ function renderEmp() {
   document.querySelectorAll("#emp-body [data-tpen]").forEach(b => b.onclick = () => taskPenSheet(+b.dataset.tpen, b.dataset.tk, b.dataset.ta));
   bindPins($("emp-body"));
   if ($("ec-tq")) $("ec-tq").oninput = ev => { empTq = ev.target.value; renderEmp(); const el = $("ec-tq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
+  if (sameCard) {
+    document.querySelectorAll("#emp-body details").forEach(d => { const k = detKey(d); if (prevOpen.has(k)) d.open = prevOpen.get(k); });
+    window.scrollTo(0, y);
+  }
   document.querySelectorAll("#emp-body [data-del]").forEach(b => b.onclick = () =>
     tg.showConfirm("Удалить задачу?", ok => ok && action("/api/delete_task", {id: +b.dataset.del})));
   document.querySelectorAll("#emp-body [data-stoprep]").forEach(b => b.onclick = () =>
