@@ -1501,14 +1501,22 @@ async def _sale_from_message(m, context, text: str) -> None:
     if getattr(config, "SALE_3IN1", True):  # «3 в 1»: BILLZ · RADI ERP · Разбор RADI ERP — три отдельных подтверждения
         import sale3
         import savdo_erp
+        disputed = bool(p.get("problems"))  # спорный случай: бот не нашёл сумму, продавца и т.п.
         try:
-            sale3.save(sid, await asyncio.to_thread(savdo_erp.plan, text, poster))
+            plan = await asyncio.to_thread(savdo_erp.plan, text, poster)
+            sale3.save(sid, plan)
+            disputed = disputed or bool((plan or {}).get("problems"))
         except Exception as e:  # noqa: BLE001
             logging.exception("3 в 1: план ERP")
             sale3.save(sid, {"problems": [f"ERP: {str(e)[:150]}"]})
+            disputed = True
         try:
-            await m.reply_text(sale3.preview(sid, pname) + (f"\n\n{mention} — подтвердите" if mention else ""),
-                               parse_mode="HTML", reply_markup=_s3_buttons(sid))
+            if disputed:  # без вопросов и кнопок: бот сам отмечает, что не пробито
+                await m.reply_text(sale3.preview(sid, pname) + "\n\n⛔ Не пробито автоматически: исправьте сообщение и отправьте заново.",
+                                   parse_mode="HTML")
+            else:
+                await m.reply_text(sale3.preview(sid, pname) + (f"\n\n{mention} — подтвердите" if mention else ""),
+                                   parse_mode="HTML", reply_markup=_s3_buttons(sid))
         except TelegramError as e:
             logging.warning("Предпросмотр продажи 3 в 1: %s", e)
         return
