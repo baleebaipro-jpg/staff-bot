@@ -3395,9 +3395,9 @@ PAGE = r"""<!doctype html>
   .cat-size{font-family:inherit;color:inherit;cursor:pointer;min-width:46px;font-weight:600}
   .cat-size.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
   .cat-chip.on{background:var(--ea,#7c3aed);color:#fff;border-color:transparent}
-  .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}
   .cat-item{background:var(--card2);border-radius:14px;overflow:hidden;padding-bottom:8px}
-  .cat-item img{width:100%;aspect-ratio:1/1;object-fit:cover;display:block;background:rgba(127,127,127,.12)}
+  .cat-item img{width:100%;height:auto;display:block;background:rgba(127,127,127,.12)}
   .cat-item b{display:block;padding:7px 9px 0;font-size:15px}
   .cat-item span{display:block;padding:2px 9px 0;font-size:12px;opacity:.75}
   .cat-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(127,127,127,.15)}
