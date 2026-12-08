@@ -3406,7 +3406,12 @@ PAGE = r"""<!doctype html>
   .cat-tagrow{display:flex;gap:6px;margin-bottom:6px}
   .cat-tagrow input{flex:1;min-width:0}
   .cat-item{cursor:pointer;position:relative}
-  .cat-soon-line{cursor:default;opacity:.9;border-style:solid}
+  .sv-line{display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:4px 9px 9px;white-space:nowrap}
+  .sv-blur{display:block!important;padding:0!important;font-size:15px;font-weight:700;letter-spacing:.5px;filter:blur(4px);user-select:none;opacity:.9}
+  .stkrow{padding:4px 9px 0}
+  .stk{display:inline-block!important;padding:3px 7px!important;border-radius:6px;font-size:10px;font-weight:800;letter-spacing:1px;color:#16131f;white-space:nowrap}
+  .stk-s{background:linear-gradient(135deg,#f5f5f7,#b8bcc6 55%,#e8eaf0)}
+  .stk-b{background:linear-gradient(135deg,#f3d2a6,#c58a4a 55%,#e9b98a);color:#2a1606}
   .cat-test{position:absolute;top:8px;left:8px;background:#f59e0b;color:#111;font-size:11px;font-weight:700;padding:3px 7px;border-radius:7px;letter-spacing:.3px}
   .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
   .ci-bar .btn:disabled{opacity:.4}
@@ -4866,10 +4871,10 @@ function renderCatalog() {
   const upLine = it => {
     if (it.tier !== "bronza") return "";
     if (cgUpgradeUrl) return it.upgrade ? `<button class="cat-up" data-up>${cgS("silver_mask")}</button>` : "";
-    return `<div class="cat-up cat-soon-line">${cgS("soon_btn")}</div>`;
+    return `<div class="sv-line"><b class="sv-blur">•••• so'm</b><span class="stk stk-s">🔒 Silver</span></div>`;
   };
   $("cat-grid").innerHTML = items.length
-    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt="">${it.test ? '<span class="cat-test">ТЕСТ</span>' : ""}<b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${upLine(it)}</div>`).join("")
+    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt="">${it.test ? '<span class="cat-test">ТЕСТ</span>' : ""}<b>${cgMoney(it.price)}</b>${it.tier === "bronza" ? '<div class="stkrow"><span class="stk stk-b">🥉 Bronza</span></div>' : ""}${it.title ? `<span>${esc(it.title)}</span>` : ""}${upLine(it)}</div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
   $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
     cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
