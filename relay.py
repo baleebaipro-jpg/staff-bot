@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 
 import config
 import core
+import showcase
 
 SOURCE_CHAT_ID = getattr(config, "RELAY_SOURCE_CHAT_ID", None)
 SOURCE_THREAD_ID = getattr(config, "RELAY_SOURCE_THREAD_ID", None)
@@ -197,6 +198,13 @@ async def _send(album, context):
                 scheduled.append(label)
             elif await _deliver_album(dest, label, items, caption, context):
                 sent.append(label)
+    # КАТАЛОГ: фото с ценами — в витрину мини-приложения (Silver и Bronza отдельно)
+    all_captions = "\n".join(album["captions"])
+    for name, price in prices.items():
+        try:
+            await showcase.save_album(context.bot, name, price, all_captions, items)
+        except Exception:
+            logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
     if sent or scheduled:
         if scheduled:
             logging.info("Запланировано позже: %s", ", ".join(scheduled))

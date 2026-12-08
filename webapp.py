@@ -31,6 +31,7 @@ import tgnumbers
 import posts
 import projects
 import receipts
+import showcase
 import staff_text as st
 
 AVATAR_DIR = getattr(config, "AVATAR_DIR", "/home/abdullohbe/avatars")
@@ -458,6 +459,56 @@ def avatar(uid):
 def ava_version(uid) -> int:
     path = os.path.join(AVATAR_DIR, f"{uid}.jpg")
     return int(os.path.getmtime(path)) if os.path.exists(path) else 0
+
+
+# ---------- КАТАЛОГ (витрина Silver / Bronza) ----------
+
+@app.route("/catalog/<token>.jpg")
+def catalog_photo(token):
+    """Фото витрины: имя — случайный токен, открыть без ссылки нельзя."""
+    path = showcase.photo_path(token)
+    if not path:
+        abort(404)
+    return send_file(path, max_age=86400)
+
+
+@app.post("/api/catalog")
+@need_user()
+def api_catalog(uid, data):
+    """Каталог для клиентов и сотрудников: фото с ценами по разделам Silver / Bronza."""
+    return jsonify(ok=True, tiers=showcase.public_items(), tags=showcase.get_tags())
+
+
+@app.post("/api/catalog_admin")
+@need_user(admin=True)
+def api_catalog_admin(uid, data):
+    return jsonify(ok=True, items=showcase.admin_items(), tags=showcase.get_tags())
+
+
+@app.post("/api/catalog_tags")
+@need_user(admin=True)
+def api_catalog_tags(uid, data):
+    ok, msg = showcase.set_tags(data.get("tags") or [])
+    if not ok:
+        return jsonify(error=msg), 400
+    return jsonify(ok=True, msg=msg, tags=showcase.get_tags())
+
+
+@app.post("/api/catalog_item")
+@need_user(admin=True)
+def api_catalog_item(uid, data):
+    """Скрыть / показать фото (hidden: true|false) или удалить (delete: true)."""
+    try:
+        item_id = int(data.get("id") or 0)
+    except (TypeError, ValueError):
+        return jsonify(error="Не найдено."), 400
+    if data.get("delete"):
+        if not showcase.delete_item(item_id):
+            return jsonify(error="Фото не найдено."), 404
+        return jsonify(ok=True, msg="🗑 Фото удалено")
+    if not showcase.set_hidden(item_id, bool(data.get("hidden"))):
+        return jsonify(error="Фото не найдено."), 404
+    return jsonify(ok=True, msg="Сохранено ✅")
 
 
 # ---------- квитанции о доставке ----------
@@ -3304,6 +3355,23 @@ PAGE = r"""<!doctype html>
   body.erp-ui .rp-bar i { background: var(--text) !important; }
   body.erp-ui .ei { display: inline-flex; width: 1.15em; height: 1.15em; vertical-align: -.2em; }
   body.erp-ui .ei svg { width: 100%; height: 100%; }
+  /* ===== КАТАЛОГ (витрина Silver / Bronza, см. showcase.py) ===== */
+  .cat-tabs{display:flex;gap:8px;margin:6px 0 10px}
+  .cat-tab{flex:1;padding:10px 6px;border-radius:12px;border:1px solid rgba(127,127,127,.3);background:var(--card2);font-weight:600;font-size:14px}
+  .cat-tab.on{background:linear-gradient(150deg,#a78bfa,#7c3aed);color:#fff;border-color:transparent}
+  .cat-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .cat-chip{padding:6px 12px;border-radius:999px;border:1px solid rgba(127,127,127,.3);background:var(--card2);font-size:13px}
+  .cat-chip.on{background:var(--ea,#7c3aed);color:#fff;border-color:transparent}
+  .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .cat-item{background:var(--card2);border-radius:14px;overflow:hidden;padding-bottom:8px}
+  .cat-item img{width:100%;aspect-ratio:1/1;object-fit:cover;display:block;background:rgba(127,127,127,.12)}
+  .cat-item b{display:block;padding:7px 9px 0;font-size:15px}
+  .cat-item span{display:block;padding:2px 9px 0;font-size:12px;opacity:.75}
+  .cat-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(127,127,127,.15)}
+  .cat-row.off{opacity:.5}
+  .cat-row img{width:56px;height:56px;border-radius:10px;object-fit:cover;flex:none}
+  .cat-tagrow{display:flex;gap:6px;margin-bottom:6px}
+  .cat-tagrow input{flex:1;min-width:0}
   /* ===== RADI Team: шрифт как в RADI ERP (docs/ERP.md, «Шрифт ERP») — Inter с оптическим размером, меньше жирного, цифры ровно в суммах ===== */
   body.team-ui, body.team-ui button, body.team-ui input, body.team-ui select, body.team-ui textarea {
     font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
@@ -3759,6 +3827,11 @@ PAGE = r"""<!doctype html>
       <div style="min-width:0"><b data-sx="posting_title"></b><div class="f-sub" data-sx="posting_sub"></div></div>
       <div class="f-arrow">›</div>
     </button>
+    <button class="card folder hidden" id="go-catalog-me">
+      <div class="f-ic">📚</div>
+      <div style="min-width:0"><b>КАТАЛОГ · KATALOG</b><div class="f-sub">Silver · Bronza · фото с ценами</div></div>
+      <div class="f-arrow">›</div>
+    </button>
     <button class="card folder" id="go-receipts-me">
       <div class="f-ic">📦</div>
       <div style="min-width:0"><b data-sx="rc_title"></b><div class="f-sub" data-sx="rc_sub"></div></div>
@@ -4166,6 +4239,10 @@ PAGE = r"""<!doctype html>
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📦</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-sx="rc_title"></b><div class="hint" style="font-size:13px" data-sx="rc_staff_only"></div></div>
       <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
+    <button class="card" id="cl-catalog" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
+      <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📚</div>
+      <div style="flex:1;min-width:0"><b style="font-size:17px">КАТАЛОГ · KATALOG</b><div class="hint" style="font-size:13px" id="cl-catalog-s"></div></div>
+      <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
     <button class="card" id="cl-receipts" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">🧾</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-t="rc_btn"></b><div class="hint" style="font-size:13px" id="cl-receipts-s"></div></div>
@@ -4177,6 +4254,25 @@ PAGE = r"""<!doctype html>
     </div>
     <!-- «Инвестиции» клиентам не показываем -->
     <div class="card"><h3 data-t="news"></h3><div id="cl-news"></div></div>
+  </div>
+
+  <!-- КАТАЛОГ: клиенты и сотрудники листают фото с ценами (Silver / Bronza) -->
+  <div id="view-catalog" class="hidden">
+    <div class="card">
+      <h3>📚 КАТАЛОГ · KATALOG</h3>
+      <div class="cat-tabs" id="cat-tabs"></div>
+      <div class="cat-chips" id="cat-chips"></div>
+      <div class="cat-grid" id="cat-grid"></div>
+      <div class="hint" style="font-size:12px;text-align:center;margin-top:12px" id="cat-note"></div>
+    </div>
+  </div>
+  <!-- КАТАЛОГ — руководитель: скрыть / удалить фото, настроить теги -->
+  <div id="view-catalog-admin" class="hidden">
+    <div class="card"><h3 id="cadm-h"></h3><div class="hint" id="cadm-hint" style="margin-bottom:8px"></div><div id="cadm-list"></div></div>
+    <div class="card"><h3 id="cadm-ht"></h3><div class="hint" id="cadm-th" style="margin-bottom:10px"></div>
+      <div id="cadm-tags"></div>
+      <button class="btn btn-soft" id="cadm-add" style="width:100%;margin-top:6px"></button>
+      <button class="btn btn-main" id="cadm-save" style="width:100%;margin-top:8px"></button></div>
   </div>
 
   <!-- КВИТАНЦИИ О ДОСТАВКЕ (клиент — свои; сотрудник — добавить и последние) -->
@@ -4631,6 +4727,75 @@ async function action(path, body) {
 }
 
 /* ---------- экраны ---------- */
+/* ===== КАТАЛОГ: витрина Silver / Bronza (showcase.py). Клиенты листают, руководитель скрывает фото и ведёт теги ===== */
+const CG_T = {
+  ru: {sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
+  uz: {sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
+};
+const cgS = k => ((CG_T[meLang()] || CG_T.ru)[k] || CG_T.ru[k] || k);
+const cgMoney = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " so'm";
+let cgData = null, cgTier = null, cgTag = "all", cgAdmTags = [], cgOpenedOnce = false;
+
+/* Ссылка из закреплённого поста (?open=catalog) — сразу в каталог; только при первом открытии */
+function cgStartNow() {
+  if (cgOpenedOnce) return "client";
+  cgOpenedOnce = true;
+  return new URLSearchParams(location.search).get("open") === "catalog" ? "catalog" : "client";
+}
+function cgLabels() {
+  $("cadm-h").textContent = cgS("adm_h");
+  $("cadm-hint").textContent = cgS("adm_hint");
+  $("cadm-ht").textContent = cgS("tags_t");
+  $("cadm-th").textContent = cgS("tags_h");
+  $("cadm-add").textContent = cgS("add_tag");
+  $("cadm-save").textContent = cgS("save_tags");
+}
+async function loadCatalog() {
+  try { cgData = await api("/api/catalog", {}); } catch (e) { toast(e.message); return; }
+  if (!cgTier) cgTier = (data && data.client && data.client.tier) || "silver";
+  renderCatalog();
+}
+function renderCatalog() {
+  if (!cgData) return;
+  $("cat-tabs").innerHTML = ["silver", "bronza"].map(t => `<button class="cat-tab${t === cgTier ? " on" : ""}" data-tier="${t}">${cgS(t)}</button>`).join("");
+  $("cat-tabs").querySelectorAll("[data-tier]").forEach(b => b.onclick = () => { cgTier = b.dataset.tier; cgTag = "all"; renderCatalog(); });
+  const chips = [{tag: "all", label: cgS("all")}].concat(cgData.tags.filter(t => t.tag !== "toplam"));
+  $("cat-chips").innerHTML = chips.map(t => `<button class="cat-chip${t.tag === cgTag ? " on" : ""}" data-tag="${esc(t.tag)}">${esc(t.label)}</button>`).join("");
+  $("cat-chips").querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { cgTag = b.dataset.tag; renderCatalog(); });
+  const items = (cgData.tiers[cgTier] || []).filter(it => cgTag === "all" || it.tags.includes(cgTag) || it.tags.includes("toplam"));
+  $("cat-grid").innerHTML = items.length
+    ? items.map(it => `<div class="cat-item"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}</div>`).join("")
+    : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
+  $("cat-note").textContent = cgS("note");
+}
+async function loadCatalogAdmin(withTags = true) {
+  let r; try { r = await api("/api/catalog_admin", {}); } catch (e) { toast(e.message); return; }
+  if (withTags) { cgAdmTags = r.tags.map(t => ({...t})); renderCgTags(); }
+  $("cadm-list").innerHTML = r.items.length ? r.items.map(it => `<div class="cat-row${it.hidden ? " off" : ""}">
+      <img src="${esc(it.url)}" alt=""><div style="flex:1;min-width:0"><b style="font-size:15px">${cgMoney(it.price)} · ${it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza"}</b>
+      <div class="hint" style="font-size:12px">${esc(it.tags.map(t => "#" + t).join(" ") || "—")}${it.hidden ? " · " + cgS("hidden") : ""}</div></div>
+      <button class="btn btn-soft" data-hide="${it.id}" data-h="${it.hidden ? 0 : 1}">${it.hidden ? cgS("show") : cgS("hide")}</button>
+      <button class="btn btn-soft" data-del="${it.id}">${cgS("del")}</button></div>`).join("") : `<div class="empty">${cgS("adm_none")}</div>`;
+  $("cadm-list").querySelectorAll("[data-hide]").forEach(b => b.onclick = () => cgAction({id: +b.dataset.hide, hidden: b.dataset.h === "1"}));
+  $("cadm-list").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { if (confirm(cgS("del_q"))) cgAction({id: +b.dataset.del, delete: true}); });
+}
+async function cgAction(body) {
+  try { const r = await api("/api/catalog_item", body); toast(r.msg); } catch (e) { toast(e.message); }
+  loadCatalogAdmin(false);
+}
+function renderCgTags() {
+  $("cadm-tags").innerHTML = cgAdmTags.map((t, i) => `<div class="cat-tagrow"><input data-k="${i}" data-f="tag" value="${esc(t.tag)}" placeholder="${cgS("tag_ph")}"><input data-k="${i}" data-f="label" value="${esc(t.label)}" placeholder="${cgS("label_ph")}"><button class="btn btn-soft" data-rm="${i}">✕</button></div>`).join("");
+  $("cadm-tags").querySelectorAll("input").forEach(inp => inp.oninput = () => { cgAdmTags[+inp.dataset.k][inp.dataset.f] = inp.value; });
+  $("cadm-tags").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { cgAdmTags.splice(+b.dataset.rm, 1); renderCgTags(); });
+}
+$("cadm-add").onclick = () => { cgAdmTags.push({tag: "", label: ""}); renderCgTags(); };
+$("cadm-save").onclick = async () => {
+  try { const r = await api("/api/catalog_tags", {tags: cgAdmTags}); cgAdmTags = r.tags.map(t => ({...t})); renderCgTags(); toast(r.msg); }
+  catch (e) { toast(e.message); }
+};
+$("cl-catalog").onclick = () => show("catalog");
+$("go-catalog-me").onclick = () => show("catalog-admin");
+
 const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
                   projects: "team", project: "projects", posting: "team", earn: "me", "earn-admin": "team", msgr: "team", appsec: "team"};  // страница → куда ведёт «назад»
 /* Разделы, скрытые руководителем в приложении RADI Team (в Telegram-боте видно всё) */
@@ -4651,9 +4816,11 @@ function show(v, refresh = false) {
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
   teamRender(v);
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  if (v === "catalog") { SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
+  if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
@@ -6243,7 +6410,7 @@ async function load(fresh = false, cached = null) {
     if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
-    if (data.is_client) { renderClient(); if (view !== "receipts") show("client"); hideSplash(true); return; }
+    if (data.is_client) { renderClient(); if (view !== "receipts") show(cgStartNow()); hideSplash(true); return; }
     const sig = JSON.stringify(d);
     if (!ERP_APP) {
       if (!cached && sig === teamSig) { hideSplash(); return; }  // ничего не изменилось — экран не трогаем
@@ -6266,6 +6433,7 @@ async function load(fresh = false, cached = null) {
     if (!data.invest_enabled) investSoon();
     SUBPAGES.invest = data.is_employee ? "me" : "team";
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
+    $("go-catalog-me").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
     if (ERP_APP && !data.shop_access) { show("shop"); $("view-shop").classList.add("hidden"); $("shop-nav").classList.add("hidden");
@@ -6443,6 +6611,7 @@ function renderClient() {
   $("cl-silver").querySelector(".su-cta").textContent = c.upgrade_soon ? ct("soon_pill") : ct("su_cta");
   $("cl-rc-staff").classList.toggle("hidden", !c.staff);
   document.querySelectorAll("#view-client [data-sx]").forEach(el => el.textContent = sx(el.dataset.sx));
+  $("cl-catalog-s").textContent = cgS("sub");
   $("cl-receipts-s").textContent = c.receipts ? `${c.receipts} ${ct("rc_n")}` : ct("rc_sub");
   $("cl-channel").classList.toggle("hidden", !c.channel);
   $("cl-channel-t").textContent = (c.channel || "").replace(/^[^\p{L}]+/u, "");
