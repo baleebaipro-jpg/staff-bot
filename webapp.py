@@ -481,7 +481,10 @@ def api_catalog(uid, data):
         tiers = showcase.tiers_for(core.tier_of(core.get_client(uid) or {}))
     else:
         tiers = showcase.TIERS
-    return jsonify(ok=True, tiers=showcase.public_items(tiers), tags=showcase.get_tags(), allowed=list(tiers))
+    # ссылка на оплату Silver — только Bronza (для строки «Silver — ******»)
+    upgrade_url = getattr(config, "SILVER_UPGRADE_URL", "") if (g.via == "client" and "bronza" in tiers) else ""
+    return jsonify(ok=True, tiers=showcase.public_items(tiers), tags=showcase.get_tags(),
+                   allowed=list(tiers), upgrade_url=upgrade_url)
 
 
 @app.post("/api/catalog_admin")
@@ -3380,6 +3383,7 @@ PAGE = r"""<!doctype html>
   .cat-item{cursor:pointer}
   .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
   .ci-bar .btn:disabled{opacity:.4}
+  .cat-up{display:block;margin:8px 9px 2px;padding:6px 10px;border-radius:999px;border:1px dashed rgba(167,139,250,.75);background:transparent;color:#c4b5fd;font-size:12.5px;font-weight:600;text-align:center}
   /* ===== RADI Team: шрифт как в RADI ERP (docs/ERP.md, «Шрифт ERP») — Inter с оптическим размером, меньше жирного, цифры ровно в суммах ===== */
   body.team-ui, body.team-ui button, body.team-ui input, body.team-ui select, body.team-ui textarea {
     font-family: "Inter ERP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
@@ -4278,6 +4282,7 @@ PAGE = r"""<!doctype html>
   <div id="view-catalog-item" class="hidden">
     <div class="card" style="padding:0;overflow:hidden"><img id="ci-img" alt="" style="width:100%;max-height:62vh;object-fit:contain;display:block;background:rgba(127,127,127,.12)"></div>
     <div class="card"><b id="ci-price" style="font-size:24px;display:block"></b><div class="hint" id="ci-tier" style="font-size:13px;margin-top:4px"></div></div>
+    <div class="card hidden" id="ci-up" style="padding:12px"><button class="cat-up" style="margin:0;width:100%"></button></div>
     <div class="card"><b id="ci-title" style="font-size:17px;line-height:1.35;display:block"></b><div class="cat-chips" id="ci-tags" style="margin:10px 0 0"></div></div>
     <div style="height:96px"></div>
     <div class="ci-bar"><button class="btn btn-main" id="ci-open" style="width:100%"></button><div class="hint" id="ci-hint" style="text-align:center;font-size:12px;margin-top:6px"></div></div>
@@ -4745,13 +4750,18 @@ async function action(path, body) {
 /* ---------- экраны ---------- */
 /* ===== КАТАЛОГ: витрина Silver / Bronza (showcase.py). Клиенты листают, руководитель скрывает фото и ведёт теги ===== */
 const CG_T = {
-  ru: {open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
-  uz: {open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
+  ru: {silver_mask: "Silver — ****** so'm", open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
+  uz: {silver_mask: "Silver — ****** so'm", open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
 };
 const cgS = k => ((CG_T[meLang()] || CG_T.ru)[k] || CG_T.ru[k] || k);
 const cgMoney = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " so'm";
 let cgData = null, cgTier = null, cgTag = "all", cgAdmTags = [], cgOpenedOnce = false;
-let cgAllowed = ["silver", "bronza"], cgCur = null;
+let cgAllowed = ["silver", "bronza"], cgCur = null, cgUpgradeUrl = "";
+/* Строка «Silver — ******» у Bronza: цену Silver сервер не отдаёт, по нажатию — бот оплаты Silver */
+function cgUpgrade() {
+  if (!cgUpgradeUrl) return;
+  if (typeof tg.openTelegramLink === "function") tg.openTelegramLink(cgUpgradeUrl); else window.open(cgUpgradeUrl, "_blank");
+}
 
 /* Ссылка из закреплённого поста (?open=catalog) — сразу в каталог; только при первом открытии */
 function cgStartNow() {
@@ -4771,6 +4781,7 @@ async function loadCatalog() {
   try { cgData = await api("/api/catalog", {}); } catch (e) { toast(e.message); return; }
   cgAllowed = cgData.allowed || ["silver", "bronza"];  // клиент — один свой раздел, сотрудник — оба
   if (!cgAllowed.includes(cgTier)) cgTier = cgAllowed[0];
+  cgUpgradeUrl = cgData.upgrade_url || "";
   renderCatalog();
 }
 function renderCatalog() {
@@ -4782,12 +4793,13 @@ function renderCatalog() {
   $("cat-chips").querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { cgTag = b.dataset.tag; renderCatalog(); });
   const items = (cgData.tiers[cgTier] || []).filter(it => cgTag === "all" || it.tags.includes(cgTag) || it.tags.includes("toplam"));
   $("cat-grid").innerHTML = items.length
-    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}</div>`).join("")
+    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt=""><b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${it.upgrade && cgUpgradeUrl ? `<button class="cat-up" data-up>${cgS("silver_mask")}</button>` : ""}</div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
   $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
     cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
     show("catalog-item");
   });
+  $("cat-grid").querySelectorAll("[data-up]").forEach(el => el.onclick = e => { e.stopPropagation(); cgUpgrade(); });
   $("cat-note").textContent = cgS("note");
 }
 /* Карточка товара: кнопка открывает пост в Telegram (без ссылки — пояснение) */
@@ -4803,6 +4815,10 @@ function renderCatalogItem() {
   btn.textContent = cgS("open_post");
   btn.disabled = !it.link;
   $("ci-hint").textContent = it.link ? cgS("open_hint") : cgS("no_post");
+  const up = $("ci-up");
+  up.classList.toggle("hidden", !(it.upgrade && cgUpgradeUrl));
+  up.querySelector("button").textContent = cgS("silver_mask");
+  up.querySelector("button").onclick = cgUpgrade;
   btn.onclick = () => {
     if (!it.link) return;
     if (typeof tg.openTelegramLink === "function") tg.openTelegramLink(it.link); else window.open(it.link, "_blank");

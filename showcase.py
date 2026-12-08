@@ -38,6 +38,8 @@ def _init() -> None:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(showcase_items)").fetchall()}
         if "post_link" not in cols:  # миграция: ссылка на пост в Telegram
             c.execute("ALTER TABLE showcase_items ADD COLUMN post_link TEXT")
+        if "has_other" not in cols:  # миграция: у альбома есть цена Silver (для строки «Silver — ******» у Bronza)
+            c.execute("ALTER TABLE showcase_items ADD COLUMN has_other INTEGER DEFAULT 0")
         c.execute("CREATE INDEX IF NOT EXISTS showcase_items_tier ON showcase_items(tier, hidden)")
 
 
@@ -111,8 +113,9 @@ def _clean_title(caption: str) -> str:
     return " ".join(ln for ln in lines if ln)[:120]
 
 
-async def save_album(bot, tier: str, price: int, caption: str, items) -> list:
+async def save_album(bot, tier: str, price: int, caption: str, items, has_other: bool = False) -> list:
     """Сохранить фото альбома в витрину (tier = silver | bronza). items — (kind, file_id).
+    has_other — у альбома есть цена другого раздела (для Bronza: строка «Silver — ******»).
     → id сохранённых строк (ссылку на пост допишет set_link). Ошибки не мешают пересылке в группы."""
     if tier not in TIERS or not price:
         return []
@@ -129,9 +132,10 @@ async def save_album(bot, tier: str, price: int, caption: str, items) -> list:
             tg_file = await bot.get_file(file_id)
             await tg_file.download_to_drive(path)
             with core.db() as c:
-                cur = c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at) "
-                                "VALUES(?, ?, ?, ?, ?, 0, ?)",
-                                (token, tier, int(price), title, ",".join(tags), core.now().strftime(core.FMT)))
+                cur = c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at, has_other) "
+                                "VALUES(?, ?, ?, ?, ?, 0, ?, ?)",
+                                (token, tier, int(price), title, ",".join(tags), core.now().strftime(core.FMT),
+                                 int(bool(has_other))))
                 ids.append(cur.lastrowid)
         except Exception:
             logging.exception("Каталог: не удалось сохранить фото (%s)", tier)
@@ -153,7 +157,9 @@ def set_link(ids, link) -> None:
 def _row(r, admin: bool = False) -> dict:
     d = {"id": r["id"], "url": f"/catalog/{r['token']}.jpg", "price": r["price"],
          "title": r["title"] or "", "tags": [t for t in (r["tags"] or "").split(",") if t],
-         "tier": r["tier"], "link": r["post_link"] or ""}
+         "tier": r["tier"], "link": r["post_link"] or "",
+         # у Bronza — строка «Silver — ******» (саму цену Silver сервер не отдаёт)
+         "upgrade": bool(r["has_other"]) and r["tier"] == "bronza"}
     if admin:
         d.update(hidden=bool(r["hidden"]), date=(r["created_at"] or "")[:16])
     return d

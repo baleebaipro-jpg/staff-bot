@@ -207,7 +207,9 @@ async def _send(album, context):
     item_ids = {}
     for name, price in prices.items():
         try:
-            item_ids[name] = await showcase.save_album(context.bot, name, price, all_captions, items)
+            item_ids[name] = await showcase.save_album(
+                context.bot, name, price, all_captions, items,
+                has_other=(name == "bronza" and "silver" in prices))
         except Exception:
             logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
             item_ids[name] = []
