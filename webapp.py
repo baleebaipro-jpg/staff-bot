@@ -3407,6 +3407,7 @@ PAGE = r"""<!doctype html>
   .cat-tagrow input{flex:1;min-width:0}
   .cat-item{cursor:pointer;position:relative}
   .cat-stk{position:absolute!important;top:8px;right:8px;margin:0!important;z-index:2}
+  .cat-item .stk{font-size:10px!important;min-width:72px;text-align:center;padding:2px 5px!important;letter-spacing:.6px}
   .prow{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px 0;white-space:nowrap}
   .prow b{padding:0!important}
   .sv-row{padding-bottom:9px;margin-top:auto}
@@ -4880,7 +4881,7 @@ function renderCatalog() {
     return `<div class="prow sv-row"><span class="sv-amt"><span class="sv-blur">••••</span> so'm</span><span class="stk stk-s">🔒 Silver</span></div>`;
   };
   $("cat-grid").innerHTML = items.length
-    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt="">${it.tier === "bronza" ? '<span class="stk stk-b cat-stk">🥉 Bronza</span>' : ""}${it.test ? '<span class="cat-test">ТЕСТ</span>' : ""}<b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${upLine(it)}</div>`).join("")
+    ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt="">${it.tier === "bronza" ? '<span class="stk stk-b cat-stk">🥉 Bronza</span>' : it.tier === "silver" ? '<span class="stk stk-s cat-stk">🥈 Silver</span>' : ""}${it.test ? '<span class="cat-test">ТЕСТ</span>' : ""}<b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${upLine(it)}</div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
   $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
     cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
