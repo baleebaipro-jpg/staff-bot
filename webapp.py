@@ -3413,7 +3413,10 @@ PAGE = r"""<!doctype html>
   .sv-amt{display:inline!important;padding:0!important;font-size:15px;font-weight:700;letter-spacing:.5px;opacity:.95}
   .sv-blur{display:inline-block!important;padding:0!important;filter:blur(4px);user-select:none;opacity:1}
   .stk{display:inline-block!important;padding:2px 5px!important;border-radius:5px;font-size:9px;font-weight:800;letter-spacing:.6px;color:#16131f;white-space:nowrap;flex:none}
-  .stk-s{background:linear-gradient(135deg,#f5f5f7,#b8bcc6 55%,#e8eaf0)}
+  .stk-s{background:linear-gradient(135deg,#f5f5f7,#b8bcc6 55%,#e8eaf0);position:relative;overflow:hidden}
+  .stk-s::after{content:"";position:absolute;top:0;left:0;width:45%;height:100%;pointer-events:none;background:linear-gradient(100deg,transparent,rgba(255,255,255,.9),transparent);transform:translateX(-120%) skewX(-12deg);animation:stkShine 2.8s ease-in-out infinite}
+  @keyframes stkShine { 0% { transform: translateX(-120%) skewX(-12deg); } 60%, 100% { transform: translateX(320%) skewX(-12deg); } }
+  @media (prefers-reduced-motion: reduce) { .stk-s::after { animation: none; display: none; } }
   .stk-b{background:linear-gradient(135deg,#f3d2a6,#c58a4a 55%,#e9b98a);color:#2a1606}
   .cat-test{position:absolute;top:8px;left:8px;background:#f59e0b;color:#111;font-size:11px;font-weight:700;padding:3px 7px;border-radius:7px;letter-spacing:.3px}
   .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
