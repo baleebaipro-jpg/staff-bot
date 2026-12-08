@@ -216,6 +216,10 @@ async def _send(album, context):
             item_ids[name] = []
     if is_test:  # слово Test в подписи: тестовый альбом только в каталог руководителю, в группы не шлём
         logging.info("Тестовый альбом (слово Test): только в каталоге, в группы не отправлен")
+        try:
+            await album["first"].set_reaction("❤️")  # тестовые отмечаем ❤️, обычные — 👍
+        except Exception:
+            pass
         return
     sent, scheduled = [], []
     for name in prices:

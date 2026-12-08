@@ -3392,6 +3392,8 @@ PAGE = r"""<!doctype html>
   .cat-tab.on{background:linear-gradient(150deg,#a78bfa,#7c3aed);color:#fff;border-color:transparent}
   .cat-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
   .cat-chip{padding:6px 12px;border-radius:999px;border:1px solid rgba(127,127,127,.3);background:var(--card2);font-size:13px}
+  .cat-size{font-family:inherit;color:inherit;cursor:pointer;min-width:46px;font-weight:600}
+  .cat-size.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
   .cat-chip.on{background:var(--ea,#7c3aed);color:#fff;border-color:transparent}
   .cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .cat-item{background:var(--card2);border-radius:14px;overflow:hidden;padding-bottom:8px}
@@ -4349,6 +4351,7 @@ PAGE = r"""<!doctype html>
     <div class="card"><b id="ci-price" style="font-size:24px;display:block"></b><div class="hint" id="ci-tier" style="font-size:13px;margin-top:4px"></div></div>
     <div class="card hidden" id="ci-up" style="padding:12px"><button class="cat-up" style="margin:0;width:100%"></button></div>
     <div class="card"><b id="ci-title" style="font-size:17px;line-height:1.35;display:block"></b><div class="cat-chips" id="ci-tags" style="margin:10px 0 0"></div></div>
+    <div class="card hidden" id="ci-sizes-card"><div class="hint" id="ci-sizes-h" style="font-size:12.5px;margin-bottom:10px"></div><div class="cat-chips" id="ci-sizes" style="margin:0"></div></div>
     <div style="height:96px"></div>
     <div class="ci-bar"><button class="btn btn-main" id="ci-open" style="width:100%"></button><div class="hint" id="ci-hint" style="text-align:center;font-size:12px;margin-top:6px"></div></div>
   </div>
@@ -4815,8 +4818,8 @@ async function action(path, body) {
 /* ---------- экраны ---------- */
 /* ===== КАТАЛОГ: витрина Silver / Bronza (showcase.py). Клиенты листают, руководитель скрывает фото и ведёт теги ===== */
 const CG_T = {
-  ru: {silver_mask: "Silver — ****** so'm", open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто"},
-  uz: {silver_mask: "Silver — ****** so'm", open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan"},
+  ru: {silver_mask: "Silver — ****** so'm", open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто", size_h: "Размер"},
+  uz: {silver_mask: "Silver — ****** so'm", open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan", size_h: "O'lcham"},
 };
 const cgS = k => ((CG_T[meLang()] || CG_T.ru)[k] || CG_T.ru[k] || k);
 const cgMoney = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " so'm";
@@ -4877,6 +4880,17 @@ function renderCatalogItem() {
   $("ci-tier").textContent = (it.tier === "silver" ? "🥈 Silver" : "🥉 Bronza") + (it.test ? " · ТЕСТ" : "");
   $("ci-title").textContent = it.title || "";
   $("ci-tags").innerHTML = it.tags.filter(t => t !== "toplam").map(t => `<span class="cat-chip">#${esc(t)}</span>`).join("");
+  // Размеры из подписи (razmer 16 17 18) — кнопки выбора; выбор только показывает, заказ не оформляет
+  const sizes = it.sizes || [];
+  const szBox = $("ci-sizes");
+  szBox.innerHTML = sizes.map(s => `<button type="button" class="cat-chip cat-size" data-sz="${esc(s)}">${esc(s)}</button>`).join("");
+  szBox.querySelectorAll("[data-sz]").forEach(b => b.onclick = () => {
+    const on = b.classList.contains("on");
+    szBox.querySelectorAll("[data-sz]").forEach(x => x.classList.remove("on"));
+    if (!on) b.classList.add("on");
+  });
+  $("ci-sizes-h").textContent = cgS("size_h");
+  $("ci-sizes-card").classList.toggle("hidden", !sizes.length);
   const btn = $("ci-open");
   btn.textContent = cgS("open_post");
   btn.disabled = !it.link;
