@@ -42,6 +42,8 @@ def _init() -> None:
             c.execute("ALTER TABLE showcase_items ADD COLUMN has_other INTEGER DEFAULT 0")
         if "is_test" not in cols:  # миграция: тестовый альбом (слово Test в подписи) — только руководителю
             c.execute("ALTER TABLE showcase_items ADD COLUMN is_test INTEGER DEFAULT 0")
+        if "sizes" not in cols:  # миграция: размеры из подписи («razmer 16 17 18») — кнопки в карточке
+            c.execute("ALTER TABLE showcase_items ADD COLUMN sizes TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS showcase_items_tier ON showcase_items(tier, hidden)")
 
 
@@ -105,9 +107,29 @@ def photo_path(token: str):
     return p if os.path.exists(p) else None
 
 
+SIZE_LINE_RE = re.compile(r"^[ \t]*(?:razmer\w*|размер\w*|o['’`]?lcham\w*|size\w*)[ \t]*[:\-–—]?[ \t]*(.*)$",
+                          re.IGNORECASE | re.MULTILINE)
+MAX_SIZES = 12
+
+
+def parse_sizes(caption: str) -> list:
+    """Размеры из строки подписи, которая начинается со слова razmer / размер / size:
+    «razmer 16 17 18» или «Размеры: S M L XL». Строки «Uzuk razmerli» не трогаем (слово не в начале)."""
+    found = []
+    for m in SIZE_LINE_RE.finditer(caption or ""):
+        rest = re.sub(r"#\w+", " ", m.group(1))  # теги и цены в той же строке не считаем размерами
+        rest = re.sub(r"\b(silver|bronz\w*)\b[\s\d.,']*", " ", rest, flags=re.IGNORECASE)
+        for raw in re.split(r"[\s,/;]+", rest):
+            val = raw.strip(".")
+            if val and re.fullmatch(r"[\w.]{1,8}", val) and val not in found:
+                found.append(val)
+    return found[:MAX_SIZES]
+
+
 def _clean_title(caption: str) -> str:
-    """Заголовок для карточки: без цен и без тегов."""
-    text = re.sub(r"#\w+", " ", caption or "")
+    """Заголовок для карточки: без цен, тегов и строки с размерами."""
+    text = SIZE_LINE_RE.sub(" ", caption or "")
+    text = re.sub(r"#\w+", " ", text)
     text = TEST_RE.sub(" ", text)
     text = re.sub(r"\b(silver|bronz\w*|силвер\w*|сильвер\w*|серебро|kumush|бронз\w*)\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\d[\d\s.,']*\d|\d", " ", text)
@@ -133,6 +155,7 @@ async def save_album(bot, tier: str, price: int, caption: str, items, has_other:
         return []
     title = _clean_title(caption)
     tags = tags_in(caption)
+    sizes = ",".join(parse_sizes(caption))
     if test:
         has_other = False  # у теста нет строки Silver для Bronza
     os.makedirs(DIR, exist_ok=True)
@@ -147,9 +170,9 @@ async def save_album(bot, tier: str, price: int, caption: str, items, has_other:
             await tg_file.download_to_drive(path)
             with core.db() as c:
                 cur = c.execute("INSERT INTO showcase_items(token, tier, price, title, tags, hidden, created_at, "
-                                "has_other, is_test) VALUES(?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                                "has_other, is_test, sizes) VALUES(?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
                                 (token, tier, int(price), title, ",".join(tags), core.now().strftime(core.FMT),
-                                 int(bool(has_other)), int(bool(test))))
+                                 int(bool(has_other)), int(bool(test)), sizes))
                 ids.append(cur.lastrowid)
         except Exception:
             logging.exception("Каталог: не удалось сохранить фото (%s)", tier)
@@ -172,6 +195,7 @@ def _row(r, admin: bool = False) -> dict:
     d = {"id": r["id"], "url": f"/catalog/{r['token']}.jpg", "price": r["price"],
          "title": r["title"] or "", "tags": [t for t in (r["tags"] or "").split(",") if t],
          "tier": r["tier"], "link": r["post_link"] or "", "test": bool(r["is_test"]),
+         "sizes": [s for s in (r["sizes"] or "").split(",") if s],
          # у Bronza — строка «Silver — ******» (саму цену Silver сервер не отдаёт)
          "upgrade": bool(r["has_other"]) and r["tier"] == "bronza"}
     if admin:
