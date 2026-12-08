@@ -3406,6 +3406,10 @@ PAGE = r"""<!doctype html>
   .cat-tagrow{display:flex;gap:6px;margin-bottom:6px}
   .cat-tagrow input{flex:1;min-width:0}
   .cat-item{cursor:pointer;position:relative}
+  .cat-soon{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:190px;padding:14px 10px;border:1px dashed rgba(167,139,250,.6);background:radial-gradient(circle at 30% 15%,rgba(124,58,237,.45),transparent 60%),radial-gradient(circle at 80% 90%,rgba(245,158,11,.22),transparent 55%),linear-gradient(160deg,#1e1b4b,#0b0a18)}
+  .cat-soon .cs-ic{font-size:36px;filter:drop-shadow(0 0 12px rgba(167,139,250,.8))}
+  .cat-soon b{padding:10px 0 0;font-size:17px;background:linear-gradient(90deg,#c4b5fd,#fde68a);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .cat-soon span{padding:6px 0 0;font-size:12px;opacity:.85;line-height:1.35}
   .cat-test{position:absolute;top:8px;left:8px;background:#f59e0b;color:#111;font-size:11px;font-weight:700;padding:3px 7px;border-radius:7px;letter-spacing:.3px}
   .ci-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:rgba(12,10,24,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
   .ci-bar .btn:disabled{opacity:.4}
@@ -4818,8 +4822,8 @@ async function action(path, body) {
 /* ---------- экраны ---------- */
 /* ===== КАТАЛОГ: витрина Silver / Bronza (showcase.py). Клиенты листают, руководитель скрывает фото и ведёт теги ===== */
 const CG_T = {
-  ru: {silver_mask: "Silver — ****** so'm", open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто", size_h: "Размер"},
-  uz: {silver_mask: "Silver — ****** so'm", open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan", size_h: "O'lcham"},
+  ru: {silver_mask: "Silver — ****** so'm", open_post: "Открыть пост в Telegram", open_hint: "Откроется пост с этим фото и ценой", no_post: "Пост пока не опубликован", sub: "Silver и Bronza · фото с ценами", all: "Все", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "В этом разделе пока нет фото", note: "Цены в so'm · фото добавляются автоматически", adm_h: "Товары", adm_hint: "Фото приходят сами из постов фотографа с ценами. Здесь можно скрыть или удалить.", adm_none: "Пока нет фото", hide: "👁 Скрыть", show: "Показать", del: "🗑", del_q: "Удалить фото из каталога?", tags_t: "Настройки · теги", tags_h: "Тег пишется в подписи фото, например #soat. #Toplam — общий, виден во всех разделах.", tag_ph: "тег, например soat", label_ph: "название", add_tag: "+ Тег", save_tags: "Сохранить теги", hidden: "скрыто", size_h: "Размер", soon_t: "Silver — скоро", soon_s: "Новые изделия и цены откроем первыми ✨"},
+  uz: {silver_mask: "Silver — ****** so'm", open_post: "Telegram'da postni ochish", open_hint: "Shu rasm va narxli post ochiladi", no_post: "Post hali chop etilmagan", sub: "Silver va Bronza · narxli rasmlar", all: "Hammasi", silver: "🥈 Silver", bronza: "🥉 Bronza", empty: "Bu bo'limda hozircha rasm yo'q", note: "Narxlar so'mda · rasmlar avtomatik qo'shiladi", adm_h: "Mahsulotlar", adm_hint: "Rasmlar fotografning narxli postlaridan o'zi keladi. Bu yerda yashirish yoki o'chirish mumkin.", adm_none: "Hozircha rasm yo'q", hide: "👁 Yashirish", show: "Ko'rsatish", del: "🗑", del_q: "Rasm katalogdan o'chirilsinmi?", tags_t: "Sozlamalar · teglar", tags_h: "Teg rasm izohiga yoziladi, masalan #soat. #Toplam — umumiy, barcha bo'limlarda ko'rinadi.", tag_ph: "teg, masalan soat", label_ph: "nomi", add_tag: "+ Teg", save_tags: "Teglarni saqlash", hidden: "yashirilgan", size_h: "O'lcham", soon_t: "Silver — tez orada", soon_s: "Yangi buyumlar va narxlarni birinchi bo'lib ochamiz ✨"},
 };
 const cgS = k => ((CG_T[meLang()] || CG_T.ru)[k] || CG_T.ru[k] || k);
 const cgMoney = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " so'm";
@@ -4861,9 +4865,12 @@ function renderCatalog() {
   $("cat-chips").innerHTML = chips.map(t => `<button class="cat-chip${t.tag === cgTag ? " on" : ""}" data-tag="${esc(t.tag)}">${esc(t.label)}</button>`).join("");
   $("cat-chips").querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { cgTag = b.dataset.tag; renderCatalog(); });
   const items = (cgData.tiers[cgTier] || []).filter(it => cgTag === "all" || it.tags.includes(cgTag) || it.tags.includes("toplam"));
-  $("cat-grid").innerHTML = items.length
+  // Bronza-клиент: первой карточкой — загадка «Silver — скоро» (без фото и цены, не кликается)
+  const teaser = cgTier === "bronza" && cgAllowed.length === 1 && cgTag === "all"
+    ? `<div class="cat-item cat-soon"><div class="cs-ic">💎</div><b>${cgS("soon_t")}</b><span>${cgS("soon_s")}</span></div>` : "";
+  $("cat-grid").innerHTML = teaser + (items.length
     ? items.map(it => `<div class="cat-item" data-id="${it.id}"><img loading="lazy" src="${esc(it.url)}" alt="">${it.test ? '<span class="cat-test">ТЕСТ</span>' : ""}<b>${cgMoney(it.price)}</b>${it.title ? `<span>${esc(it.title)}</span>` : ""}${it.upgrade && cgUpgradeUrl ? `<button class="cat-up" data-up>${cgS("silver_mask")}</button>` : ""}</div>`).join("")
-    : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`;
+    : (teaser ? "" : `<div class="empty" style="grid-column:1/-1">${cgS("empty")}</div>`));
   $("cat-grid").querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
     cgCur = items.find(x => String(x.id) === el.dataset.id) || null;
     show("catalog-item");
