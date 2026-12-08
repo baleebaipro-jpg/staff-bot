@@ -649,7 +649,7 @@ def me_data(uid: int, main: bool = False) -> dict:
         import managers
         ct = managers.contact(mid)
         res["manager"] = {"name": ct["name"], "role": (core.employee(mid) or {}).get("role") or "",
-                          "url": f"https://t.me/{ct['username']}" if ct["username"] else f"tg://user?id={mid}"}
+                          "url": ct.get("url") or (f"https://t.me/{ct['username']}" if ct["username"] else f"tg://user?id={mid}")}
     res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return res
 

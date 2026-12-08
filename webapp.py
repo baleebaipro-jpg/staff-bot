@@ -803,8 +803,11 @@ def api_me(uid, data):
         res["pins"] = core.pins_of(uid)  # что закреплено у этого руководителя (сотрудники, задачи, проекты)
         res["team_leads"] = {str(k): v for k, v in core.team_leads().items()}
         bl = sellers.links()
+        import managers
+        mlinks = managers.all_links()  # «🔗 Ссылка для клиентов» (кнопка «Мой менеджер» в XUPING Bonus)
         for e in res["team"]:
             e["ava_v"] = ava_version(e["id"])
+            e["client_link"] = mlinks.get(e["id"], "")
             e["billz"] = [n for n, u in bl.items() if u == e["id"]]  # как он записан продавцом в BILLZ
     return jsonify(res)
 
@@ -1787,6 +1790,15 @@ def api_emp_role(uid, data):
         ok, msg = core.edit_roles(str(data.get("add") or ""), str(data.get("remove") or ""))
         return jsonify(ok=ok, msg=msg)
     ok, msg = core.set_role(int(data.get("user_id") or 0), str(data.get("role") or ""))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/emp_link")
+@need_user(admin=True)
+def api_emp_link(uid, data):
+    """Руководитель: ссылка менеджера для клиентов («👤 Мой менеджер» в XUPING Bonus)."""
+    import managers
+    ok, msg = managers.set_link(int(data.get("user_id") or 0), str(data.get("link") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -3699,6 +3711,47 @@ PAGE = r"""<!doctype html>
   .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
+  /* Транзакции как в BILLZ: карточки, панель продажи сбоку, итоги справа (компьютер) */
+  .txc { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin-bottom: 10px; cursor: pointer; border-radius: 20px;
+    background: var(--card); border: 1px solid var(--line); transition: transform .15s, background .2s, border-color .2s; }
+  .txc:active { transform: scale(.99); }
+  .txc.on { background: rgba(var(--ebr, 124,58,237),.1); border-color: rgba(var(--ebr, 124,58,237),.5); }
+  .txc-u { width: 52px; height: 52px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 13px; font-weight: 600;
+    background: var(--card2); color: var(--blue-t, #7c3aed); }
+  .txc-m { flex: 1; min-width: 0; }
+  .txc-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
+  .txc-row:first-child { margin-top: 0; align-items: flex-start; }
+  .txc-t { font-size: 14px; color: var(--hint); }
+  .txc-d { font-size: 14px; font-weight: 550; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .txc-r { text-align: right; min-width: 0; }
+  .txc-a { font-weight: 650; color: var(--blue-t, #7c3aed); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .txc-a.red { color: var(--red); } .txc-a.grn { color: var(--green); }
+  .txc-p { font-size: 13px; color: var(--hint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .txc-cl { border: 0; background: var(--card2); border-radius: 99px; padding: 6px 12px; font-size: 13px; font-weight: 550; color: var(--text);
+    min-width: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.txc-cl { color: var(--blue-t, #7c3aed); cursor: pointer; }
+  .txc-bn { border-radius: 99px; padding: 5px 11px; font-size: 12.5px; font-weight: 650; background: var(--blue, #7c3aed); color: #fff; white-space: nowrap; flex: none; }
+  .txc-bn.off { background: var(--card2); color: var(--hint); }
+  .txc .tot { margin-top: 10px; }
+  .tx-wrap { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 16px; align-items: start; }
+  .tx-sum { position: sticky; top: 12px; }
+  .tx-sum .card { margin-bottom: 12px; }
+  .ts-h { font-size: 13px; color: var(--hint); }
+  .ts-v { font-size: 22px; font-weight: 650; margin-top: 2px; color: var(--blue-t, #7c3aed); font-variant-numeric: tabular-nums; }
+  .ts-g { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); font-size: 12.5px; }
+  .ts-g b { display: block; font-weight: 600; color: var(--blue-t, #7c3aed); font-size: 13px; margin-top: 1px; }
+  #sd-ov { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.45); opacity: 0; transition: opacity .32s; }
+  #sd-ov.on { opacity: 1; }
+  #sd-pan { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); z-index: 61; background: var(--bg); overflow-y: auto;
+    padding: calc(20px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); border-radius: 28px 0 0 28px;
+    transform: translateX(104%); transition: transform .4s cubic-bezier(.2,.8,.2,1); box-shadow: -20px 0 60px rgba(0,0,0,.35); overscroll-behavior: contain; }
+  #sd-pan.on { transform: none; }
+  #sd-pan.drag { transition: none; }
+  @media (max-width: 700px) { #sd-pan { border-radius: 0; } }
+  .sd-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 16px; }
+  .sd-x { width: 40px; height: 40px; border-radius: 50%; background: var(--card2); font-size: 17px; flex: none; color: var(--text); }
+  .sd-acts { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 4px; }
+  .sd-acts .btn { padding: 14px 8px; }
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
@@ -5248,6 +5301,18 @@ function restSheet(e) {
     catch (err) { toast(err.message); }
   });
 }
+/* 🔗 Ссылка менеджера для клиентов (XUPING Bonus → «👤 Мой менеджер» → кнопка «Написать») */
+function linkSheet(e) {
+  invSheet(`<h3>🔗 Ссылка для клиентов — ${esc(e.name)}</h3>
+    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Клиенты Silver / Gold, у которых он личный менеджер, в боте XUPING Bonus
+      нажимают «👤 Мой менеджер» → «Написать» и попадают по этой ссылке. Вставьте @ник или ссылку t.me/…</div>
+    <input id="lk-in" maxlength="200" placeholder="@xuping_manager или https://t.me/…" value="${esc(e.client_link || "")}" autocomplete="off">
+    ${e.client_link ? `<button class="link" id="lk-clear" style="font-size:13px;margin:8px 0 0">Убрать ссылку</button>` : ""}
+    ${sheetBtns("Сохранить")}`);
+  $("is-cancel").onclick = invSheetClose;
+  if ($("lk-clear")) $("lk-clear").onclick = () => { invSheetClose(); action("/api/emp_link", {user_id: e.id, link: ""}); };
+  $("is-ok").onclick = () => { const link = $("lk-in").value; invSheetClose(); action("/api/emp_link", {user_id: e.id, link}); };
+}
 /* Должность сотрудника */
 const ROLE_IC = {"Менеджер по продажам": "💼", "Старший менеджер": "🎖", "Лидер менеджер": "👑", "Упаковщик": "📦", "Блогер": "🎥", "Фотограф": "📸", "Кассир": "🧾", "Админ": "🛡", "Курьер": "🚚"};
 const roleIc = r => ROLE_IC[r] || "👤";
@@ -5527,6 +5592,9 @@ function renderEmp() {
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
       <button class="kpi-row" id="ec-role2" style="width:100%;background:none;border:0;border-top:1px solid var(--line);margin-top:10px;color:inherit;cursor:pointer">
         <div class="tt" style="text-align:left">${roleIc(e.role)} Должность: <b>${esc(e.role)}</b></div><span class="link" style="font-size:13px">Изменить ›</span></button>
+      <button class="kpi-row" id="ec-link" style="width:100%;background:none;border:0;border-top:1px solid var(--line);color:inherit;cursor:pointer">
+        <div class="tt" style="text-align:left;min-width:0">🔗 Ссылка для клиентов: ${e.client_link ? `<b style="word-break:break-all">${esc(e.client_link.replace(/^https:\/\//, ""))}</b>` : `<span class="hint">не указана</span>`}</div>
+        <span class="link" style="font-size:13px;flex:none">${e.client_link ? "Изменить" : "Добавить"} ›</span></button>
       ${e.on_site_since ? `<button class="btn btn-soft" style="width:100%;margin-top:12px" id="ec-out">🚪 Закончить смену за сотрудника</button>` : ""}
       <div class="bar mini-bar" style="margin-top:12px"><div style="width:${pct}%"></div></div>
       <div class="hint" style="font-size:13px;margin-top:6px"><span class="rank-sm">${lvl.icon()}</span> ${esc(lvl.name)} · ${num(e.total_hours)} / ${num(data.goal)} ч</div></div>
@@ -5567,6 +5635,7 @@ function renderEmp() {
   bindKpiAdmin(e);
   bindPackAdmin(e);
   $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
+  $("ec-link").onclick = () => linkSheet(e);
   $("ec-team").onclick = () => teamSheet(e);
   document.querySelectorAll("#emp-body [data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; renderEmp(); window.scrollTo(0, 0); });
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
@@ -8186,29 +8255,56 @@ function txTable(list) {
       <td class="nw">${x.billz_order ? `<span class="tag" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.bonus_frozen && x.bonus_amount ? `<span class="tag">🧊 ${sm(x.bonus_amount)}</span>` : ""}</td></tr>
       ${String(shopOpenTx) === String(x.id) ? `<tr class="tbl-x"><td colspan="10">${txDetail(x)}</td></tr>` : ""}`).join("")}</tbody></table></div>`;
 }
+/* карточка продажи как в BILLZ: «N ед.», номер, дата | время, сумма, филиал, клиент (нажимается), кэшбек */
+const txDrawerOk = x => shopS.source !== "billz" && x.status !== "repay";
+function txCard(x) {
+  const net = x.amount - (x.discount || 0), units = x.units || (x.items || []).reduce((a, i) => a + (+i.qty || 0), 0) || 1;
+  const cls = x.status === "return" ? "red" : x.status === "repay" ? "grn" : "";
+  const title = x.status === "repay" ? "💳 Погашение долга · продажа №" + esc(String(x.sale_id)) : txType(x) + " #" + esc(String(x.id));
+  const tm = x.created_at && x.created_at.length >= 19 ? x.created_at.slice(11, 19) : x.time;
+  const cb = x.status === "repay" ? "" : x.loyalty_amount ? `<span class="txc-bn">+ ${sm(x.loyalty_amount)} UZS</span>`
+    : x.bonus_amount ? `<span class="txc-bn">${x.bonus_frozen ? "❄︎ " : ""}+ ${sm(x.bonus_amount)} UZS</span>` : `<span class="txc-bn off">Без кэшбека</span>`;
+  const nm = esc(x.client_name || x.client_phone || "");
+  const cl = !nm ? "<span></span>" : shopS.source !== "billz" && x.client_id ? `<button class="txc-cl" data-txcl="${x.client_id}">👤 ${nm}</button>` : `<span class="txc-cl">👤 ${nm}</span>`;
+  const open = String(shopOpenTx) === String(x.id);
+  return `<div class="txc${open ? " on" : ""}" data-tx="${esc(String(x.id))}"><div class="txc-u">${units} ед.</div><div class="txc-m">
+    <div class="txc-row"><div style="min-width:0"><div class="txc-t">${title}</div><div class="txc-d">${esc(x.date)} | ${esc(tm)}</div></div>
+      <div class="txc-r"><div class="txc-a ${cls}">${x.status === "return" ? "−" : ""}${sm(net)} UZS</div><div class="txc-p">${txDot(x)}${esc(x.point || "—")}</div></div></div>
+    <div class="txc-row">${cl}${x.billz_order ? `<span class="txc-bn off" title="Перенесено из BILLZ">BILLZ</span>` : ""}${cb}</div>
+    ${open && !txDrawerOk(x) ? txDetail(x) : ""}</div></div>`;
+}
+/* итоги справа (компьютер), как в BILLZ */
+function txSummary(list) {
+  const cnt = s => list.filter(x => x.status === s).length, pays = {};
+  list.forEach(x => { if (x.status === "exchange") return; (x.pays || []).forEach(p => { const k = ((p.icon || "") + " " + (p.title || "")).trim() || "—";
+    pays[k] = (pays[k] || 0) + (x.status === "return" ? -1 : 1) * (+p.amount || 0); }); });
+  const earn = list.reduce((a, x) => a + (x.status === "ok" ? (+x.loyalty_amount || 0) : 0), 0), spent = list.reduce((a, x) => a + (+x.points_spent || 0), 0);
+  const frz = list.reduce((a, x) => a + (x.status === "ok" && x.bonus_frozen ? (+x.bonus_amount || 0) : 0), 0);
+  return `<div class="tx-sum"><div class="card"><div class="ts-h">Транзакции</div><div class="ts-v">${list.length} шт</div>
+      <div class="ts-g"><div>Продажи<b>${cnt("ok")} шт</b></div><div>Возвраты<b>${cnt("return")} шт</b></div><div>Обмены<b>${cnt("exchange")} шт</b></div><div>Погашения долга<b>${cnt("repay")} шт</b></div></div></div>
+    <div class="card"><div class="ts-h">Сумма транзакций</div><div class="ts-v">${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</div>
+      ${Object.keys(pays).length ? `<div class="ts-g">${Object.entries(pays).map(([k, v]) => `<div>${esc(k)}<b>${sm(v)} UZS</b></div>`).join("")}</div>` : ""}</div>
+    <div class="card"><div class="ts-h">Баллы клиентов</div><div class="ts-v">${earn - spent < 0 ? "−" : "+"}${sm(Math.abs(earn - spent))} UZS</div>
+      <div class="ts-g"><div>Начислено<b>${sm(earn)} UZS</b></div><div>Потрачено<b>${sm(spent)} UZS</b></div>${frz ? `<div>❄︎ Заморожено<b>${sm(frz)} UZS</b></div>` : ""}</div></div></div>`;
+}
 function shopList() {
-  if (shopOpenTx && !isDesk() && shopS.source !== "billz") {
-    const sx = shopS.sales.find(x => String(x.id) === String(shopOpenTx));
-    if (sx && sx.status !== "repay") return saleView(sx);
-  }
   $("sh-title").textContent = "Транзакции";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = shopS.summary.count; head.onclick = null;
   const groups = {};
   shopS.sales.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
   $("shop-body").innerHTML = sourceSwitch("ts") + `<div class="card" style="padding:10px 12px"><input id="tx-q" placeholder="🔍 ID, клиент, продавец" value="${esc(shopQ)}" style="margin:0"></div>`
-    + pointChips("tp") + (Object.keys(groups).length && isDesk() ? `<div class="tx-date"><span>${shopS.sales.length} ${shopS.sales.length === 1 ? "операция" : "операций"}</span><span class="hint" style="font-size:13px">${sm(shopS.sales.reduce((a, x) => a + txNet(x), 0))} UZS</span></div>` + txTable(shopS.sales)
-    : Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + (x.status === "return" ? -(x.amount - (x.discount || 0)) : x.status === "exchange" ? 0 : x.net !== undefined ? x.net : x.amount - (x.discount || 0)), 0))}</span></div>
-    <div class="card" style="padding:4px 16px">${list.map(x => `<div class="tx" data-tx="${esc(String(x.id))}">
-      <div class="inv-top"><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : x.status === "repay" ? "color:var(--green)" : ""}">${x.status === "return" ? "Возврат" : x.status === "exchange" ? "Обмен" : x.status === "repay" ? "💳 Погашение долга" : "Продажа"} ${x.status === "repay" ? "· продажа №" + esc(String(x.sale_id)) + " от " + esc(x.sale_date.slice(0, 5)) : "#" + esc(String(x.id))}</span><span class="tx-a" style="${x.status === "return" ? "color:var(--red)" : ""}">${sm(x.amount - (x.discount || 0))} UZS</span></div>
-      <div class="inv-top" style="margin-top:6px"><b>${x.time}</b><span class="hint" style="font-size:13px"><span class="dot-c" style="background:${POINT_COLORS[(shopS.points.findIndex(p => p.id === x.point_id) + POINT_COLORS.length) % POINT_COLORS.length]}"></span>${esc(x.point || "—")}</span></div>
-      <div class="inv-top" style="margin-top:8px"><span class="pill">👤 ${esc(x.client_name || x.client_phone || "—")}</span>${x.billz_order ? `<span class="pill" title="Перенесено из BILLZ">BILLZ</span>` : ""}${x.source === "billz" && x.units ? `<span class="pill">${x.units} ед.</span>` : ""}
-        ${x.loyalty_amount ? `<span class="pill">+${sm(x.loyalty_amount)}</span>` : ""}</div>
-      ${String(shopOpenTx) === String(x.id) ? txDetail(x) : ""}</div>`).join("")}</div>`).join("")
+    + pointChips("tp") + (Object.keys(groups).length ? (isDesk() ? `<div class="tx-wrap"><div>` : "")
+      + Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</span></div>
+        ${list.map(txCard).join("")}`).join("") + (isDesk() ? `</div>${txSummary(shopS.sales)}</div>` : "")
     : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
   bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
-  document.querySelectorAll("[data-tx]").forEach(r => r.onclick = () => { shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx;
-    if (!isDesk() && shopOpenTx && shopS.source !== "billz") { shopDir = "push"; window.scrollTo(0, 0); renderShop(); } else shopList(); });
+  document.querySelectorAll("[data-tx]").forEach(r => r.onclick = e => {
+    if (e.target.closest(".tot")) return;
+    const x = shopS.sales.find(s => String(s.id) === r.dataset.tx);
+    if (x && txDrawerOk(x)) { shopOpenTx = x.id; document.querySelectorAll(".txc.on").forEach(c => c.classList.remove("on")); r.classList.add("on"); return saleDrawer(x); }
+    shopOpenTx = String(shopOpenTx) === r.dataset.tx ? null : r.dataset.tx; shopList(); });
+  document.querySelectorAll("[data-txcl]").forEach(b => b.onclick = e => { e.stopPropagation(); txOpenClient(+b.dataset.txcl); });
   document.querySelectorAll("[data-txdel]").forEach(b => b.onclick = e => { e.stopPropagation(); saleDelete(+b.dataset.txdel, +b.dataset.am, () => { shopOpenTx = null; if (shopTab === "list") shopList(); }); });
   bindSaleActs();
 }
@@ -8243,6 +8339,64 @@ function saleMenu(x) {
     <button class="btn btn-soft" style="width:100%;margin-top:10px" id="sm-x">Отменить</button>`);
   $("sm-x").onclick = invSheetClose;
   document.querySelectorAll("[data-sm]").forEach(b => b.onclick = () => { invSheetClose(); saleAct(b.dataset.sm, x); });
+}
+/* открыть карточку клиента из транзакций */
+function txOpenClient(id) { closeSaleDrawer(true); shopOpenTx = null; shopTab = "menu"; shopSub = null; openClient(id); }
+/* панель продажи — плавно выезжает справа (на телефоне — на весь экран), как в BILLZ */
+function closeSaleDrawer(now) {
+  const ov = $("sd-ov"), p = $("sd-pan"); if (!p) return;
+  document.querySelectorAll(".txc.on").forEach(c => c.classList.remove("on")); shopOpenTx = null;
+  if (now) { if (ov) ov.remove(); p.remove(); return; }
+  if (ov) ov.classList.remove("on"); p.classList.remove("on"); setTimeout(() => { if (ov) ov.remove(); p.remove(); }, 400);
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("sd-pan")) closeSaleDrawer(); });
+function saleDrawer(x) {
+  closeSaleDrawer(true); shopOpenTx = x.id;
+  const net = x.amount - (x.discount || 0), ok = x.status === "ok";
+  const ov = document.createElement("div"), p = document.createElement("div"); ov.id = "sd-ov"; p.id = "sd-pan";
+  p.innerHTML = `<div class="sd-h"><div style="min-width:0"><div class="hint" style="font-size:15px">${txType(x)} #${esc(String(x.id))}</div>
+      <b class="tx-a" style="font-size:28px;${x.status === "return" ? "color:var(--red)" : "color:var(--blue-t, #7c3aed)"}">${sm(net)} UZS</b></div>
+      <div style="display:flex;gap:8px"><button class="sd-x" id="sd-more" title="Ещё">⋯</button><button class="sd-x" id="sd-x" title="Закрыть">✕</button></div></div>
+    ${saleCards(x)}
+    <div class="sd-acts"><button class="btn btn-main" id="sd-print">🖨 Печать чека</button>${ok && shopS.me.edit_sale ? `<button class="btn btn-main" id="sd-edit">✏️ Изменить</button>` : ""}
+      ${ok && shopS.me.perms.includes("delete") ? `<button class="btn btn-soft tone-del" id="sd-del">🗑 Удалить</button>` : ""}</div>`;
+  document.body.append(ov, p);
+  requestAnimationFrame(() => requestAnimationFrame(() => { ov.classList.add("on"); p.classList.add("on"); }));
+  ov.onclick = () => closeSaleDrawer(); $("sd-x").onclick = () => closeSaleDrawer();
+  $("sd-more").onclick = () => saleMenu(x);
+  $("sd-print").onclick = () => saleAct("print", x);
+  if ($("sd-edit")) $("sd-edit").onclick = () => { closeSaleDrawer(); saleEdit(x); };
+  if ($("sd-del")) $("sd-del").onclick = () => saleDelete(x.id, net, () => { closeSaleDrawer(); if (shopTab === "list") shopList(); });
+  if ($("sv-cli")) $("sv-cli").onclick = () => txOpenClient(x.client_id);
+  let x0 = null, y0 = 0, dx = 0;  // свайп вправо — закрыть
+  p.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; }, {passive: true});
+  p.addEventListener("touchmove", e => { if (x0 === null) return; dx = e.touches[0].clientX - x0;
+    if (Math.abs(e.touches[0].clientY - y0) > Math.abs(dx) && !p.classList.contains("drag")) { x0 = null; return; }
+    if (dx > 8) { p.classList.add("drag"); p.style.transform = `translateX(${dx}px)`; } }, {passive: true});
+  p.addEventListener("touchend", () => { if (x0 === null) return; x0 = null; p.classList.remove("drag"); p.style.transform = "";
+    if (dx > 90) closeSaleDrawer(); });
+}
+/* оплата, корзина, детали продажи — для панели и страницы */
+function saleCards(x) {
+  const net = x.amount - (x.discount || 0);
+  const kv = (k, v) => v === "" || v == null ? "" : `<div class="kv"><span class="hint">${k}</span><b style="text-align:right">${v}</b></div>`;
+  const items = x.items || [];
+  return `<div class="card"><div class="mod-h"><b>Оплата</b></div>
+      ${(x.pays || []).map(p => kv(`${p.icon || ""} ${esc(p.title || "")}`, sm(p.amount) + " UZS")).join("")}${!(x.pays || []).length && x.debt_amount ? kv("📝 В долг", sm(x.debt_amount) + " UZS") : ""}
+      ${x.points_spent ? kv("🎁 Баллами", sm(x.points_spent) + " UZS") : ""}${x.discount ? kv("％ Скидка", sm(x.discount) + " UZS") : ""}
+      <div class="kv"><b class="tx-a">ВСЕГО</b><b class="tx-a">${sm(net)} UZS</b></div></div>
+    ${items.length ? `<div class="card"><div class="mod-h"><b>Корзина</b>${x.cashier ? `<span class="hint" style="font-size:13px">Кассир: ${esc(x.cashier)}</span>` : ""}</div>${items.map(it => `<div class="kv"><div><b>${it.qty} шт × ${esc(it.name)}</b>
+      <div class="hint" style="font-size:12.5px">${esc([it.sku, it.barcode].filter(Boolean).join(" / "))}</div></div>
+      <div style="text-align:right"><div class="tx-a" style="font-size:14px">${sm(it.price)} UZS</div>${x.seller ? `<div class="hint" style="font-size:12.5px">${esc(x.seller)}</div>` : ""}</div></div>`).join("")}</div>` : ""}
+    <div class="card"><div class="mod-h"><b>Детали</b></div>
+      ${kv("Дата и время", esc(x.date) + " | " + esc((x.created_at || "").slice(11, 19) || x.time))}${kv("Магазин", esc(x.point || "—"))}
+      ${kv("Клиент", x.client_id ? `<a class="tx-a" id="sv-cli" style="cursor:pointer;color:var(--blue-t, #7c3aed)">${esc(x.client_name || x.client_phone || "—")}</a>${x.client_name && x.client_phone ? `<div class="hint" style="font-size:12.5px;font-weight:400">${esc(x.client_phone)}</div>` : ""}` : "—")}
+      ${kv("Кэшбек", x.loyalty_amount ? "+" + sm(x.loyalty_amount) + " UZS" : "Без кэшбека")}
+      ${kv("Продавец", esc(x.seller || "—"))}${kv("Кассир", esc(x.cashier || "—"))}
+      ${x.bonus_amount ? kv(x.bonus_frozen ? "🧊 Бонус (заморожен)" : "🎀 Бонус", sm(x.bonus_amount)) : ""}
+      ${x.contract ? kv("📄 Договор", esc(x.contract)) : ""}${x.debt_amount ? kv("📝 В долг", sm(x.debt_amount) + (x.debt_due ? " · до " + esc(x.debt_due.split("-").reverse().join(".")) : "")) : ""}
+      ${x.exchange ? kv("🔁 Обмен", "разрешён") : ""}${x.billz_order ? kv("Источник", "перенесено из BILLZ") : ""}
+      ${x.note ? `<div class="kv"><span class="hint">Описание</span><span style="text-align:right;white-space:pre-wrap">${esc(x.note)}</span></div>` : ""}</div>`;
 }
 function saleView(x) {
   const net = x.amount - (x.discount || 0);
