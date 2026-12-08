@@ -516,6 +516,7 @@ def init_db():
     _drop_rest_bonuses()  # отдых — только отметка, без бонусов (однократно)
     _penalty_migrate()  # штрафы: «с пеней» / «без пени» (колонки добавляются один раз)
     _task_pen_migrate()  # штраф, привязанный к задаче (тип, сумма, выписан ли)
+    _pins_migrate()  # закрепления (сотрудники, задачи, проекты) — личные для каждого руководителя
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
@@ -1860,6 +1861,37 @@ def shift_reminders() -> int:
 
 
 PENI_RATE = 0.10  # пеня: +10% от текущей суммы каждые сутки (сложный процент)
+
+
+PIN_KINDS = ("emp", "task", "proj")
+
+
+def _pins_migrate() -> None:
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS pins(user_id INTEGER, kind TEXT, item_id INTEGER, created_at TEXT, "
+                  "PRIMARY KEY(user_id, kind, item_id))")
+
+
+def pins_of(uid: int) -> dict:
+    """Закреплённое у этого пользователя: {"emp": [id…], "task": [id…], "proj": [id…]} (в порядке закрепления)."""
+    out = {k: [] for k in PIN_KINDS}
+    with db() as c:
+        for r in c.execute("SELECT kind, item_id FROM pins WHERE user_id=? ORDER BY created_at, item_id", (uid,)):
+            if r["kind"] in out:
+                out[r["kind"]].append(r["item_id"])
+    return out
+
+
+def toggle_pin(uid: int, kind: str, item_id: int) -> tuple:
+    """Закрепить / открепить. Возвращает (ok, закреплено_сейчас)."""
+    if kind not in PIN_KINDS:
+        return False, False
+    with db() as c:
+        if c.execute("DELETE FROM pins WHERE user_id=? AND kind=? AND item_id=?", (uid, kind, item_id)).rowcount:
+            return True, False
+        c.execute("INSERT INTO pins(user_id, kind, item_id, created_at) VALUES(?, ?, ?, ?)",
+                  (uid, kind, item_id, now().strftime(FMT)))
+    return True, True
 
 
 def _task_pen_migrate() -> None:

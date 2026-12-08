@@ -731,6 +731,7 @@ def api_me(uid, data):
         res["shifts"] = {k: v["title"] for k, v in core.SHIFTS.items()}
         res["shifts"][core.OFF] = "Выходной"
         res["team"] = core.team()
+        res["pins"] = core.pins_of(uid)  # что закреплено у этого руководителя (сотрудники, задачи, проекты)
         res["team_leads"] = {str(k): v for k, v in core.team_leads().items()}
         bl = sellers.links()
         for e in res["team"]:
@@ -1961,6 +1962,13 @@ def api_add_news(uid, data):
 def api_delete_news(uid, data):
     core.delete_news(int(data.get("id", 0)))
     return jsonify(ok=True, msg="Новость удалена.")
+
+
+@app.post("/api/pin")
+@need_user(admin=True)
+def api_pin(uid, data):
+    ok, pinned = core.toggle_pin(uid, str(data.get("kind") or ""), int(data.get("id", 0)))
+    return jsonify(ok=ok, pinned=pinned, msg="📍 Закреплено" if pinned else "Откреплено")
 
 
 @app.post("/api/task_penalty")
@@ -3858,7 +3866,7 @@ PAGE = r"""<!doctype html>
       <div class="head"><h3>Проекты</h3><span class="hint" style="font-size:13px" id="proj-count"></span></div>
       <div class="add-row"><input id="np-title" placeholder="Название нового проекта" maxlength="100">
         <button class="btn btn-main" id="np-add">＋</button></div>
-      <div id="proj-list" style="margin-top:6px"></div>
+      <input id="proj-q" placeholder="🔍 Поиск проекта" style="margin:6px 0 4px"><div id="proj-list" style="margin-top:6px"></div>
     </div>
   </div>
 
@@ -4887,17 +4895,21 @@ function renderTeam() {
   if (teamRole && !roles.includes(teamRole)) teamRole = "";
   const chips = roles.length > 1 ? `<div class="quick" style="margin:0 0 10px">${[["", "Все", data.team.length], ...roles.map(r => [r, r, data.team.filter(e => e.role === r).length])]
     .map(([k, t, n]) => `<button data-trole="${esc(k)}" class="${k === teamRole ? "on" : ""}">${k ? roleIc(k) + " " : ""}${esc(t)} · ${n}</button>`).join("")}</div>` : "";
-  const list = data.team.filter(e => !teamRole || e.role === teamRole);
+  const tq = teamQ.trim().toLowerCase();
+  const list = data.team.filter(e => (!teamRole || e.role === teamRole) && (!tq || (e.name + " " + e.role).toLowerCase().includes(tq)))
+    .sort((a, b) => (isPin("emp", a.id) ? 0 : 1) - (isPin("emp", b.id) ? 0 : 1));
   // компактный список: нажатие — карточка сотрудника
-  $("team").innerHTML = chips + `<div class="card" style="padding:4px 14px">${list.map(e => {
+  const search = `<input id="team-q" placeholder="🔍 Поиск сотрудника" value="${esc(teamQ)}" style="margin-bottom:10px">`;
+  $("team").innerHTML = search + chips + `<div class="card" style="padding:4px 14px">${list.map(e => {
     const review = e.tasks.filter(t => t.status === "review" && !t.due).length, open = e.tasks.filter(t => !t.due).length;
     return `<button class="emp-row" data-emp="${e.id}"><div class="ava">${avatar(e.id, e.name, e.ava_v)}</div>
-      <div style="flex:1;min-width:0;text-align:left"><b>${esc(e.name)}</b> <span class="hint" style="font-size:12px">· ${esc(e.role)}</span>
+      <div style="flex:1;min-width:0;text-align:left"><b>${isPin("emp", e.id) ? "📍 " : ""}${esc(e.name)}</b> <span class="hint" style="font-size:12px">· ${esc(e.role)}</span>
         <div class="hint" style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.status)}${e.late ? ` · <span style="color:var(--red)">опоздание ${e.late}</span>` : ""}</div>
         <div class="emp-badges">${review ? `<span class="badge" style="color:var(--orange)">⏳ ${review} на проверке</span>` : ""}${open ? `<span class="badge">📌 ${open}</span>` : ""}${e.penalties_active ? `<span class="badge" style="color:var(--red)">🔴 ${e.penalties_active}</span>` : ""}</div></div>
       <span style="font-size:18px">${e.icon}</span><span class="f-arrow" style="font-size:22px;color:var(--ea, #c4b5fd)">›</span></button>`; }).join("")}</div>`;
   document.querySelectorAll("[data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; show("emp"); renderEmp(); });
   document.querySelectorAll("[data-trole]").forEach(b => b.onclick = () => { teamRole = b.dataset.trole; renderTeam(); });
+  $("team-q").oninput = ev => { teamQ = ev.target.value; renderTeam(); const el = $("team-q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   if (view === "emp") renderEmp();
 }
 /* Карточка сотрудника: всё о нём и все действия */
@@ -5262,9 +5274,12 @@ function renderEmp() {
   if (!e) { $("emp-body").innerHTML = `<div class="card empty">Сотрудник не найден</div>`; return; }
   const [lvl] = levelOf(e.total_hours, data.goal), pct = Math.min(100, e.total_hours / data.goal * 100);
   const earn = (data.earnings_team || []).find(x => x.id === e.id);
+  if (empTqFor !== empId) { empTq = ""; empTqFor = empId; }
+  const tq = empTq.trim().toLowerCase();
+  const tasksView = e.tasks.filter(t => !tq || t.title.toLowerCase().includes(tq)).sort((a, b) => (isPin("task", a.id) ? 0 : 1) - (isPin("task", b.id) ? 0 : 1));
   $("emp-body").innerHTML = `
     <div class="card"><div class="member"><div class="ava" style="width:72px;height:72px">${avatar(e.id, e.name, e.ava_v)}</div>
-      <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="font-size:20px">${e.icon}</span></div>
+      <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="display:flex;gap:8px;align-items:center">${pinBtn("emp", e.id)}<span style="font-size:20px">${e.icon}</span></span></div>
         <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">${roleIc(e.role)} ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
         <button class="link" id="ec-billz" style="font-size:12.5px;padding:2px 0">🔗 ${(e.billz || []).length ? "В BILLZ: " + e.billz.map(esc).join(", ") + " ✏️" : "Связать с продавцом BILLZ"}</button>
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
@@ -5285,11 +5300,13 @@ function renderEmp() {
     ${secBox("🧾 Касса · KPI", kpiCardAdmin(e))}
     ${secBox("✉️ Сообщение в бот", dmCard("staff", e.id, ""))}
     ${secBox("📋 Задачи", `<div class="card"><div class="head"><h3>📋 Задачи</h3><span class="hint" style="font-size:13px">${e.tasks.length}</span></div>
-      ${e.tasks.length ? e.tasks.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
+      <input id="ec-tq" placeholder="🔍 Поиск задачи" value="${esc(empTq)}" style="margin-bottom:8px">
+      ${tasksView.length ? tasksView.map(t => `<div class="task"><div class="tt">${t.repeat ? "🔁" : t.self ? "✍️" : "📌"} ${esc(t.title)}${t.self ? ` <span class="hint" style="font-size:11.5px">(сам себе)</span>` : ""}${t.due
           ? `<div style="font-size:12px" class="hint">📅 на ${t.due}</div>`
           : t.status === "review" ? `<div style="font-size:12px;color:var(--orange)">⏳ ждёт вашей проверки</div>` : ""}${t.pen && !t.pen_done ? `<div style="font-size:12px;color:var(--red)">🔴 штраф ${t.pen === "peni" ? "с пени" : "без пени"}${t.pen_amount ? " · " + esc(t.pen_amount) : ""}</div>` : ""}</div>
         ${t.status === "review" && !t.due ? `<button class="btn btn-main btn-sm" data-review="${t.id}" data-act="ok">✅</button>
         <button class="btn btn-soft btn-sm" data-review="${t.id}" data-act="back">↩️</button>` : ""}
+        ${pinBtn("task", t.id)}
         ${t.pen_done ? "" : `<button class="btn btn-soft btn-sm" data-tpen="${t.id}" data-tk="${t.pen || ""}" data-ta="${esc(t.pen_amount || "")}" title="Штраф за задачу">⚠️</button>`}
         ${t.due ? "" : `<button class="btn btn-soft btn-sm" data-review="${t.id}" data-act="later" title="На завтра">📅</button>`}
         ${t.status === "review" ? "" : `<button class="btn btn-soft btn-sm" data-del="${t.id}">✕</button>`}</div>`).join("") : `<div class="empty">Открытых задач нет</div>`}
@@ -5366,6 +5383,8 @@ function renderEmp() {
   document.querySelectorAll("#emp-body [data-delpen]").forEach(b => b.onclick = () =>
     tg.showConfirm("Отменить штраф?", ok => ok && action("/api/delete_penalty", {id: +b.dataset.delpen})));
   document.querySelectorAll("#emp-body [data-tpen]").forEach(b => b.onclick = () => taskPenSheet(+b.dataset.tpen, b.dataset.tk, b.dataset.ta));
+  bindPins($("emp-body"));
+  if ($("ec-tq")) $("ec-tq").oninput = ev => { empTq = ev.target.value; renderEmp(); const el = $("ec-tq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   document.querySelectorAll("#emp-body [data-del]").forEach(b => b.onclick = () =>
     tg.showConfirm("Удалить задачу?", ok => ok && action("/api/delete_task", {id: +b.dataset.del})));
   document.querySelectorAll("#emp-body [data-stoprep]").forEach(b => b.onclick = () =>
@@ -5483,6 +5502,12 @@ function taskPenSheet(id, kind, amount) {
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = () => { const p = pb(); invSheetClose(); action("/api/task_penalty", {id, kind: p.kind, amount: p.amount}); };
 }
+/* Закрепить сверху — личное для руководителя (📌 — закрепить, 📍 — уже закреплено) */
+const isPin = (k, id) => !!(data && data.pins && (data.pins[k] || []).includes(id));
+const pinBtn = (k, id) => `<button class="btn btn-soft btn-sm" data-pin="${k}:${id}" title="${isPin(k, id) ? "Открепить" : "Закрепить сверху"}">${isPin(k, id) ? "📍" : "📌"}</button>`;
+function bindPins(root) { (root || document).querySelectorAll("[data-pin]").forEach(b => b.onclick = ev => {
+  ev.stopPropagation(); ev.preventDefault(); const [k, id] = b.dataset.pin.split(":"); action("/api/pin", {kind: k, id: +id}); }); }
+let teamQ = "", empTq = "", empTqFor = null, projQ = "";
 const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px">
   <button class="btn btn-soft" id="is-cancel">Отмена</button><button class="btn btn-main" id="is-ok">${ok}</button></div>`;
 
@@ -5723,13 +5748,18 @@ function renderProjects() {
       + sec(`🗓 Ближайшие 7 дней`, d.upcoming)
     : `<div class="empty">На сегодня задач нет. Поставьте дату задаче в проекте — она появится здесь.</div>`;
   $("proj-count").textContent = o.projects.length ? `всего: ${o.projects.length}` : "";
-  $("proj-list").innerHTML = o.projects.length ? o.projects.map(p => `
+  const pq = projQ.trim().toLowerCase();
+  const projView = o.projects.filter(p => !pq || p.title.toLowerCase().includes(pq)).sort((a, b) => (isPin("proj", a.id) ? 0 : 1) - (isPin("proj", b.id) ? 0 : 1));
+  if (!$("proj-q").dataset.b) { $("proj-q").dataset.b = "1"; $("proj-q").oninput = ev => { projQ = ev.target.value; renderProjects(); const el = $("proj-q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }; }
+  $("proj-q").value = projQ;
+  $("proj-list").innerHTML = o.projects.length ? (projView.length ? projView.map(p => `
     <div class="prow" data-popen="${p.id}"><div class="f-ic">📁</div>
       <div style="flex:1;min-width:0"><b style="word-break:break-word">${esc(p.title)}</b>
         <div class="pmeta"><span>задач: ${p.open}</span>${p.undated ? `<span>без даты: ${p.undated}</span>` : ""}
           ${p.overdue ? `<span class="late">просрочено: ${p.overdue}</span>` : ""}${p.done ? `<span>сделано: ${p.done}</span>` : ""}</div></div>
-      <div class="f-arrow" style="font-size:24px;color:var(--hint)">›</div></div>`).join("")
+      ${pinBtn("proj", p.id)}<div class="f-arrow" style="font-size:24px;color:var(--hint)">›</div></div>`).join("") : `<div class="empty">Ничего не найдено</div>`)
     : `<div class="empty">Проектов пока нет — создайте первый</div>`;
+  bindPins($("proj-list"));
   document.querySelectorAll("[data-popen]").forEach(r => r.onclick = () => { curProject = +r.dataset.popen; renderProject(); show("project"); });
   if (curProject && !o.projects.some(p => p.id === curProject)) { curProject = null; if (view === "project") view = "projects"; }
   if (curProject) renderProject();
