@@ -277,7 +277,7 @@ def client_keyboard(uid: int):
     # покупки, новости и остальное клиент смотрит в мини-приложении (кнопка «Кабинет»)
     rows = [[i18n.t(lang, "btn_cabinet")]]
     if config.WEBAPP_URL:  # КАТАЛОГ — кнопка мини-приложения (открывает витрину Silver / Bronza)
-        rows.append([KeyboardButton("📚 KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "?open=catalog"))])
+        rows.append([KeyboardButton("📚 KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "/katalog"))])
     return ReplyKeyboardMarkup(rows + [
         [i18n.t(lang, "btn_bonus")] + ([i18n.t(lang, "btn_channel")] if getattr(config, "CLIENT_CHANNEL_ID", None) else []),
         [i18n.t(lang, "btn_manager")] + ([i18n.t(lang, "btn_silver")] if _silver_offer_for(cl) else []),
@@ -293,7 +293,7 @@ async def catalog_post_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not m or not core.is_admin(update.effective_user.id) or not config.WEBAPP_URL:
         return
     kb = InlineKeyboardMarkup([[InlineKeyboardButton(
-        "📚 КАТАЛОГ · KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "?open=catalog"))]])
+        "📚 КАТАЛОГ · KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "/katalog"))]])
     await m.reply_html(showcase.POST_TEXT, reply_markup=kb)
     await m.reply_text("👆 Перешлите этот пост в канал клиентов и закрепите. Кнопка откроет каталог.")
 

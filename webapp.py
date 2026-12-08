@@ -124,6 +124,13 @@ def invest_closed():
 _PAGE_CACHE = {}
 
 
+@app.route("/katalog")
+def katalog_page():
+    """Отдельная ссылка на каталог: та же страница, но сразу КАТАЛОГ, без остального кабинета."""
+    html = PAGE.replace("<head>", "<head><script>window.KATALOG_ONLY = true;</script>", 1)
+    return app.response_class(html, mimetype="text/html")
+
+
 @app.route("/health")
 def health():
     """Проверка, что сайт и база живы (для UptimeRobot: если не «ok» — сообщение владельцу)."""
@@ -4768,6 +4775,7 @@ function cgUpgrade() {
 
 /* Ссылка из закреплённого поста (?open=catalog) — сразу в каталог; только при первом открытии */
 function cgStartNow() {
+  if (window.KATALOG_ONLY) return "catalog";  // отдельная ссылка /katalog — только каталог
   if (cgOpenedOnce) return "client";
   cgOpenedOnce = true;
   return new URLSearchParams(location.search).get("open") === "catalog" ? "catalog" : "client";
@@ -4870,6 +4878,7 @@ function applyAppSections() {
   Object.entries(APP_SEC_BTN).forEach(([id, sec]) => { const el = $(id); if (el) el.classList.toggle("app-hide", appHiddenSec(sec)); });
 }
 function show(v, refresh = false) {
+  if (window.KATALOG_ONLY && !["catalog", "catalog-item"].includes(v)) v = "catalog";  // /katalog — только каталог
   if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
@@ -4878,7 +4887,7 @@ function show(v, refresh = false) {
   ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
-  if (v === "catalog") { SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
+  if (v === "catalog") { if (window.KATALOG_ONLY) delete SUBPAGES.catalog; else SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
   if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
