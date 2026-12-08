@@ -6149,6 +6149,8 @@ const TEAM_GROUPS = [
     renderTeam(); renderNewsAdmin(); renderClientsAdmin(); if (data.invest_admin) renderInvestAdmin();
     if (data.projects) renderProjects(); if (data.earnings_team) renderEarnAdmin(); renderDash(); }},
   {views: ["posting", "team"], fn: () => { if (data.posting) renderPosting(); }},
+  // карточка сотрудника: после отмены штрафа / оплаты / задачи перерисовываем на том же месте (прокрутка — в applyMe)
+  {views: ["emp"], fn: () => { if (data.is_admin) renderEmp(); }},
 ];
 function teamRender(v) {  // нарисовать непрорисованные разделы, которые нужны открытому экрану v
   TEAM_GROUPS.forEach((g, i) => { if (teamDirty.has(i) && g.views.includes(v)) { teamDirty.delete(i); g.fn(); } });
