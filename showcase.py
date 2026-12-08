@@ -44,6 +44,11 @@ def _init() -> None:
             c.execute("ALTER TABLE showcase_items ADD COLUMN is_test INTEGER DEFAULT 0")
         if "sizes" not in cols:  # миграция: размеры из подписи («razmer 16 17 18») — кнопки в карточке
             c.execute("ALTER TABLE showcase_items ADD COLUMN sizes TEXT")
+        # миграция: старые тестовые альбомы (слово Test остался в заголовке) — только руководителю
+        test_re = re.compile(r"\btest\b", re.IGNORECASE)
+        for r in c.execute("SELECT id, title FROM showcase_items WHERE is_test=0").fetchall():
+            if test_re.search(r["title"] or ""):
+                c.execute("UPDATE showcase_items SET is_test=1 WHERE id=?", (r["id"],))
         c.execute("CREATE INDEX IF NOT EXISTS showcase_items_tier ON showcase_items(tier, hidden)")
 
 
