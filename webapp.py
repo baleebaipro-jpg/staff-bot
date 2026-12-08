@@ -482,7 +482,10 @@ def api_catalog(uid, data):
     else:
         tiers = showcase.TIERS
     # ссылка на оплату Silver — только Bronza (для строки «Silver — ******»)
-    upgrade_url = getattr(config, "SILVER_UPGRADE_URL", "") if (g.via == "client" and "bronza" in tiers) else ""
+    # пока оплата Silver не открыта (SILVER_UPGRADE_SOON = True) — строку не показываем
+    upgrade_url = ""
+    if g.via == "client" and "bronza" in tiers and not getattr(config, "SILVER_UPGRADE_SOON", True):
+        upgrade_url = getattr(config, "SILVER_UPGRADE_URL", "")
     return jsonify(ok=True, tiers=showcase.public_items(tiers), tags=showcase.get_tags(),
                    allowed=list(tiers), upgrade_url=upgrade_url)
 
