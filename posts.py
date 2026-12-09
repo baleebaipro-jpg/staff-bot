@@ -126,6 +126,18 @@ def save_photo(jpeg: bytes) -> str:
     return path
 
 
+VIDEO_MAX = 20_000_000  # байт; Telegram принимает видео до 50 МБ, для поста хватает
+
+
+def save_video(mp4: bytes) -> str:
+    """Видео поста (MP4) на диск. → метка «video:путь» — outbox отправляет как видео (bot.py)."""
+    os.makedirs(DIR, exist_ok=True)
+    path = os.path.join(DIR, f"{int(core.now().timestamp() * 1000)}.mp4")
+    with open(path, "wb") as f:
+        f.write(mp4)
+    return "video:" + path
+
+
 def test(owner: int, texts, photo: str, btn_text: str, btn_url: str, text: str = "", audience=None):
     """Предпросмотр: прислать себе пост на каждом заполненном языке.
     Выбран «бот клиентов» и вы зарегистрированы в нём — пример придёт туда, иначе — в бот сотрудников."""
@@ -255,7 +267,8 @@ def history(limit: int = 20) -> list:
             d["audience_titles"] = [names.get(a) or titles.get(a, a) for a in json.loads(p["audience"])]
             d["text"] = i18n.pick(texts, "ru")
             d["langs"] = [k for k in i18n.LANGS if texts.get(k)]
-            d["has_photo"] = bool(p["photo"])
+            d["has_photo"] = bool(p["photo"]) and not (p["photo"] or "").startswith("video:")
+            d["has_video"] = (p["photo"] or "").startswith("video:")
             g = c.execute("SELECT COUNT(*), SUM(status='ok'), SUM(status='pending'), SUM(status IN ('fail', 'no_store')) "
                           "FROM bonus_grants WHERE post_id=?", (p["id"],)).fetchone()
             d["bonus_total"], d["bonus_ok"], d["bonus_wait"], d["bonus_fail"] = g[0] or 0, g[1] or 0, g[2] or 0, g[3] or 0
