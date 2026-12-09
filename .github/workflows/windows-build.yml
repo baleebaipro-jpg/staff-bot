@@ -1,0 +1,42 @@
+name: Build RADI Team (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows-build.yml']
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: windows
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"   # без покупной подписи — обычная сборка
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install deps
+        run: npm install --no-audit --no-fund
+
+      - name: Build installer (.exe)
+        run: npm run dist
+
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p out
+          cp dist/*.exe out/ 2>/dev/null || true
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RADI-Team-Windows
+          path: windows/out/*.exe
+          retention-days: 90
