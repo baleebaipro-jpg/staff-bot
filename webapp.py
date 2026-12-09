@@ -2105,10 +2105,12 @@ def api_post(uid, data):
             photo = posts.save_photo(blob)
     args = (data.get("texts"), photo, data.get("button_text"), data.get("button_url"))
     if act == "test":
-        ok, msg = posts.test(uid, *args, text=data.get("text", ""), audience=data.get("audience") or [])
+        ok, msg = posts.test(uid, *args, text=data.get("text", ""), audience=data.get("audience") or [],
+                             mgr_btn=bool(data.get("mgr_btn")))
     elif act == "create":
         ok, msg = posts.create(uid, *args, data.get("audience") or [], bool(data.get("to_news")),
-                               data.get("send_at") or "", text=data.get("text", ""), bonus=data.get("bonus") or 0)
+                               data.get("send_at") or "", text=data.get("text", ""), bonus=data.get("bonus") or 0,
+                               mgr_btn=bool(data.get("mgr_btn")))
     else:
         ok, msg = False, "Неизвестное действие."
     return jsonify(ok=ok, msg=msg)
@@ -4213,6 +4215,8 @@ PAGE = r"""<!doctype html>
           <button class="btn btn-soft btn-sm" style="width:100%" id="po-btn-channel">📢 Кнопка «Kanal» — личная ссылка в канал</button>
         </div>
       </details>
+      <label class="chk"><input type="checkbox" id="po-mgr"><span>✍️ Кнопка «Написать менеджеру» — у каждого клиента своя
+        <span class="hint" style="display:block;font-size:11.5px;margin-top:2px" id="po-mgr-hint">Только клиенты RADI ERP, у которых назначен менеджер</span></span></label>
       <div class="po-lbl">Где опубликовать <span style="font-size:11.5px">(можно несколько)</span></div>
       <div class="quick" id="po-aud" style="margin:0"></div>
       <div class="hint" style="font-size:12px;margin-top:8px">💡 Напишите в тексте <b>{name}</b> — каждый клиент увидит своё имя,
@@ -6250,6 +6254,7 @@ function renderAud() {
 function renderPosting() {
   const a = data.posting.audience, h = data.posting.history;
   $("po-bonus-row").classList.toggle("hidden", !a.bonus_on);
+  $("po-mgr-hint").textContent = `Только клиенты RADI ERP, у которых назначен менеджер и есть ссылка — сейчас ${a.mgr_count || 0} чел.`;
   renderAud();
   const cl = a.client_langs || {};
   $("po-lang-hint").textContent = `Клиенты по языкам: UZ ${cl.uz || 0} · RU ${cl.ru || 0} · EN ${cl.en || 0}`;
@@ -6313,11 +6318,11 @@ $("po-btn-channel").onclick = () => {
 };
 function poBody() {
   return {texts: poEd.texts(), image: poPhoto || "", button_text: $("po-btn-text").value.trim(),
-          button_url: $("po-btn-url").value.trim()};
+          button_url: $("po-btn-url").value.trim(), mgr_btn: $("po-mgr").checked};
 }
 function poReset() {
   poEd.clear(); $("po-btn-text").value = ""; $("po-btn-url").value = ""; $("po-at").value = "";
-  $("po-news").checked = false; poAud.clear(); poAud.add("clients"); poBotOpen = false; renderAud(); $("po-bonus").value = ""; $("po-photo-del").onclick(); poCount();
+  $("po-news").checked = false; $("po-mgr").checked = false; poAud.clear(); poAud.add("clients"); poBotOpen = false; renderAud(); $("po-bonus").value = ""; $("po-photo-del").onclick(); poCount();
 }
 $("po-send").onclick = () => {
   const b = poBody();
@@ -6332,9 +6337,10 @@ $("po-send").onclick = () => {
     (missing.length && filled.length ? ` (без ${missing.map(k => k.toUpperCase()).join(", ")} — получат на ${filled.includes("uz") ? "UZ" : filled[0].toUpperCase()})` : "");
   const bonus = poBonus(), aud = data.posting.audience;
   const reach = [...poAud].reduce((n, k) => n + (k === "clients" ? aud.clients : ((aud.segments || []).find(s => s.key === k) || {}).count || 0), 0);
+  const mgrLine = b.mgr_btn ? `\n✍️ Кнопка «Написать менеджеру»: клиенты RADI ERP с менеджером (${data.posting.audience.mgr_count || 0} чел.)` : "";
   const bonusLine = bonus ? `\n🎁 Бонус: ${bonus.toLocaleString("ru-RU")} сум каждому клиенту (до ${reach} чел., итого до ${(bonus * reach).toLocaleString("ru-RU")} сум)` : "";
   if (bonus > aud.bonus_max) return toast(`Бонус — не больше ${aud.bonus_max.toLocaleString("ru-RU")} сум`);
-  tg.showConfirm(`Опубликовать пост?\nКому: ${names}${when}${langs}${bonusLine}`, ok => {
+  tg.showConfirm(`Опубликовать пост?\nКому: ${names}${when}${langs}${bonusLine}${mgrLine}`, ok => {
     if (!ok) return;
     toast("Отправляю…");
     api("/api/post", Object.assign({action: "create", audience: [...poAud], to_news: $("po-news").checked, bonus: poBonus(),

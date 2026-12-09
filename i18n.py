@@ -176,6 +176,11 @@ T = {
         "ru": "👤 Личный менеджер — для клиентов Silver и Gold.\nВаш статус: {tier}. Как только вы перейдёте на Silver, у вас появится личный менеджер ✨",
         "en": "👤 A personal manager is available for Silver and Gold clients.\nYour status: {tier}. Once you reach Silver, you'll get your own personal manager ✨",
     },
+    "post_mgr_btn": {
+        "uz": "✍️ Menejerga yozish",
+        "ru": "✍️ Написать менеджеру",
+        "en": "✍️ Message my manager",
+    },
     "manager_none": {
         "uz": "👤 Shaxsiy menejeringiz tez orada tayinlanadi. Biz sizga xabar beramiz 💜",
         "ru": "👤 Ваш личный менеджер скоро будет назначен — мы сообщим 💜",
