@@ -47,7 +47,7 @@ def audience_info() -> dict:
             langs[i18n.lang_of(r["lang"])] += 1
     segs = [{"key": "seg:" + k, "title": t, "count": len(core.segment_uids(k))} for k, t in core.SEGMENTS.items()]
     return {"clients": total, "client_langs": langs, "staff": len(config.EMPLOYEES), "chats": chats(), "segments": segs,
-            "bonus_max": erp.BONUS_MAX, "bonus_on": erp.enabled()}
+            "bonus_max": erp.BONUS_MAX, "bonus_on": erp.enabled(), "mgr_count": len(erp_manager_links())}
 
 
 def two_bots() -> bool:
@@ -114,8 +114,51 @@ def _check(texts: dict, photo: bool, btn_text: str, btn_url: str):
     return None
 
 
-def _markup(btn_text, btn_url):
-    return json.dumps([[[btn_text, "url:" + btn_url]]], ensure_ascii=False) if btn_text and btn_url else None
+def _markup(btn_text, btn_url, mgr=None):
+    """Кнопки под постом: общая ссылка и/или «✍️ Написать менеджеру» (mgr = (текст, ссылка))."""
+    rows = []
+    if btn_text and btn_url:
+        rows.append([[btn_text, "url:" + btn_url]])
+    if mgr:
+        rows.append([[mgr[0], "url:" + mgr[1]]])
+    return json.dumps(rows, ensure_ascii=False) if rows else None
+
+
+def _tail(phone) -> str:
+    d = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    return d[-9:] if len(d) >= 9 else ""
+
+
+def erp_manager_links() -> dict:
+    """Ссылки «Написать менеджеру» для клиентов бота: {user_id бота: ссылка}.
+    Только клиенты из базы RADI ERP (shop_clients) с назначенным там менеджером;
+    ссылка — из RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (или ник рабочего аккаунта).
+    Клиенты только из BILLZ кнопку не получают."""
+    import managers
+    with core.db() as c:
+        try:
+            rows = c.execute("SELECT bot_uid, phone, phone2, manager_id FROM shop_clients "
+                             "WHERE manager_id IS NOT NULL AND COALESCE(hidden, 0)=0").fetchall()
+        except Exception:  # noqa: BLE001 — таблиц ERP может не быть
+            return {}
+        bots = c.execute("SELECT user_id, phone FROM clients").fetchall()
+    by_uid, by_tail = {}, {}
+    for r in rows:
+        if r["bot_uid"]:
+            by_uid.setdefault(r["bot_uid"], r["manager_id"])
+        for ph in (r["phone"], r["phone2"]):
+            if _tail(ph):
+                by_tail.setdefault(_tail(ph), r["manager_id"])
+    urls, out = {}, {}
+    for b in bots:
+        mid = by_uid.get(b["user_id"]) or by_tail.get(_tail(b["phone"]))
+        if not mid or not (core.employee(mid) or core.is_admin(mid)):
+            continue
+        if mid not in urls:
+            urls[mid] = managers.contact(mid)["url"]
+        if urls[mid]:
+            out[b["user_id"]] = urls[mid]
+    return out
 
 
 def save_photo(jpeg: bytes) -> str:
@@ -138,7 +181,7 @@ def save_video(mp4: bytes) -> str:
     return "video:" + path
 
 
-def test(owner: int, texts, photo: str, btn_text: str, btn_url: str, text: str = "", audience=None):
+def test(owner: int, texts, photo: str, btn_text: str, btn_url: str, text: str = "", audience=None, mgr_btn=False):
     """Предпросмотр: прислать себе пост на каждом заполненном языке.
     Выбран «бот клиентов» и вы зарегистрированы в нём — пример придёт туда, иначе — в бот сотрудников."""
     btn_text, btn_url = str(btn_text or "").strip()[:60], str(btn_url or "").strip()[:500]
@@ -149,17 +192,24 @@ def test(owner: int, texts, photo: str, btn_text: str, btn_url: str, text: str =
     via = "client" if two_bots() and "clients" in (audience or []) and core.get_client(owner) else None
     if two_bots() and not via:
         via = "staff"
+    links = erp_manager_links() if mgr_btn else {}
+    sample = links.get(owner) or next(iter(links.values()), "")  # пример: ваш менеджер или любой из ERP
     with core.db() as c:
         for lang, t in (texts.items() or [("", " ")]):
+            mgr = (i18n.t(lang or i18n.DEFAULT, "post_mgr_btn"), sample) if sample else None
             c.execute("INSERT INTO outbox(chat_id, text, markup, photo, via) VALUES(?, ?, ?, ?, ?)",
-                      (owner, t, _markup(btn_text, btn_url), photo, via))
+                      (owner, t, _markup(btn_text, btn_url, mgr), photo, via))
     langs = ", ".join(k.upper() for k in texts) or "фото"
     where = "в бот клиентов" if via == "client" else "в бот"
-    return True, f"👁 Пост отправлен вам {where} ({langs}) — посмотрите, как он выглядит."
+    extra = ""
+    if mgr_btn:
+        extra = (f"\n✍️ Кнопка менеджера — пример; клиенты получат ссылку своего менеджера ({len(links)} чел.)." if sample
+                 else "\n✍️ Кнопку менеджера пока не получит никто: в RADI ERP нет клиентов бота с менеджером и ссылкой.")
+    return True, f"👁 Пост отправлен вам {where} ({langs}) — посмотрите, как он выглядит.{extra}"
 
 
 def create(owner: int, texts, photo: str, btn_text: str, btn_url: str, audience: list,
-           to_news: bool = False, send_at: str = "", text: str = "", bonus=0):
+           to_news: bool = False, send_at: str = "", text: str = "", bonus=0, mgr_btn=False):
     btn_text, btn_url = str(btn_text or "").strip()[:60], str(btn_url or "").strip()[:500]
     texts = _texts(texts, text)
     err = _check(texts, bool(photo), btn_text, btn_url)
@@ -190,10 +240,10 @@ def create(owner: int, texts, photo: str, btn_text: str, btn_url: str, audience:
     with core.db() as c:
         cur = c.execute(
             "INSERT INTO posts(owner_id, text, texts, photo, button_text, button_url, audience, to_news, status, "
-            "send_at, created_at, bonus) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)",
+            "send_at, created_at, bonus, mgr_btn) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)",
             (owner, i18n.pick(texts, "ru"), json.dumps(texts, ensure_ascii=False), photo, btn_text, btn_url,
              json.dumps(audience), int(bool(to_news)), (when or core.now()).strftime(core.FMT),
-             core.now().strftime(core.FMT), bonus))
+             core.now().strftime(core.FMT), bonus, int(bool(mgr_btn))))
         pid = cur.lastrowid
     if when:
         return True, f"🕒 Пост запланирован на {when:%d.%m %H:%M}"
@@ -214,6 +264,7 @@ def dispatch(pid: int) -> int:
         texts = _post_texts(p)
         rec = _recipients(json.loads(p["audience"]))
         markup = _markup(p["button_text"], p["button_url"])
+        links = erp_manager_links() if p["mgr_btn"] else {}
         bonus = float(p["bonus"] or 0)
         names = {r["user_id"]: core.client_first_name(dict(r)) for r in c.execute("SELECT * FROM clients")}
         for chat, thread, lang, via in rec:
@@ -221,8 +272,11 @@ def dispatch(pid: int) -> int:
             name = (names.get(chat) or (core.name(chat) if core.employee(chat) else "")) if personal else ""
             body = (i18n.pick(texts, lang) or " ").replace("{name}", name or {"uz": "do'stim", "ru": "друг", "en": "friend"}[lang])
             body = body.replace("{bonus}", f"{int(bonus):,}".replace(",", " ") + " " + i18n.t(lang, "currency"))
+            mk = markup
+            if personal and via != "staff" and links.get(chat):  # «✍️ Написать менеджеру» — у каждого свой
+                mk = _markup(p["button_text"], p["button_url"], (i18n.t(lang, "post_mgr_btn"), links[chat]))
             c.execute("INSERT INTO outbox(chat_id, text, markup, photo, thread_id, post_id, via) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                      (chat, body, markup, p["photo"], thread, pid, via))
+                      (chat, body, mk, p["photo"], thread, pid, via))
             if bonus and personal and chat in names and via != "staff":
                 c.execute("INSERT OR IGNORE INTO bonus_grants(post_id, user_id, amount, status) VALUES(?, ?, ?, 'pending')",
                           (pid, chat, bonus))

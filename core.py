@@ -467,6 +467,8 @@ def init_db():
             c.execute("ALTER TABLE posts ADD COLUMN bonus REAL DEFAULT 0")
         if "texts" not in {r[1] for r in c.execute("PRAGMA table_info(posts)")}:
             c.execute("ALTER TABLE posts ADD COLUMN texts TEXT")
+        if "mgr_btn" not in {r[1] for r in c.execute("PRAGMA table_info(posts)")}:  # кнопка «Написать менеджеру» (ERP)
+            c.execute("ALTER TABLE posts ADD COLUMN mgr_btn INTEGER DEFAULT 0")
         if "post_id" not in ocols:
             c.execute("ALTER TABLE outbox ADD COLUMN post_id INTEGER")
         if "failed" not in ocols:
