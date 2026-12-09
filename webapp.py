@@ -2088,15 +2088,21 @@ def api_post(uid, data):
     photo = None
     raw = str(data.get("image") or "")
     if raw:
+        header = raw.split(",", 1)[0] if "," in raw else ""
         if "," in raw:
             raw = raw.split(",", 1)[1]
         try:
-            img = base64.b64decode(raw, validate=True)
+            blob = base64.b64decode(raw, validate=True)
         except Exception:
-            img = b""
-        if not img.startswith(b"\xff\xd8\xff") or len(img) > 5_000_000:
-            return jsonify(ok=False, msg="Не удалось прочитать фото.")
-        photo = posts.save_photo(img)
+            blob = b""
+        if header.startswith("data:video/") or blob[4:8] == b"ftyp":  # видео поста — только MP4
+            if blob[4:8] != b"ftyp" or len(blob) > posts.VIDEO_MAX:
+                return jsonify(ok=False, msg="Видео: только формат MP4, не больше 20 МБ.")
+            photo = posts.save_video(blob)
+        else:
+            if not blob.startswith(b"\xff\xd8\xff") or len(blob) > 5_000_000:
+                return jsonify(ok=False, msg="Не удалось прочитать фото.")
+            photo = posts.save_photo(blob)
     args = (data.get("texts"), photo, data.get("button_text"), data.get("button_url"))
     if act == "test":
         ok, msg = posts.test(uid, *args, text=data.get("text", ""), audience=data.get("audience") or [])
@@ -4192,10 +4198,11 @@ PAGE = r"""<!doctype html>
       <div id="po-langs"></div>
       <div class="hint" style="font-size:12px;display:flex;justify-content:space-between;margin:-6px 0 8px">
         <span id="po-lang-hint"></span><span id="po-count"></span></div>
-      <label class="btn btn-soft" style="display:block;text-align:center" id="po-photo-btn">📷 Добавить фото
-        <input type="file" id="po-file" accept="image/*" hidden></label>
+      <label class="btn btn-soft" style="display:block;text-align:center" id="po-photo-btn">📷 Добавить фото или видео
+        <input type="file" id="po-file" accept="image/*,video/mp4" hidden></label>
       <div id="po-photo-box" class="hidden" style="position:relative;margin-top:10px">
         <img id="po-prev" style="width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:var(--card2)">
+        <video id="po-prev-v" controls playsinline style="display:none;width:100%;max-height:300px;border-radius:12px;background:var(--card2)"></video>
         <button class="btn btn-soft btn-sm" id="po-photo-del" style="position:absolute;top:8px;right:8px">✕ Убрать</button>
       </div>
       <details class="staff-act" style="padding:0;margin-top:12px">
@@ -6256,7 +6263,7 @@ function renderPosting() {
       : `<span class="chip matured">✅ доставлен${p.failed ? " частично" : ""}</span>`;
     const stats = p.status === "scheduled" ? "" : `<span>доставлено: ${p.delivered} из ${p.total}</span>` +
       (p.failed ? `<span class="late">не доставлено: ${p.failed}</span>` : "") + (p.queued ? `<span>в очереди: ${p.queued}</span>` : "");
-    return `<div class="po-post"><div class="inv-top"><span class="hint" style="font-size:12.5px">${p.status === "scheduled" ? "Запланирован" : p.when}${p.has_photo ? " · 📷" : ""}${p.button_text ? " · 🔗" : ""}<span class="lang-badges">${(p.langs || []).map(l => `<span>${l.toUpperCase()}</span>`).join("")}</span></span>${st}</div>
+    return `<div class="po-post"><div class="inv-top"><span class="hint" style="font-size:12.5px">${p.status === "scheduled" ? "Запланирован" : p.when}${p.has_photo ? " · 📷" : ""}${p.has_video ? " · 🎬" : ""}${p.button_text ? " · 🔗" : ""}<span class="lang-badges">${(p.langs || []).map(l => `<span>${l.toUpperCase()}</span>`).join("")}</span></span>${st}</div>
       <div class="pt">${esc(p.text || "(только фото)")}</div>
       <div class="pmeta"><span>→ ${esc(p.audience_titles.join(", "))}</span>${stats}</div>
       ${p.bonus ? `<div class="pmeta"><span style="color:var(--green)">🎁 бонус ${Math.round(p.bonus).toLocaleString("ru-RU")} сум · начислено ${p.bonus_ok} из ${p.bonus_total}</span>${p.bonus_wait ? `<span>в процессе: ${p.bonus_wait}</span>` : ""}${p.bonus_fail ? `<span class="late">не удалось: ${p.bonus_fail}</span>` : ""}</div>` : ""}
@@ -6273,10 +6280,26 @@ const poEd = langEditor("po-langs", 6, 4000, {uz: "Post matni (o'zbekcha)…", r
   en: "Post text (English)…"}, () => poCount());
 $("po-file").onchange = async ev => {
   const f = ev.target.files[0]; ev.target.value = ""; if (!f) return;
-  try { poPhoto = await reportJpeg(f); $("po-prev").src = poPhoto; $("po-photo-box").classList.remove("hidden");
-        $("po-photo-btn").classList.add("hidden"); poCount(); } catch (e) { toast(e.message); }
+  const isVideo = (f.type || "").startsWith("video/") || /\.mp4$/i.test(f.name || "");
+  try {
+    if (isVideo) {  // видео поста: только MP4, до 20 МБ — отправим файлом как есть
+      if (!/mp4/i.test(f.type || "") && !/\.mp4$/i.test(f.name || "")) throw new Error("Видео: только формат MP4.");
+      if (f.size > 20000000) throw new Error("Видео: не больше 20 МБ.");
+      poPhoto = await new Promise((ok, fail) => { const r = new FileReader();
+        r.onload = () => ok("data:video/mp4;base64," + String(r.result).split(",")[1]); r.onerror = () => fail(new Error("Не удалось прочитать видео."));
+        r.readAsDataURL(f); });
+      $("po-prev").style.display = "none"; $("po-prev-v").style.display = "block";
+      $("po-prev-v").src = URL.createObjectURL(f);
+    } else {
+      poPhoto = await reportJpeg(f);
+      $("po-prev-v").style.display = "none"; $("po-prev-v").removeAttribute("src"); $("po-prev").style.display = "";
+      $("po-prev").src = poPhoto;
+    }
+    $("po-photo-box").classList.remove("hidden"); $("po-photo-btn").classList.add("hidden"); poCount();
+  } catch (e) { toast(e.message); }
 };
-$("po-photo-del").onclick = () => { poPhoto = null; $("po-photo-box").classList.add("hidden"); $("po-photo-btn").classList.remove("hidden"); poCount(); };
+$("po-photo-del").onclick = () => { poPhoto = null; $("po-photo-box").classList.add("hidden"); $("po-photo-btn").classList.remove("hidden");
+  $("po-prev-v").pause(); $("po-prev-v").removeAttribute("src"); $("po-prev-v").style.display = "none"; $("po-prev").style.display = ""; poCount(); };
 document.querySelectorAll("#po-when button").forEach(b => b.onclick = () => {
   poWhen = b.dataset.w;
   document.querySelectorAll("#po-when button").forEach(x => x.classList.toggle("on", x === b));
