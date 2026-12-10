@@ -788,6 +788,17 @@ html.xp .su-p{display:grid;gap:6px;margin:12px 0;font-size:13.5px;color:#e2e8f0}
 html.xp .su-c{text-align:center;padding:11px;border-radius:14px;font-weight:800;font-size:15.5px;color:#1e293b;background:linear-gradient(90deg,#fff,#cbd5e1,#fff)}
 html.xp .su-off .su-c{background:rgba(255,255,255,.16);color:#e2e8f0;border:1px dashed rgba(226,232,240,.5)}
 /* бонусы, долг, рассрочка, замороженный */
+html.xp .card.xs{position:relative;overflow:hidden;padding:26px 28px 24px;color:#fff;
+ background:radial-gradient(120% 130% at 80% 20%,#201e25 0%,#141318 55%,#08070b 100%);border:1px solid rgba(214,182,128,.55);
+ box-shadow:0 18px 44px rgba(0,0,0,.55)}
+html.xp .card.xs:before{display:block;content:"";position:absolute;left:9px;top:9px;right:9px;bottom:9px;width:auto;height:auto;
+ border:1px solid rgba(214,182,128,.5);border-radius:14px;background:none;pointer-events:none}
+html.xp .card.xs:after{display:none}html.xp .card.xs .ic{display:none}
+html.xp .card.xs .xl{width:132px;aspect-ratio:1130/209;margin-bottom:18px;background:linear-gradient(180deg,#ead2a6,#bf9a63);
+ -webkit-mask:url(/static/radi-erp-logo.png) left center/contain no-repeat;mask:url(/static/radi-erp-logo.png) left center/contain no-repeat}
+html.xp .card.xs .cap{color:#cfccd6;letter-spacing:.06em;font-weight:600}html.xp .card.xs .num{color:#fff}
+html.xp .card.xs .num small{color:#e8e6ee}html.xp .card.xs .mini{color:#a9a5b3}
+html.xp .card.xs.frzc .cap{color:#7cc4ee}
 html.xp .xcard{position:relative;overflow:hidden;margin:0 0 14px;aspect-ratio:1.62/1;border-radius:22px;cursor:pointer;
  background:radial-gradient(120% 130% at 78% 38%,#201e25 0%,#141318 52%,#08070b 100%);border:1px solid rgba(214,182,128,.55);
  box-shadow:0 18px 44px rgba(0,0,0,.55),inset 0 0 0 1px rgba(0,0,0,.6);color:#fff;-webkit-tap-highlight-color:transparent}
@@ -969,10 +980,10 @@ function renderBonus(t) {
   const frzSum = (D.frz || []).reduce((a, x) => a + x.a, 0), act = bTab === "act";
   return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.pts}</div>
    <div class="seg" style="margin:0 0 14px"><button data-bt="act" class="${act ? "on" : ""}">${t.act} · ${m(D.points)}</button><button data-bt="frz" class="${act ? "" : "on"}">❄︎ ${t.frzT} · ${m(frzSum)}</button></div>
-   ${act ? `<div class="card bonus"><div class="ic">${I.gift}</div><div class="cap">${t.act}</div><div class="num">${m(D.points)} <small>${t.cur}</small></div><div class="mini">${t.actH}</div></div>
+   ${act ? `<div class="card bonus${XP ? " xs" : ""}"><div class="ic">${I.gift}</div>${XP ? '<div class="xl"></div>' : ""}<div class="cap">${t.act}</div><div class="num">${m(D.points)} <small>${t.cur}</small></div><div class="mini">${t.actH}</div></div>
      ${D.loy.length ? byDay(D.loy, x => `<div class="row" style="cursor:default"><div class="rt"><b>${t["k_" + x.k] || x.k}</b><div>${x.t}${x.s ? " · " + t.sale + " №" + x.s : ""}</div></div>
        <div class="am ${x.a < 0 ? "neg" : "pos"}">${x.a > 0 ? "+" : "−"}${m(Math.abs(x.a))}</div></div>`) : `<div class="card e" style="padding:30px 10px">${t.noh}</div>`}`
-   : `<div class="card bonus frzc"><div class="ic">❄︎</div><div class="cap">${t.frzT}</div><div class="num">${m(frzSum)} <small>${t.cur}</small></div><div class="mini">${t.frzH}</div></div>
+   : `<div class="card bonus frzc${XP ? " xs" : ""}"><div class="ic">❄︎</div>${XP ? '<div class="xl"></div>' : ""}<div class="cap">${XP ? "❄︎ " : ""}${t.frzT}</div><div class="num">${m(frzSum)} <small>${t.cur}</small></div><div class="mini">${t.frzH}</div></div>
      ${D.frz.length ? `<div class="card list">${D.frz.map(x => `<div class="row" style="cursor:default"><div class="rt"><b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}${x.d ? " · " + x.d : ""}</b><div>❄︎ ${t.till} ${x.u}</div></div>
        <div class="am">${m(x.a)}</div></div>`).join("")}</div>` : `<div class="card e" style="padding:30px 10px">${t.nofrz}</div>`}`}`;
 }
