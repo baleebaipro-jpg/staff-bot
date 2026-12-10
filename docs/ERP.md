@@ -611,6 +611,6 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 - Только для клиентов RADI ERP (страница `/erptest?bot=main`, `html.xp`); кабинет клиентов из BILLZ не меняется.
 - Карта бонусов (`xCard` в `erp_testbot.py`, CSS `.xcard`): тёмная, золотая рамка с ромбами, логотип RADI & CO. (золотом,
   маска по `static/radi-erp-logo.png`), «Bonus ballaringiz», сумма, замороженные бонусы, «Batafsil», имя клиента из ERP;
-  справа картинка `static/xp-card-art.jpg`. Нажатие — экран бонусов.
+  справа картинка `static/xp-card-art.jpg`; по карте бежит блик (`.xsh`, как у «Silver darajasiga ko'tarilish»). Нажатие — экран бонусов.
 - Аватар без фото — логотип RADI & CO. в белом круге (`xpAva`).
 - Внутри (экран «Bonus ballaringiz») карточки «Faol» и «Muzlatilgan» — строгие, тёмные, золотая рамка и логотип, без картинки (класс `.xs`).

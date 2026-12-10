@@ -799,6 +799,11 @@ html.xp .card.xs .xl{width:132px;aspect-ratio:1130/209;margin-bottom:18px;backgr
 html.xp .card.xs .cap{color:#cfccd6;letter-spacing:.06em;font-weight:600}html.xp .card.xs .num{color:#fff}
 html.xp .card.xs .num small{color:#e8e6ee}html.xp .card.xs .mini{color:#a9a5b3}
 html.xp .card.xs.frzc .cap{color:#7cc4ee}
+html.xp .xcard .xsh{position:absolute;top:0;left:0;width:42%;height:100%;pointer-events:none;z-index:6;
+ background:linear-gradient(100deg,transparent,rgba(255,236,200,.24),transparent);animation:xShine 3.2s ease-in-out infinite}
+html.xp .xcard{animation:xGlow 3.2s ease-in-out infinite}
+@keyframes xShine{0%{transform:translateX(-120%) skewX(-12deg)}60%,100%{transform:translateX(320%) skewX(-12deg)}}
+@keyframes xGlow{0%,100%{box-shadow:0 18px 44px rgba(0,0,0,.55),0 0 0 rgba(214,182,128,0)}50%{box-shadow:0 18px 44px rgba(0,0,0,.55),0 0 26px rgba(214,182,128,.28)}}
 html.xp .xcard{position:relative;overflow:hidden;margin:0 0 14px;aspect-ratio:1.62/1;border-radius:22px;cursor:pointer;
  background:radial-gradient(120% 130% at 78% 38%,#201e25 0%,#141318 52%,#08070b 100%);border:1px solid rgba(214,182,128,.55);
  box-shadow:0 18px 44px rgba(0,0,0,.55),inset 0 0 0 1px rgba(0,0,0,.6);color:#fff;-webkit-tap-highlight-color:transparent}
@@ -924,7 +929,7 @@ function bindSlider() {
 }
 function xCard(t) {
   const n = m(D.points), fs = n.length <= 7 ? 44 : n.length <= 10 ? 36 : 30;
-  return `<div class="xcard" data-v="bonus"><i class="xf"></i><i class="xd t"></i><i class="xd l"></i><i class="xd r"></i><div class="xart"></div>
+  return `<div class="xcard" data-v="bonus"><i class="xsh"></i><i class="xf"></i><i class="xd t"></i><i class="xd l"></i><i class="xd r"></i><div class="xart"></div>
    <div class="xb"><div class="xlogo"></div><div class="xcap">${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
     ${D.frozen ? `<div class="xfz">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="xbot"><div class="xmore">${t.more}<span>›</span></div><div class="xname">${esc(D.name || "")}</div></div></div></div>`;
