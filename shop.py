@@ -144,6 +144,24 @@ def save_settings(data: dict):
         return False, "Проверьте числа."
     if "client_live" in data:
         st["client_live"] = bool(data["client_live"])
+    if "tag_layout" in data:  # шаблон этикетки (ценника) — один для всех
+        L = data["tag_layout"]
+        if L is None:
+            st.pop("tag_layout", None)
+        else:
+            if not isinstance(L, dict) or not isinstance(L.get("rows"), list) or len(L["rows"]) > 10:
+                return False, "Неверный шаблон этикетки."
+            keys = {"n", "p", "s", "b", "d"}
+            rows = []
+            for r in L["rows"]:
+                if not isinstance(r, dict) or r.get("k") not in keys:
+                    return False, "Неверный шаблон этикетки."
+                num = lambda v, lo, hi, d=0: min(hi, max(lo, float(v))) if isinstance(v, (int, float)) else d
+                rows.append({"k": r["k"], "show": bool(r.get("show")), "al": r.get("al") if r.get("al") in ("l", "c", "r") else "c",
+                             "size": num(r.get("size"), 40, 250, 100), "w": int(num(r.get("w"), 100, 900, 400)),
+                             "it": bool(r.get("it")), "dy": num(r.get("dy"), -4, 4), "h": num(r.get("h"), 0, 90)})
+            fit = L.get("fit") if L.get("fit") in ("space-between", "flex-start", "center", "space-evenly") else "space-between"
+            st["tag_layout"] = {"fit": fit, "rows": rows}
     core.flag_json("shop_settings", st)
     return True, "Настройки сохранены"
 
