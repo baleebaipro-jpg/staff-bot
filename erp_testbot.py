@@ -788,6 +788,29 @@ html.xp .su-p{display:grid;gap:6px;margin:12px 0;font-size:13.5px;color:#e2e8f0}
 html.xp .su-c{text-align:center;padding:11px;border-radius:14px;font-weight:800;font-size:15.5px;color:#1e293b;background:linear-gradient(90deg,#fff,#cbd5e1,#fff)}
 html.xp .su-off .su-c{background:rgba(255,255,255,.16);color:#e2e8f0;border:1px dashed rgba(226,232,240,.5)}
 /* бонусы, долг, рассрочка, замороженный */
+html.xp .xcard{position:relative;overflow:hidden;margin:0 0 14px;aspect-ratio:1.62/1;border-radius:22px;cursor:pointer;
+ background:radial-gradient(120% 130% at 78% 38%,#201e25 0%,#141318 52%,#08070b 100%);border:1px solid rgba(214,182,128,.55);
+ box-shadow:0 18px 44px rgba(0,0,0,.55),inset 0 0 0 1px rgba(0,0,0,.6);color:#fff;-webkit-tap-highlight-color:transparent}
+html.xp .xcard:active{transform:scale(.985)}
+html.xp .xcard .xf{position:absolute;inset:4.2% 3.2%;border:1px solid rgba(214,182,128,.6);border-radius:14px;pointer-events:none;z-index:3}
+html.xp .xcard .xd{position:absolute;width:9px;height:9px;transform:translate(-50%,-50%) rotate(45deg);border:1px solid rgba(214,182,128,.85);
+ background:#141318;z-index:4}
+html.xp .xcard .xd.t{left:47%;top:4.2%}html.xp .xcard .xd.l{left:3.2%;top:52%}html.xp .xcard .xd.r{left:96.8%;top:52%}
+html.xp .xcard .xart{position:absolute;right:4.5%;top:5%;width:42%;aspect-ratio:826/756;background:url(/static/xp-card-art.jpg) center/100% 100% no-repeat;z-index:2;
+ -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 7%,#000 70%,transparent 100%),linear-gradient(to right,transparent 0,#000 11%,#000 93%,transparent 100%);-webkit-mask-composite:source-in;
+ mask-image:linear-gradient(to bottom,transparent 0,#000 7%,#000 70%,transparent 100%),linear-gradient(to right,transparent 0,#000 11%,#000 93%,transparent 100%);mask-composite:intersect}
+html.xp .xcard .xb{position:absolute;left:8%;top:14%;bottom:10%;right:8%;z-index:5;display:flex;flex-direction:column}
+html.xp .xcard .xlogo{width:40%;aspect-ratio:1130/209;background:linear-gradient(180deg,#ead2a6,#bf9a63);
+ -webkit-mask:url(/static/radi-erp-logo.png) left center/contain no-repeat;mask:url(/static/radi-erp-logo.png) left center/contain no-repeat}
+html.xp .xcard .xcap{margin-top:auto;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#cfccd6}
+html.xp .xcard .xnum{font-weight:800;line-height:1.05;margin-top:4px;letter-spacing:-.01em;white-space:nowrap;text-shadow:0 2px 12px rgba(0,0,0,.6)}
+html.xp .xcard .xnum small{font-size:14px;font-weight:500;color:#e8e6ee;margin-left:2px}
+html.xp .xcard .xfz{margin-top:6px;font-size:12px;font-weight:500;color:#5db4e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+html.xp .xcard .xbot{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:auto;padding-top:8px}
+html.xp .xcard .xmore{font-size:14.5px;font-weight:600;color:#fff;white-space:nowrap}html.xp .xcard .xmore span{margin-left:8px;opacity:.85}
+html.xp .xcard .xname{font-size:17px;font-weight:300;letter-spacing:.01em;color:#dcbd8c;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ text-shadow:0 1px 10px rgba(0,0,0,.9)}
+html.xp .hdr .ava .ini.lg{background:#fff;padding:18%}html.xp .hdr .ava .ini.lg img{width:100%;height:auto;border:0;border-radius:0;background:none;object-fit:contain}
 html.xp .bonus{background:linear-gradient(135deg,#a78bfa 0%,#7c3aed 55%,#4c1d95 100%);border:1px solid rgba(196,181,253,.45);
  box-shadow:0 18px 40px rgba(124,58,237,.38),inset 0 1px 0 rgba(255,255,255,.3);color:#fff}
 html.xp .bonus:before{background:rgba(255,255,255,.12)}html.xp .bonus:after{background:rgba(255,255,255,.07)}
@@ -888,9 +911,16 @@ function bindSlider() {
   timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
   trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
 }
+function xCard(t) {
+  const n = m(D.points), fs = n.length <= 7 ? 44 : n.length <= 10 ? 36 : 30;
+  return `<div class="xcard" data-v="bonus"><i class="xf"></i><i class="xd t"></i><i class="xd l"></i><i class="xd r"></i><div class="xart"></div>
+   <div class="xb"><div class="xlogo"></div><div class="xcap">${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
+    ${D.frozen ? `<div class="xfz">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
+    <div class="xbot"><div class="xmore">${t.more}<span>›</span></div><div class="xname">${esc(D.name || "")}</div></div></div></div>`;
+}
 function xpAva() {
-  const ini = esc((D.name || "?").trim().split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase());
-  return (D.ava_v ? `<img src="/avatar/${D.uid}.jpg?v=${D.ava_v}" onerror="this.outerHTML='<div class=ini>${ini}</div>'">` : `<div class="ini">${ini}</div>`)
+  const ini = '<div class="ini lg"><img src="/static/radi-erp-logo.png" alt="RADI"></div>';
+  return (D.ava_v ? `<img src="/avatar/${D.uid}.jpg?v=${D.ava_v}" onerror="this.outerHTML=this.dataset.f" data-f='${ini}'>` : ini)
     + (D.tier ? `<div class="tb">${D.tier.emoji}</div>` : "");
 }
 function toast(m) { const d = document.createElement("div"); d.className = "toast"; d.textContent = m; document.body.appendChild(d); setTimeout(() => d.remove(), 3200); }
@@ -983,9 +1013,9 @@ function render() {
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
    ${XP ? silverUp(t) : slider(t)}
-   <div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
+   ${XP ? xCard(t) : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
-    <div class="more">${t.more}<span>›</span></div></div>
+    <div class="more">${t.more}<span>›</span></div></div>`}
    <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
     <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
    ${D.debt ? `<div class="card bonus dcard tap" data-v="debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div>
