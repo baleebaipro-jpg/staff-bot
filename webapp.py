@@ -1127,7 +1127,9 @@ def api_shop_sale(uid, data):
 def erptest_page():
     """Мини-приложение тестового бота «XUPING Bonus TEST» (данные RADI ERP)."""
     import erp_testbot
-    return app.response_class(erp_testbot.PAGE, mimetype="text/html")
+    resp = app.response_class(erp_testbot.PAGE, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"  # Telegram (iPhone) хранил старую страницу
+    return resp
 
 
 @app.route("/slide/<token>.jpg")
