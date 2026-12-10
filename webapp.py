@@ -3176,6 +3176,27 @@ PAGE = r"""<!doctype html>
   .dk-modal input { width: 100%; box-sizing: border-box; }
   .dk-prev { background: #ece9f3; border-radius: 18px; display: grid; place-items: center; min-height: 240px; overflow: hidden; }
   .dk-prev .lbl { background: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+  .tg-wrap { display: grid; gap: 0 16px; }
+  body.erp-desk .tg-wrap { grid-template-columns: minmax(0,1fr) 380px; align-items: start; }
+  body.erp-desk .tg-side { position: sticky; top: 12px; order: 2; }
+  .tg-side { order: -1; }
+  body:not(.erp-desk) .tg-side { position: sticky; top: 0; z-index: 3; }
+  body:not(.erp-desk) .tg-side .card { padding: 8px 12px; margin-bottom: 10px; }
+  body:not(.erp-desk) .tg-side .dk-prev { min-height: 120px; }
+  .tg-row.off { opacity: .6; }
+  .tg-rh { display: flex; align-items: center; gap: 10px; }
+  .tg-rh b { font-size: 16px; }
+  .tg-seg { display: flex; flex-wrap: wrap; }
+  .tg-seg button { flex: 1; white-space: nowrap; }
+  .tg-r { display: flex; align-items: center; gap: 12px; }
+  .tg-r input { flex: 1; margin: 0; padding: 0; accent-color: var(--blue, #7c3aed); }
+  .tg-r b { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+  /* «Все модули» на телефоне: разделы свёрнуты, нажатие — открыть */
+  .mod-c .mod-h { cursor: pointer; margin-bottom: 0 !important; border-bottom: 0 !important; padding-bottom: 0 !important; }
+  .mod-c .mod-h::after { content: "›"; margin-left: auto; font-size: 24px; color: var(--hint); transition: transform .25s; }
+  .mod-c.open .mod-h::after { transform: rotate(90deg); }
+  .mod-c .mod-grid { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .mod-c.open .mod-grid { display: grid; }
 
   .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
   body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
@@ -7680,16 +7701,16 @@ window.addEventListener("resize", () => { clearTimeout(window._dkT); window._dkT
   document.body.classList.toggle("erp-desk", on);
   if (shopS) renderShop();
 }, 150); });
+let sideOpen = {};  // разделы бокового меню, открытые / закрытые вручную (до перехода на другой экран)
 function erpSide() {
   let el = $("erp-side");
   if (!el) { el = document.createElement("aside"); el.id = "erp-side"; document.body.appendChild(el); el.onclick = deskNav; }
   const p = shopS.me.perms, own = shopS.me.role === "owner", set = p.includes("settings");
   const cur = shopTab === "menu" ? ({client: "clients", company: "companies", "debt-stats": "debts"}[shopSub] || shopSub || "menu") : shopTab;
   const it = (k, t) => `<button data-dk="${k}" class="${cur === k ? "on" : ""}">${t}</button>`;
-  let open = []; try { open = JSON.parse(localStorage.getItem("radi_side_open") || "[]"); } catch (e) {}
-  const grp = (ic, t, items) => {  // раздел раскрывается / сворачивается (как в BILLZ); раздел текущего экрана — открыт
+  const grp = (ic, t, items) => {  // разделы свёрнуты; нажатие — открыть / закрыть; раздел текущего экрана — открыт
     items = items.filter(Boolean); if (!items.length) return "";
-    const here = items.some(x => x.includes('class="on"')), on = here || open.includes(t);
+    const here = items.some(x => x.includes('class="on"')), on = t in sideOpen ? sideOpen[t] : here;
     return `<div class="ds-g ${on ? "open" : ""}"><button class="ds-h ${here ? "here" : ""}" data-dg="${t}"><span class="ds-i">${ERP_ICONS[ic]}</span><span class="ds-t">${t}</span><span class="ds-ch">›</span></button>
       <div class="ds-items"><div class="ds-in">${items.join("")}</div></div></div>`; };
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
@@ -7710,11 +7731,9 @@ function erpSide() {
 function deskNav(e) {
   if (e.target.closest("#ds-me")) { profileSheet(); return; }
   const g = e.target.closest("[data-dg]");
-  if (g) { const box = g.parentElement, t = g.dataset.dg; box.classList.toggle("open");
-    let open = []; try { open = JSON.parse(localStorage.getItem("radi_side_open") || "[]"); } catch (z) {}
-    open = open.filter(x => x !== t); if (box.classList.contains("open")) open.push(t);
-    try { localStorage.setItem("radi_side_open", JSON.stringify(open)); } catch (z) {} return; }
+  if (g) { const box = g.parentElement; box.classList.toggle("open"); sideOpen[g.dataset.dg] = box.classList.contains("open"); return; }
   const b = e.target.closest("[data-dk]"); if (!b) return;
+  sideOpen = {};  // перешли на другой экран — открыт только его раздел
   const k = b.dataset.dk;
   if (["home", "catalog", "sell", "list"].includes(k)) { shopTab = k; shopSub = null; } else { shopTab = "menu"; shopSub = k; shopSubPrev = null; }
   setSec = null;
@@ -7952,14 +7971,40 @@ function barSVG(s) {
   const {m, ean} = barModules(s), q = ean ? 9 : 10, W = m.length + q * 2;
   let r = "", i = 0;
   while (i < m.length) { if (m[i] === "1") { let j = i; while (m[j] === "1") j++; r += `<rect x="${i + q}" y="0" width="${j - i}" height="40"/>`; i = j; } else i++; }
-  return `<svg viewBox="0 0 ${W} 40" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${r}</svg>
-    <div class="d">${ean ? `${s[0]}&nbsp;&nbsp;${s.slice(1, 7)}&nbsp;&nbsp;${s.slice(7)}` : esc(s)}</div>`;
+  return `<svg viewBox="0 0 ${W} 40" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${r}</svg>`;
 }
-function tagHTML(x) {
-  return `<div class="lbl"><div class="p">${sm(x.price)} UZS</div>${x.sku ? `<div class="s">${esc(x.sku)}</div>` : ""}<div class="b">${barSVG(x.barcode || x.sku || "")}</div></div>`;
+/* Шаблон этикетки (Настройки → «🏷 Этикетка», один для всех): порядок строк, показ, выравнивание, размер, жирность, курсив, сдвиг */
+const TAG_ROWS = {n: "Название товара", p: "Цена", s: "Артикул", b: "Штрихкод", d: "Цифры штрихкода"};
+const TAG_DEF = () => ({fit: "space-between", rows: [
+  {k: "n", show: false, al: "c", size: 100, w: 600, it: false, dy: 0},
+  {k: "p", show: true, al: "c", size: 100, w: 800, it: false, dy: 0},
+  {k: "s", show: true, al: "c", size: 100, w: 700, it: true, dy: 0},
+  {k: "b", show: true, h: 0, dy: 0},
+  {k: "d", show: true, al: "c", size: 100, w: 400, it: false, dy: 0}]});
+function tagLayout(L) {
+  L = L || (shopS && shopS.settings && shopS.settings.tag_layout);
+  const D = TAG_DEF(); if (!L || !Array.isArray(L.rows)) return D;
+  const rows = L.rows.filter(r => r && TAG_ROWS[r.k]).map(r => Object.assign({}, D.rows.find(d => d.k === r.k), r));
+  D.rows.forEach(d => { if (!rows.some(r => r.k === d.k)) rows.push(d); });
+  return {fit: L.fit || D.fit, rows};
+}
+function tagHTML(x, L) {
+  L = tagLayout(L);
+  const code = x.barcode || x.sku || "", bm = code ? barModules(code) : null;
+  const txt = {n: esc(x.name || ""), p: sm(x.price) + " UZS", s: esc(x.sku || ""),
+    d: !code ? "" : bm.ean ? `${code[0]}&nbsp;&nbsp;${code.slice(1, 7)}&nbsp;&nbsp;${code.slice(7)}` : esc(code)};
+  return `<div class="lbl" style="justify-content:${L.fit}">${L.rows.filter(r => r.show).map(r => {
+    const mt = r.dy ? `margin-top:${r.dy}mm;` : "";
+    if (r.k === "b") return code ? `<div class="b" style="${mt}${r.h ? `flex:none;height:${r.h}%;` : ""}">${barSVG(code)}</div>` : "";
+    if (!txt[r.k]) return "";
+    return `<div class="${r.k}" style="${mt}width:100%;text-align:${{l: "left", c: "center", r: "right"}[r.al] || "center"};font-size:calc(var(--f${r.k}) * ${(+r.size || 100) / 100});font-weight:${+r.w || 400};font-style:${r.it ? "italic" : "normal"}">${txt[r.k]}</div>`;
+  }).join("")}</div>`;
 }
 function tagCSS(w, h) {
+  const f = Math.min(w, h * 1.5);
   return `@page{size:${w}mm ${h}mm;margin:0}html,body{margin:0;padding:0;background:#fff}
+    .lbl{--fn:${f * .16}pt;--fp:${f * .3}pt;--fs:${f * .21}pt;--fd:${f * .17}pt}
+    .n{line-height:1.05;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     .lbl{width:${w}mm;height:${h}mm;box-sizing:border-box;padding:${h * .05}mm ${w * .05}mm ${h * .03}mm;display:flex;flex-direction:column;align-items:center;justify-content:space-between;
       overflow:hidden;page-break-after:always;break-after:page;font-family:Arial,Helvetica,sans-serif;color:#000;text-align:center}
     .lbl:last-child{page-break-after:auto;break-after:auto}
@@ -7967,13 +8012,13 @@ function tagCSS(w, h) {
     .b{width:100%;flex:1;display:flex;flex-direction:column;min-height:0;justify-content:flex-end}.b svg{width:100%;flex:1;min-height:0;display:block;fill:#000}
     .d{font-size:${Math.min(w, h * 1.5) * .17}pt;line-height:1.1;letter-spacing:.04em;white-space:nowrap}`;
 }
-function printTags(list) {
+function printTags(list, L) {
   const total = list.reduce((a, t) => a + t.n, 0);
   if (!total) return toast("Нечего печатать");
   if (total > 300 && !confirm(`Напечатать ${total} ценников?`)) return;
   const [w, h] = tagSize();
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Ценники</title><style>${tagCSS(w, h)}</style></head><body>`
-    + list.map(t => tagHTML(t.x).repeat(t.n)).join("") + "</body></html>";
+    + list.map(t => tagHTML(t.x, L).repeat(t.n)).join("") + "</body></html>";  // шаблон — из настроек (L — из редактора)
   const old = $("tag-print"); if (old) old.remove();
   const f = document.createElement("iframe"); f.id = "tag-print";
   f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
@@ -7998,14 +8043,17 @@ function tagDialog(items) {
             <div class="hint" style="font-size:13px;margin-top:6px">Всего: ${items.reduce((a, y) => a + Math.max(0, Math.round(y.stock || 0)), 0)} шт.</div>`}
         <div class="hint" style="font-size:12px;margin-top:14px">В окне печати выберите принтер Xprinter. В первый раз в «Дополнительных настройках» поставьте размер бумаги ${w}×${h} мм и поля «Нет».</div>
       </div>
-      <div class="dk-prev"><style>${tagCSS(w, h).replace(/@page[^}]*}|html,body[^}]*}/g, "").replace(/\.(lbl|p|s|b|d)\b/g, ".dk-prev .$1")}</style>
+      <div class="dk-prev"><style>${tagCSS(w, h).replace(/@page[^}]*}|html,body[^}]*}/g, "").replace(/\.(lbl|n|p|s|b|d)\b/g, ".dk-prev .$1")}</style>
         <div style="transform:scale(${sc / 3.78});transform-origin:center">${tagHTML(x)}</div></div></div>
+      ${shopS.me.perms.includes("settings") ? `<button class="link" id="tg-set" style="display:block;margin:0 auto 10px;font-size:14px">⚙️ Настроить этикетку</button>` : ""}
       <div class="dk-btns"><button class="btn btn-soft" id="tg-test">Тестовая печать</button><button class="btn btn-main" id="tg-all">Печатать все</button></div>`, "dk-modal");
     el.querySelectorAll("[data-ts]").forEach(b => b.onclick = () => { size = b.dataset.ts.split("x").map(Number); try { localStorage.setItem("radi_tag_size", JSON.stringify(size)); } catch (e) {} draw(); });
     el.querySelectorAll("[data-tm]").forEach(b => b.onclick = () => { mode = b.dataset.tm; draw(); });
     if ($("tg-skip")) $("tg-skip").onchange = e => { skip = e.target.checked; };
     if ($("tg-n")) $("tg-n").oninput = e => { catQty[x.id] = Math.max(1, Math.min(999, parseInt(e.target.value) || 1)); };
     $("tg-test").onclick = () => printTags([{x, n: 1}]);
+    if ($("tg-set")) $("tg-set").onclick = () => { el.remove(); document.querySelectorAll(".dk-drawer, #dk-drawer").forEach(d => d.remove());
+      shopTab = "menu"; shopSub = "set"; shopSubPrev = null; setSec = "tags"; renderShop(); window.scrollTo(0, 0); };
     $("tg-all").onclick = () => {
       const list = items.map(y => ({x: y, n: mode === "stock" ? Math.max(skip ? 0 : 1, Math.round(y.stock || 0)) : (catQty[y.id] || 1)})).filter(t => t.n > 0);
       el.remove(); printTags(list);
@@ -8558,6 +8606,7 @@ let shopCid = null, shopSubPrev = null, debtTab = "debts", debtFlt = "all", debt
 const DEBT_PER = [20, 50, 100];
 let debtPage = 0, debtPer = (() => { try { return DEBT_PER.includes(+localStorage.getItem("radi_debt_per")) ? +localStorage.getItem("radi_debt_per") : 20; } catch (e) { return 20; } })();
 const MOD_SOON = "скоро";
+let modOpen = {};  // «Все модули»: какие разделы открыты (по умолчанию все свёрнуты)
 function shopMenu() {
   const p = shopS.me.perms, owner = shopS.me.role === "owner" || p.includes("settings");
   const subs = {bonus: ["Бонусы", shopBonus], set: ["Настройки", shopSettings], drafts: ["Отложенные", shopDrafts],
@@ -8568,7 +8617,7 @@ function shopMenu() {
   if (shopSub && subs[shopSub]) { $("sh-title").textContent = shopSub === "set" && setSec && SET_SECS[setSec] ? SET_SECS[setSec] : subs[shopSub][0]; backToMenu(); return subs[shopSub][1](); }
   $("sh-title").textContent = "Все модули";
   const btn = (k, t, off) => `<button class="card ${off ? "mod-off" : ""}" data-mi="${k}" ${off ? "disabled" : ""}>${t}${off ? `<small>${MOD_SOON}</small>` : ""}</button>`;
-  const sec = (icon, title, btns) => `<div class="card"><div class="mod-h"><span>${icon}</span><b>${title}</b></div><div class="menu-grid mod-grid">${btns.join("")}</div></div>`;
+  const sec = (icon, title, btns) => `<div class="card mod-c ${modOpen[title] ? "open" : ""}"><div class="mod-h" data-mo="${title}"><span>${icon}</span><b>${title}</b></div><div class="menu-grid mod-grid">${btns.join("")}</div></div>`;
   $("shop-body").innerHTML =
     sec("🛒", "Товары", [btn("go:catalog", "Каталог"), btn("x", "Заказы", 1), btn("x", "Инвентаризация", 1), btn("x", "Трансфер", 1),
       btn("x", "Переоценка", 1), btn("x", "Списание", 1), btn("x", "Поставщики", 1)])
@@ -8588,6 +8637,7 @@ function shopMenu() {
     <button class="btn btn-soft" style="width:100%" id="mi-apk">Скопировать ссылку</button></div>`);
   if ($("mi-apk")) $("mi-apk").onclick = () => { const u = location.origin + "/app/radi-erp.apk";
     try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
+  document.querySelectorAll("[data-mo]").forEach(hh => hh.onclick = () => { const c = hh.parentElement; c.classList.toggle("open"); modOpen[hh.dataset.mo] = c.classList.contains("open"); });
   document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
     const k = b.dataset.mi; if (k === "x") return;
     if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; shopGo(); return; }
@@ -9529,11 +9579,57 @@ function helpSheet() {
 }
 /* --- настройки: список разделов (как в BILLZ) → раздел --- */
 let setSec = null;
-const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды"};
+const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка"};
+/* Настройки → «Этикетка»: шаблон ценника с живым предпросмотром (сохраняется для всех) */
+let tagEd = null;
+function tagSettings(back) {
+  if (!tagEd) tagEd = JSON.parse(JSON.stringify(tagLayout()));
+  const L = tagEd, [w, h] = tagSize(), sc = isDesk() ? Math.min(300 / w, 220 / h) : Math.min(180 / w, 104 / h);
+  const sample = {name: "KOMPLEKT / НАБОР", price: 1250000, sku: "RCO-78030", barcode: "2000000031842"};
+  const seg = (k, cur, list) => `<div class="seg tg-seg">${list.map(([v, t]) => `<button data-tv="${k}:${v}" class="${String(cur) === String(v) ? "on" : ""}">${t}</button>`).join("")}</div>`;
+  const rng = (k, v, min, max, st, unit) => `<div class="tg-r"><input type="range" data-tr="${k}" min="${min}" max="${max}" step="${st}" value="${v}"><b>${unit(v)}</b></div>`;
+  const tgBtns = `<button class="btn btn-main" style="width:100%;margin-top:12px" id="tg-save">Сохранить для всех</button>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-soft" style="flex:1" id="tg-tp">🖨 Тестовая печать</button><button class="btn btn-soft" style="flex:1" id="tg-reset">Сбросить</button></div>
+      <div class="hint" style="font-size:12px;margin-top:10px">Шаблон один для всех компьютеров и телефонов. Размер этикетки запоминается на этом устройстве.</div>`;
+  const rowEd = (r, i) => `<div class="card tg-row ${r.show ? "" : "off"}" data-ti="${i}">
+      <div class="tg-rh"><label class="sw"><input type="checkbox" data-tsw="${i}" ${r.show ? "checked" : ""}><span></span></label><b>${TAG_ROWS[r.k]}</b>
+        <span style="margin-left:auto;display:flex;gap:6px"><button class="sh-icon" data-tup="${i}" ${i ? "" : "disabled"} title="Выше">↑</button><button class="sh-icon" data-tdn="${i}" ${i < L.rows.length - 1 ? "" : "disabled"} title="Ниже">↓</button></span></div>
+      ${r.show ? (r.k === "b" ? `<div class="f-lbl">Высота штрихкода</div>${rng(i + ":h", r.h, 0, 90, 5, v => +v ? v + " %" : "авто")}`
+        : `<div class="f-lbl">Выравнивание</div>${seg(i + ":al", r.al, [["l", "Слева"], ["c", "По центру"], ["r", "Справа"]])}
+          <div class="f-lbl">Размер шрифта</div>${rng(i + ":size", r.size, 40, 250, 5, v => v + " %")}
+          <div class="f-lbl">Жирность</div>${seg(i + ":w", r.w, [[400, "Обычный"], [600, "Полужирный"], [800, "Жирный"]])}
+          <div class="f-lbl">Курсив</div>${seg(i + ":it", r.it ? 1 : 0, [[0, "Нет"], [1, "Да"]])}`)
+        + `<div class="f-lbl">Сдвиг по вертикали</div>${rng(i + ":dy", r.dy, -4, 4, 0.25, v => (+v > 0 ? "+" : "") + v + " мм")}` : ""}</div>`;
+  $("shop-body").innerHTML = back + `<div class="tg-wrap"><div class="tg-ed">
+      <div class="card"><div class="f-lbl" style="margin-top:0">Размер этикетки, мм</div>
+        <div class="seg tg-seg">${TAG_SIZES.map(z => `<button data-tz="${z.join("x")}" class="${z.join("x") === tagSize().join("x") ? "on" : ""}">${z[0]}×${z[1]}</button>`).join("")}</div>
+        <div class="f-lbl">Расположение строк</div>${seg("fit", L.fit, [["space-between", "Растянуть"], ["flex-start", "Сверху"], ["center", "По центру"], ["space-evenly", "Равномерно"]])}</div>
+      ${L.rows.map(rowEd).join("")}</div>
+    <div class="tg-side"><div class="card"><div class="f-lbl" style="margin-top:0">Предпросмотр · ${w}×${h} мм</div>
+      <div class="dk-prev"><style>${tagCSS(w, h).replace(/@page[^}]*}|html,body[^}]*}/g, "").replace(/\.(lbl|n|p|s|b|d)\b/g, ".dk-prev .$1")}</style>
+        <div id="tg-pv" style="transform:scale(${sc / 3.78});transform-origin:center">${tagHTML(sample, L)}</div></div>
+      ${isDesk() ? tgBtns : ""}</div></div></div>${isDesk() ? "" : `<div class="card">${tgBtns}</div>`}`;
+  if ($("set-back")) $("set-back").onclick = () => { tagEd = null; setSec = null; renderShop(); };
+  const redraw = () => { const y = window.scrollY; tagSettings(back); window.scrollTo(0, y); };
+  const setv = (i, f, v) => { if (i === "fit") L.fit = v; else L.rows[+i][f] = v; };
+  document.querySelectorAll("[data-tv]").forEach(b => b.onclick = () => { const [i, f, v] = b.dataset.tv.split(":").length === 2 ? ["fit", "", b.dataset.tv.split(":")[1]] : b.dataset.tv.split(":");
+    setv(i, f, f === "w" ? +v : f === "it" ? v === "1" : v); redraw(); });
+  const unit = {h: v => +v ? v + " %" : "авто", size: v => v + " %", dy: v => (+v > 0 ? "+" : "") + v + " мм"};
+  document.querySelectorAll("[data-tr]").forEach(inp => { inp.oninput = () => { const [i, f] = inp.dataset.tr.split(":"); L.rows[+i][f] = +inp.value;
+      inp.nextElementSibling.textContent = unit[f](inp.value); $("tg-pv").innerHTML = tagHTML(sample, L); }; });
+  document.querySelectorAll("[data-tsw]").forEach(c => c.onchange = () => { L.rows[+c.dataset.tsw].show = c.checked; redraw(); });
+  document.querySelectorAll("[data-tup]").forEach(b => b.onclick = () => { const i = +b.dataset.tup; [L.rows[i - 1], L.rows[i]] = [L.rows[i], L.rows[i - 1]]; redraw(); });
+  document.querySelectorAll("[data-tdn]").forEach(b => b.onclick = () => { const i = +b.dataset.tdn; [L.rows[i + 1], L.rows[i]] = [L.rows[i], L.rows[i + 1]]; redraw(); });
+  document.querySelectorAll("[data-tz]").forEach(b => b.onclick = () => { try { localStorage.setItem("radi_tag_size", JSON.stringify(b.dataset.tz.split("x").map(Number))); } catch (e) {} redraw(); });
+  $("tg-reset").onclick = () => { tagEd = TAG_DEF(); redraw(); toast("Как было по умолчанию — нажмите «Сохранить», чтобы применить"); };
+  $("tg-tp").onclick = () => printTags([{x: sample, n: 1}], L);
+  $("tg-save").onclick = () => api("/api/shop/settings", {action: "settings", tag_layout: L}).then(r => { toast(r.msg); if (r.ok) { shopS.settings.tag_layout = JSON.parse(JSON.stringify(L)); loadShop(true); } }).catch(e => toast(e.message));
+}
 function shopSettings() {
   const S = shopS, st = S.settings, me = S.me, P = me.perms, own = me.role === "owner", set = P.includes("settings");
   const coT = ((S.companies || []).find(x => x.id === S.company) || {}).title || "";
   if (setSec && !SET_SECS[setSec]) setSec = null;
+  if (setSec !== "tags") tagEd = null;
   if (setSec && !["profile", "ui"].includes(setSec) && !set) setSec = null;
   const back = isDesk() && setSec ? `<button class="set-back" id="set-back">‹ Все настройки</button>` : "";
   if (!setSec) {
@@ -9544,7 +9640,8 @@ function shopSettings() {
       ${set || own ? `<div class="card set-list">${set ? row("shops", "🏪", "Магазины", "Список магазинов") : ""}
         ${own ? row("staff", "💼", "Сотрудники и роли", "Сотрудники · Роли · Доступы") : ""}
         ${set ? row("money", "💵", "Валюты и оплаты", "Валюты · Тип оплат") : ""}</div>` : ""}
-      ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>` : ""}`;
+      ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>
+      <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}`;
     document.querySelectorAll("[data-ss]").forEach(b => b.onclick = () => {
       if (b.dataset.ss === "staff") { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); return; }
       setSec = b.dataset.ss; renderShop(); window.scrollTo(0, 0); });
@@ -9553,6 +9650,7 @@ function shopSettings() {
   const opt = (list, cur, empty) => (empty ? `<option value="">${empty}</option>` : "") + list.map(([v, t]) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""}>${esc(t)}</option>`).join("");
   const post = body => api("/api/shop/settings", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   let h = "";
+  if (setSec === "tags") return tagSettings(back);
   if (setSec === "profile") h = `<div class="card"><div class="set-me" style="cursor:default"><span class="pf-ava">${esc(erpInit(me.name))}</span>
         <span><b>${esc(me.name || "")}</b><span>${esc(me.role_title)}${coT ? " · " + esc(coT) : ""} · ${esc(me.point_id ? ptTitle(me.point_id) : "все магазины")}</span></span></div>
       <div class="hint" style="font-size:12.5px;margin-top:10px">Имя берётся из RADI TEAM. Поменять имя, роль или магазин может руководитель.</div></div>
