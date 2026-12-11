@@ -276,7 +276,9 @@ def client_keyboard(uid: int):
     if step in ("name", "birth"):
         return ReplyKeyboardRemove()
     # покупки, новости и остальное клиент смотрит в мини-приложении (кнопка «Кабинет»)
-    rows = [[i18n.t(lang, "btn_cabinet")]]
+    # «🏠 Мой кабинет» — сразу открывает мини-приложение (как «📚 KATALOG»), без промежуточного сообщения
+    rows = [[KeyboardButton(i18n.t(lang, "btn_cabinet"), web_app=WebAppInfo(url=config.WEBAPP_URL))
+             if config.WEBAPP_URL else i18n.t(lang, "btn_cabinet")]]
     if config.WEBAPP_URL:  # КАТАЛОГ — кнопка мини-приложения (открывает витрину Silver / Bronza)
         rows.append([KeyboardButton("📚 KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "/katalog"))])
     return ReplyKeyboardMarkup(rows + [
@@ -442,7 +444,9 @@ async def client_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 logging.exception("BILLZ: не удалось создать клиента")
         await reply(update, i18n.t(lang, "registered"))
         return await client_menu(update)
-    if text in i18n.all_variants("btn_cabinet"):
+    if text in i18n.all_variants("btn_cabinet"):  # старая клавиатура (кнопка-текст): обновить её и дать кнопку кабинета
+        if config.WEBAPP_URL:
+            await reply(update, i18n.t(lang, "cabinet_kb_new"), reply_markup=client_keyboard(u.id))
         return await reply(update, i18n.t(lang, "open_cabinet"), reply_markup=cabinet_button(i18n.t(lang, "open_cabinet_btn")))
     if text in i18n.all_variants("btn_logout"):
         return await reply(update, i18n.t(lang, "logout_confirm"), reply_markup=InlineKeyboardMarkup([[
