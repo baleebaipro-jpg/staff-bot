@@ -669,3 +669,11 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   2 — переведён кнопкой (кабинет и вход из ERP, «спасибо» — как раньше из BILLZ, без двойных: `trial_bot_uid(manual_only=True)`).
 - Клиенты XUPING = с продажами компании XUPING (`XUPING_CO`). Новые — `erp_testbot.mark_new` в `shop.create_sale` (флаг `erp_trial_all`).
 - «Вернуть всех на BILLZ» — 2 → 0, ручные (1) не трогает. Проверки «пробно» — `erp_trial>0` (`trial_client`, `core.erp_trial_client`).
+
+## Погашения долгов из BILLZ → ERP; зелёный только выбранный текст (декабрь 2026)
+
+- `billz_import.sync_debt_pays()` — раз в 30 мин (`debt_sync_tick`, из `shop.daily()`, в фоне) читает `/v1/debt` из BILLZ (только чтение).
+  Для каждого долга ищет продажу ERP по `billz_order` (номер заказа или `debt:<id>`). Остаток в BILLZ меньше остатка в ERP →
+  в `shop_debt_pays` пишется разница с заметкой «Погашение из BILLZ (заказ №N)» (тип «🔁 BILLZ»). Повторно не пишет:
+  остаток в ERP уже равен остатку BILLZ. Погашения, сделанные в ERP, не задваиваются. Долг закрыт полностью → `kpi_mode` pending → now.
+- Экран «Детали» продажи: зелёный только сам выбор (имя / номер клиента, продавец) и ✓ у заголовка, строка обычная (`.row-btn.sel-ok .rt > span`).

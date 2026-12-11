@@ -682,7 +682,7 @@ def client(uid: int, cid: int):
                        "token": s["rtoken"] or ""} for s in sales[:100]],
             "debts": debts,
             "pays": [{"id": p["id"], "sale_id": p["sale_id"], "amount": p["amount"], "date": _dmy(p["created_at"]),
-                      "time": p["created_at"][11:16], "type": f"{p['icon'] or ''} {p['title'] or ''}".strip(),
+                      "time": p["created_at"][11:16], "type": f"{p['icon'] or ''} {p['title'] or ''}".strip() or ("🔁 BILLZ" if "BILLZ" in (p["note"] or "") else "—"),
                       "by": core.name(p["by_uid"]) if p["by_uid"] else ""} for p in pays]}
 
 
@@ -940,7 +940,7 @@ def repayments(uid: int, day_from: str = None, day_to: str = None) -> dict:
             (day_from, day_to))]
     rows = [r for r in rows if r["sale_id"] in ok_ids]
     items = [{"id": r["id"], "sale_id": r["sale_id"], "client_id": r["client_id"], "name": r["name"] or "", "phone": r["phone"] or "",
-              "amount": r["amount"], "type": f"{r['icon'] or ''} {r['title'] or ''}".strip(), "date": _dmy(r["created_at"]),
+              "amount": r["amount"], "type": f"{r['icon'] or ''} {r['title'] or ''}".strip() or ("🔁 BILLZ" if "BILLZ" in (r["note"] or "") else "—"), "date": _dmy(r["created_at"]),
               "time": r["created_at"][11:16], "by": core.name(r["by_uid"]) if r["by_uid"] else "", "note": r["note"] or ""}
              for r in rows]
     return {"items": items, "total": round(sum(r["amount"] for r in rows), 2), "from": day_from, "to": day_to}

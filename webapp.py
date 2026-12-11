@@ -2987,11 +2987,9 @@ PAGE = r"""<!doctype html>
     margin: 6px -14px 0; padding: 18px 14px 10px; background: linear-gradient(to top, var(--es, #06050c) 78%, rgba(var(--sr, 6,5,12),0)); }
   .bottom-bar .btn-soft { background: #1d1833 !important; }
   .bottom-bar .btn { padding: 17px 10px; border-radius: 20px; font-size: 16px; }
-  /* продажа: выбранные клиент и продавец — зелёные (видно, что уже выбрано) */
-  .row-btn.sel-ok, body.erp-ui .row-btn.sel-ok, body.erp-ui #view-shop .card.row-btn.sel-ok, body.erp-ui.erp-light #view-shop .card.row-btn.sel-ok {
-    background: rgba(48,209,88,.14) !important; border: 1.5px solid rgba(48,209,88,.75) !important; }
-  .row-btn.sel-ok .rt b { color: #30d158; } .row-btn.sel-ok .rt b::after { content: " ✓"; font-weight: 800; }
-  .row-btn.sel-ok .ri { background: rgba(48,209,88,.2) !important; color: #30d158 !important; }
+  /* продажа: выбранные клиент и продавец — зелёный только сам выбор (имя, номер), строка обычная */
+  .row-btn.sel-ok .rt > span, body.erp-ui #view-shop .row-btn.sel-ok .rt > span { color: #30d158 !important; font-weight: 600; }
+  .row-btn.sel-ok .rt b::after { content: " ✓"; font-weight: 800; color: #30d158; }
   .cc-inst { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
   .cc-inst .cc-ic { margin: 0; padding: 14px 16px; } .cc-inst .cc-ic .pmeta { margin-top: 6px; }
   #ptr { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 50%; z-index: 9999; width: 40px; height: 40px; border-radius: 50%;
