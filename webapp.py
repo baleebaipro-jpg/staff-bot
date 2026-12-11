@@ -1487,6 +1487,15 @@ def api_shop_settings(uid, data):
     if act in ("company_get", "staff", "point") and data.get("company_id"):
         with shop.company_ctx(int(data["company_id"])):
             return _company_action(uid, act, data)
+    if act in ("trial_all", "trial_all_get"):  # «Перевести всех клиентов XUPING в XUPING Bonus из ERP» — только владелец
+        import erp_testbot
+        if not owner:
+            return jsonify(ok=False, msg="Только владелец.")
+        if act == "trial_all_get":
+            return jsonify(ok=True, **erp_testbot.all_stats())
+        n = erp_testbot.set_all(bool(data.get("on")))
+        return jsonify(ok=True, msg=(f"✅ Все клиенты XUPING — из ERP (переведено {n})" if data.get("on")
+                                     else f"↩️ Клиенты XUPING снова из BILLZ (вернул {n}; включённые вручную — остались)"), **erp_testbot.all_stats())
     if act == "billz_company":
         shop.set_billz_company(int(data.get("id") or 0))
         return jsonify(ok=True, msg="BILLZ подключён к этой компании" if data.get("id") else "BILLZ отключён")
@@ -9717,9 +9726,33 @@ function helpSheet() {
 }
 /* --- настройки: список разделов (как в BILLZ) → раздел --- */
 let setSec = null;
-const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка"};
+const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP"};
 /* Настройки → «Этикетка»: шаблон ценника с живым предпросмотром (сохраняется для всех) */
 let tagEd = null;
+/* Настройки → «XUPING Bonus из ERP»: одной кнопкой всех клиентов XUPING перевести (и вернуть на BILLZ) — только владелец */
+async function xpBotSettings(back) {
+  $("sh-title").textContent = "XUPING Bonus из ERP";
+  $("shop-body").innerHTML = back + `<div class="card empty">Загрузка…</div>`;
+  let r; try { r = await api("/api/shop/settings", {action: "trial_all_get"}); } catch (e) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "set" || setSec !== "xpbot") return;
+  if (!r.ok) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(r.msg)}</div>`; return; }
+  $("shop-body").innerHTML = back + `<div class="card">
+      <h3>📲 Все клиенты XUPING → RADI ERP</h3>
+      <div style="display:flex;gap:10px;margin:6px 0 12px">
+        <div class="card cc-tile${r.on ? " acc" : ""}" style="flex:1;margin:0"><div class="cc-t">Сейчас</div><div class="cc-v">${r.on ? "из ERP" : "из BILLZ"}</div></div>
+        <div class="card cc-tile" style="flex:1;margin:0"><div class="cc-t">Клиентов из ERP</div><div class="cc-v">${sm(r.erp)} <small class="hint">из ${sm(r.total)}</small></div></div></div>
+      <div class="hint" style="font-size:13px;line-height:1.5">В боте XUPING Bonus кабинет клиента — из RADI ERP: баллы, замороженные бонусы, рассрочки, покупки и долги
+        компании XUPING. Вход в бот — и тем, кого нет в BILLZ. Новые клиенты XUPING — тоже сразу из ERP.<br>
+        «Спасибо за покупку» — как раньше (из BILLZ), чтобы не было двойных сообщений.</div>
+      ${r.on ? `<button class="btn btn-soft cc-red" style="width:100%;margin-top:14px" id="xa-off">↩️ Вернуть всех на BILLZ</button>`
+        : `<button class="btn btn-main" style="width:100%;margin-top:14px" id="xa-on">📲 Перевести всех клиентов XUPING в ERP</button>`}
+      <div class="hint" style="font-size:12px;margin-top:8px">Клиентов, которым «пробно» включено вручную в карточке, кнопка «Вернуть» не трогает.</div></div>`;
+  const go = on => tg.showConfirm(on ? `Перевести всех клиентов XUPING (${sm(r.total)}) в XUPING Bonus из ERP?` : "Вернуть всех клиентов XUPING на BILLZ?", ok => ok &&
+    api("/api/shop/settings", {action: "trial_all", on}).then(x => { toast(x.msg); xpBotSettings(back); }).catch(e => toast(e.message)));
+  if ($("xa-on")) $("xa-on").onclick = () => go(true);
+  if ($("xa-off")) $("xa-off").onclick = () => go(false);
+  if ($("set-back")) $("set-back").onclick = () => { setSec = null; renderShop(); };
+}
 function tagSettings(back) {
   if (!tagEd) tagEd = JSON.parse(JSON.stringify(tagLayout()));
   const L = tagEd, [w, h] = tagSize(), sc = isDesk() ? Math.min(300 / w, 220 / h) : Math.min(180 / w, 104 / h);
@@ -9779,7 +9812,8 @@ function shopSettings() {
         ${own ? row("staff", "💼", "Сотрудники и роли", "Сотрудники · Роли · Доступы") : ""}
         ${set ? row("money", "💵", "Валюты и оплаты", "Валюты · Тип оплат") : ""}</div>` : ""}
       ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>
-      <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}`;
+      <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}
+      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}</div>` : ""}`;
     document.querySelectorAll("[data-ss]").forEach(b => b.onclick = () => {
       if (b.dataset.ss === "staff") { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); return; }
       setSec = b.dataset.ss; renderShop(); window.scrollTo(0, 0); });
@@ -9789,6 +9823,7 @@ function shopSettings() {
   const post = body => api("/api/shop/settings", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   let h = "";
   if (setSec === "tags") return tagSettings(back);
+  if (setSec === "xpbot") return xpBotSettings(back);
   if (setSec === "profile") h = `<div class="card"><div class="set-me" style="cursor:default"><span class="pf-ava">${esc(erpInit(me.name))}</span>
         <span><b>${esc(me.name || "")}</b><span>${esc(me.role_title)}${coT ? " · " + esc(coT) : ""} · ${esc(me.point_id ? ptTitle(me.point_id) : "все магазины")}</span></span></div>
       <div class="hint" style="font-size:12.5px;margin-top:10px">Имя берётся из RADI TEAM. Поменять имя, роль или магазин может руководитель.</div></div>

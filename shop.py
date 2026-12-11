@@ -880,8 +880,9 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
             import erp_testbot
             with core.db() as c:
                 sco = c.execute("SELECT company_id FROM shop_sales WHERE id=?", (sid,)).fetchone()[0]
+            erp_testbot.mark_new(cid, sco)  # «все клиенты XUPING → ERP» — и новый клиент тоже
             if sco == erp_testbot.XUPING_CO:
-                tuid = erp_testbot.trial_bot_uid(cid)
+                tuid = erp_testbot.trial_bot_uid(cid, manual_only=True)
                 if tuid:
                     _notify_sale(tuid, sid, erp_testbot.XUPING_CO)
         except Exception:  # noqa: BLE001 — продажа уже сохранена

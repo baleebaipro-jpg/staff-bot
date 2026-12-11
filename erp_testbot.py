@@ -124,9 +124,9 @@ def trial_client(uid: int):
         t = shop._tail(r["phone"]) if r and r["phone"] else ""
         x = None
         if len(t) >= 9:
-            x = c.execute("SELECT id FROM shop_clients WHERE erp_trial=1 AND (phone LIKE ? OR phone2 LIKE ?)", ("%" + t, "%" + t)).fetchone()
+            x = c.execute("SELECT id FROM shop_clients WHERE erp_trial>0 AND (phone LIKE ? OR phone2 LIKE ?)", ("%" + t, "%" + t)).fetchone()
         if not x:
-            x = c.execute("SELECT id FROM shop_clients WHERE erp_trial=1 AND bot_uid=?", (uid,)).fetchone()
+            x = c.execute("SELECT id FROM shop_clients WHERE erp_trial>0 AND bot_uid=?", (uid,)).fetchone()
     return x[0] if x else None
 
 
@@ -157,12 +157,47 @@ def trial_cabinet(uid: int):
                               "order": d["sale_id"], "overdue": d["state"] == "overdue"} for d in debts], key=lambda x: x["due"] or "9999")}
 
 
-def trial_bot_uid(cid: int):
-    """Кому в XUPING Bonus писать по клиенту ERP с пробным режимом: привязка bot_uid или номер из бота. None — пробно выключено."""
+# erp_trial: 0 — BILLZ; 1 — «пробно» включено вручную в карточке (и «спасибо за покупку» из ERP);
+# 2 — переведён кнопкой «Все клиенты XUPING → ERP» (Настройки): кабинет из ERP, «спасибо» — как раньше (из BILLZ, без двойных)
+def all_on() -> bool:
+    return bool((core.flag_json("erp_trial_all") or {}).get("on"))
+
+
+def set_all(on: bool) -> int:
+    """Настройки → «Перевести всех клиентов XUPING в ERP»: всем клиентам с покупками XUPING — erp_trial=2, новым — тоже
+    (shop.create_sale → mark_new). Выключить — вернуть 2 → 0 (ручные «пробно» = 1 не трогаем). Возвращает, скольких затронуло."""
+    init()
+    core.flag_json("erp_trial_all", {"on": bool(on), "at": core.now().strftime(core.FMT)})
+    with core.db() as c:
+        if on:
+            return c.execute("UPDATE shop_clients SET erp_trial=2 WHERE COALESCE(erp_trial, 0)=0 AND id IN "
+                             "(SELECT client_id FROM shop_sales WHERE company_id=? AND status='ok')", (XUPING_CO,)).rowcount
+        return c.execute("UPDATE shop_clients SET erp_trial=0 WHERE erp_trial=2").rowcount
+
+
+def all_stats() -> dict:
+    init()
+    with core.db() as c:
+        n = c.execute("SELECT COUNT(DISTINCT client_id) FROM shop_sales WHERE company_id=? AND status='ok'", (XUPING_CO,)).fetchone()[0]
+        on = c.execute("SELECT COUNT(*) FROM shop_clients WHERE erp_trial>0 AND id IN "
+                       "(SELECT client_id FROM shop_sales WHERE company_id=? AND status='ok')", (XUPING_CO,)).fetchone()[0]
+    return {"on": all_on(), "total": n, "erp": on}
+
+
+def mark_new(cid: int, co: int) -> None:
+    """Новая продажа XUPING: если «все клиенты XUPING → ERP» включено — и этот клиент тоже (erp_trial=2)."""
+    if co == XUPING_CO and all_on():
+        with core.db() as c:
+            c.execute("UPDATE shop_clients SET erp_trial=2 WHERE id=? AND COALESCE(erp_trial, 0)=0", (cid,))
+
+
+def trial_bot_uid(cid: int, manual_only: bool = False):
+    """Кому в XUPING Bonus писать по клиенту ERP с пробным режимом: привязка bot_uid или номер из бота. None — пробно выключено.
+    manual_only — только включённым вручную (erp_trial=1): «спасибо за покупку» из ERP."""
     import shop
     with core.db() as c:
         r = c.execute("SELECT phone, phone2, bot_uid, erp_trial FROM shop_clients WHERE id=?", (cid,)).fetchone()
-        if not r or not r["erp_trial"]:
+        if not r or not r["erp_trial"] or (manual_only and r["erp_trial"] != 1):
             return None
         if r["bot_uid"] and c.execute("SELECT 1 FROM clients WHERE user_id=?", (r["bot_uid"],)).fetchone():
             return r["bot_uid"]
