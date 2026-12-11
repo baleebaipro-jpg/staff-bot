@@ -591,6 +591,7 @@ def add_installment(uid: int, cid: int, d: dict):
         "phone": r["phone"], "name": r["name"] or "", "amount": amount, "seller_id": d.get("seller_id"),
         "payments": [{"type_id": pay_id, "amount": amount}], "loyalty_on": False, "bonus_mode": "sum", "bonus_value": 0,
         "frozen_bonus": bonus, "contract": str(d.get("contract") or ""), "date": d.get("date") or "", "time": d.get("time") or "",
+        "exch_n": d.get("exch_n") or 0, "bonus_got": bool(d.get("bonus_got")),
         "note": "Рассрочка добавлена вручную (карточка клиента)"})
     return ok, (f"📄 Рассрочка добавлена — продажа №{sid}" if ok else msg)
 
@@ -625,6 +626,7 @@ def client(uid: int, cid: int):
         sset = set(sids)
         inst = [dict(x) for x in c.execute(
             "SELECT s.id, s.created_at, s.contract, s.seller_id, s.status, sp.amount, t.title, b.id AS bid, b.amount AS bonus, "
+            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot, "
             "b.unfreeze_at, b.status AS bst FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t "
             "ON t.id=sp.pay_type_id LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' "
             "ORDER BY s.created_at DESC, s.id DESC", (int(cid),)) if x["id"] in sset]
@@ -667,7 +669,8 @@ def client(uid: int, cid: int):
             "inst": [{"id": x["id"], "date": _dmy(x["created_at"]), "contract": x["contract"] or "", "amount": x["amount"] or 0,
                       "pay": x["title"] or "", "seller": core.name(x["seller_id"]) if x["seller_id"] else "",
                       "bonus": x["bonus"] or 0, "until": _dmy(x["unfreeze_at"]) if x["unfreeze_at"] else "",
-                      "bst": x["bst"] or ""} for x in inst],
+                      "bst": x["bst"] or "", "ext": x["ext"], "exu": x["exu"],
+                      "bgot": bool(x["bgot"] or x["bst"] in ("released", "given"))} for x in inst],
             "bonus_pct_default": getattr(config, "SALE_BONUS_PCT", 29),
             "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
             "tier": tier_info(tier), "tiers": [tier_info(k) for k in config.CLIENT_TIERS],

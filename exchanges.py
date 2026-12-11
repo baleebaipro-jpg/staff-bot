@@ -1,0 +1,182 @@
+"""ERP: обмены по договору и «Бонус получен».
+
+Обмены: при продаже (рассрочка) под номером договора — сколько обменов положено (0–4): shop_sales.exch_total.
+Клиент в мини-приложении (XUPING Bonus из ERP / тест) видит кнопку «🔁 Обмен» всегда:
+- обменов нет / все использованы — кнопка серая: «У вас нет возможности обменять товар»;
+- не пятница (Ташкент) — «Обмен можно только в пятницу»;
+- пятница — предупреждение «нажав, вы используете 1 обмен» → обмен списывается (exch_used + 1) и показывается QR-код
+  с кодом из 6 цифр. В одну пятницу — один обмен; QR действует до конца этой пятницы (открыть его ещё раз можно).
+Продавец в RADI ERP: Меню → Клиенты → «🔁 Обмен по QR» — сканирует QR (или вводит код) → видит клиента, договор и
+«Обмен №2 из 3» → «✅ Обмен выполнен».
+
+«Бонус получен»: shop_sales.bonus_got. Ставится сам, когда замороженный бонус перешёл в баллы (статус released);
+руководитель ставит / снимает вручную в карточке клиента → «Рассрочки». Поставил — замороженный бонус договора
+больше не перейдёт в баллы (shop_bonus.status='given'), снял — снова замороженный.
+"""
+import io
+import logging
+import secrets
+
+import core
+import shop
+
+MAX_EXCH = 4
+
+
+def init() -> None:
+    with core.db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS shop_exch(id INTEGER PRIMARY KEY, client_id INTEGER, sale_id INTEGER, "
+                  "company_id INTEGER, code TEXT, day TEXT, n INTEGER, total INTEGER, status TEXT DEFAULT 'open', "
+                  "created_at TEXT, done_at TEXT, done_by INTEGER)")
+        c.execute("CREATE INDEX IF NOT EXISTS shop_exch_code ON shop_exch(code, day)")
+        cols = {r[1] for r in c.execute("PRAGMA table_info(shop_sales)")}
+        for col in ("exch_total", "exch_used", "bonus_got"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE shop_sales ADD COLUMN {col} INTEGER DEFAULT 0")
+
+
+def is_friday(t=None) -> bool:
+    return (t or core.now()).weekday() == 4
+
+
+def _qr_svg(text: str) -> str:
+    try:
+        import segno
+        buf = io.BytesIO()
+        segno.make(text, error="m").save(buf, kind="svg", scale=8, border=2, dark="#000", light="#fff", xmldecl=False,
+                                          svgns=True, nl=False, omitsize=True)
+        return buf.getvalue().decode()
+    except Exception:  # noqa: BLE001
+        logging.exception("обмен: QR")
+        return ""
+
+
+def qr_text(code: str) -> str:
+    return "RADIX-" + code
+
+
+def _contracts(c, cid: int, co: int) -> list:
+    return [dict(r) for r in c.execute(
+        "SELECT id, contract, created_at, COALESCE(exch_total, 0) AS total, COALESCE(exch_used, 0) AS used FROM shop_sales "
+        "WHERE client_id=? AND company_id=? AND status='ok' AND COALESCE(exch_total, 0) > 0 ORDER BY created_at, id", (cid, co))]
+
+
+def client_state(cid: int, co: int) -> dict:
+    """Для мини-приложения клиента: сколько обменов осталось, пятница ли, QR этой пятницы (если уже взят)."""
+    init()
+    t = core.now()
+    day = t.strftime("%Y-%m-%d")
+    with core.db() as c:
+        rows = _contracts(c, cid, co)
+        q = c.execute("SELECT e.*, s.contract FROM shop_exch e LEFT JOIN shop_sales s ON s.id=e.sale_id "
+                      "WHERE e.client_id=? AND e.company_id=? AND e.day=? ORDER BY e.id DESC", (cid, co, day)).fetchone()
+    left = sum(max(0, r["total"] - r["used"]) for r in rows)
+    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "today": None,
+           "list": [{"c": r["contract"] or "", "t": r["total"], "u": r["used"]} for r in rows]}
+    if q:
+        res["today"] = {"code": q["code"], "n": q["n"], "total": q["total"], "c": q["contract"] or "", "done": q["status"] == "done",
+                        "qr": _qr_svg(qr_text(q["code"])) if q["status"] == "open" else ""}
+    return res
+
+
+def burn(cid: int, co: int):
+    """Клиент нажал «Использовать обмен» (после предупреждения). Возвращает (ok, msg_key, state)."""
+    init()
+    t = core.now()
+    if not is_friday(t):
+        return False, "friday", client_state(cid, co)
+    day = t.strftime("%Y-%m-%d")
+    with core.db() as c:
+        if c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=?", (cid, co, day)).fetchone():
+            return True, "", client_state(cid, co)  # в эту пятницу уже взят — показываем тот же QR
+        row = next((r for r in _contracts(c, cid, co) if r["used"] < r["total"]), None)
+        if not row:
+            return False, "none", client_state(cid, co)
+        busy = {x[0] for x in c.execute("SELECT code FROM shop_exch")}
+        code = next(x for x in (f"{secrets.randbelow(900000) + 100000}" for _ in range(1000)) if x not in busy)
+        if c.execute("UPDATE shop_sales SET exch_used=COALESCE(exch_used, 0)+1 WHERE id=? AND COALESCE(exch_used, 0)<COALESCE(exch_total, 0)",
+                     (row["id"],)).rowcount != 1:
+            return False, "none", client_state(cid, co)
+        c.execute("INSERT INTO shop_exch(client_id, sale_id, company_id, code, day, n, total, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                  (cid, row["id"], co, code, day, row["used"] + 1, row["total"], t.strftime(core.FMT)))
+    return True, "", client_state(cid, co)
+
+
+def _code(raw) -> str:
+    s = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    return s[-6:] if len(s) >= 6 else ""
+
+
+def check(uid: int, raw):
+    """Продавец отсканировал QR / ввёл код. Возвращает (ok, msg, info)."""
+    init()
+    if not shop.staff_row(uid):
+        return False, "Нет доступа к ERP.", None
+    code = _code(raw)
+    if not code:
+        return False, "Код — 6 цифр (под QR-кодом у клиента).", None
+    with core.db() as c:
+        e = c.execute("SELECT e.*, s.contract, s.created_at AS sdate, s.amount, sc.name, sc.phone FROM shop_exch e "
+                      "LEFT JOIN shop_sales s ON s.id=e.sale_id LEFT JOIN shop_clients sc ON sc.id=e.client_id "
+                      "WHERE e.code=? ORDER BY e.id DESC", (code,)).fetchone()
+    if not e:
+        return False, "Такого кода нет.", None
+    info = {"id": e["id"], "code": code, "client_id": e["client_id"], "name": e["name"] or "", "phone": e["phone"] or "",
+            "contract": e["contract"] or "", "sale_id": e["sale_id"], "n": e["n"], "total": e["total"],
+            "sdate": (e["sdate"] or "")[:10], "amount": e["amount"] or 0, "status": e["status"],
+            "done_at": (e["done_at"] or "")[11:16], "done_by": core.name(e["done_by"]) if e["done_by"] else ""}
+    if e["day"] != core.now().strftime("%Y-%m-%d"):
+        info["status"] = "expired"
+        return True, "QR-код уже не действует (только в день, когда клиент его взял).", info
+    return True, "", info
+
+
+def done(uid: int, xid: int):
+    init()
+    if not shop.staff_row(uid):
+        return False, "Нет доступа к ERP."
+    with core.db() as c:
+        n = c.execute("UPDATE shop_exch SET status='done', done_at=?, done_by=? WHERE id=? AND status='open' AND day=?",
+                      (core.now().strftime(core.FMT), uid, int(xid), core.now().strftime("%Y-%m-%d"))).rowcount
+    return (True, "✅ Обмен выполнен") if n else (False, "Этот QR-код уже использован или не действует.")
+
+
+def _owner(uid: int) -> bool:
+    return shop.staff_row(uid).get("role") == "owner"
+
+
+def set_exch(uid: int, sale_id: int, total, used):
+    """Карточка клиента → «Рассрочки» → договор: сколько обменов всего / использовано (только руководитель)."""
+    init()
+    if not _owner(uid):
+        return False, "Менять обмены может только руководитель."
+    try:
+        total, used = int(total), int(used)
+    except (TypeError, ValueError):
+        return False, "Проверьте числа."
+    if not (0 <= total <= MAX_EXCH) or not (0 <= used <= total):
+        return False, f"Обменов — от 0 до {MAX_EXCH}, использовано — не больше, чем всего."
+    with core.db() as c:
+        n = c.execute("UPDATE shop_sales SET exch_total=?, exch_used=? WHERE id=?", (total, used, int(sale_id))).rowcount
+    return (True, "🔁 Обмены сохранены") if n else (False, "Продажа не найдена.")
+
+
+def set_bonus_got(uid: int, sale_id: int, on: bool):
+    """«Бонус получен» (только руководитель). Поставили — замороженный бонус договора в баллы уже не перейдёт."""
+    init()
+    if not _owner(uid):
+        return False, "Отмечать бонус может только руководитель."
+    t = core.now().strftime(core.FMT)
+    with core.db() as c:
+        if not c.execute("SELECT 1 FROM shop_sales WHERE id=?", (int(sale_id),)).fetchone():
+            return False, "Продажа не найдена."
+        if on:
+            c.execute("UPDATE shop_bonus SET status='given', released_at=?, released_by=? WHERE sale_id=? AND status='frozen'",
+                      (t, uid, int(sale_id)))
+        else:
+            if c.execute("SELECT 1 FROM shop_bonus WHERE sale_id=? AND status='released'", (int(sale_id),)).fetchone():
+                return False, "Бонус уже перешёл в баллы — снять отметку нельзя."
+            c.execute("UPDATE shop_bonus SET status='frozen', released_at=NULL, released_by=NULL WHERE sale_id=? AND status='given'",
+                      (int(sale_id),))
+        c.execute("UPDATE shop_sales SET bonus_got=? WHERE id=?", (int(bool(on)), int(sale_id)))
+    return True, "✅ Бонус получен" if on else "Отметка «Бонус получен» снята"

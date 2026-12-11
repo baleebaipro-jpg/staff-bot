@@ -4,3 +4,4 @@ waitress==3.0.0
 imageio-ffmpeg==0.5.1
 Telethon==1.46.0
 cryptography>=42
+segno>=1.6

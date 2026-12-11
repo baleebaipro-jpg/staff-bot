@@ -1176,6 +1176,17 @@ def api_shop_slides(uid, data):
     return jsonify(ok=True, items=erp_slides.slides())
 
 
+@app.post("/api/erptest/exch")
+def api_erptest_exch():
+    """Кабинет клиента (ERP): «🔁 Обмен» — после предупреждения списать 1 обмен и показать QR (только в пятницу)."""
+    import erp_testbot
+    uid, main = erp_testbot.check_any((request.get_json(silent=True) or {}).get("initData") or "")
+    if not uid:
+        return jsonify(ok=False), 403
+    ok, key, state = erp_testbot.exch_burn(uid, main)
+    return jsonify(ok=ok, key=key, state=state)
+
+
 @app.post("/api/erptest/me")
 def api_erptest_me():
     import erp_testbot
@@ -1207,6 +1218,18 @@ def api_shop_clients(uid, data):
         return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
     if a == "inst_add":  # «Рассрочки» → добавить вручную (дата, продавец, договор; бонус по умолчанию 29%, замороженный)
         ok, msg = ec.add_installment(uid, int(data.get("id") or 0), data)
+        return jsonify(ok=ok, msg=msg)
+    if a in ("inst_exch", "inst_bonus"):  # договор: обмены (всего / использовано), «Бонус получен» — только руководитель
+        import exchanges
+        ok, msg = (exchanges.set_exch(uid, int(data.get("sale_id") or 0), data.get("total"), data.get("used")) if a == "inst_exch"
+                   else exchanges.set_bonus_got(uid, int(data.get("sale_id") or 0), bool(data.get("on"))))
+        return jsonify(ok=ok, msg=msg)
+    if a in ("exch_check", "exch_done"):  # «🔁 Обмен по QR»: продавец сканирует QR клиента / вводит код
+        import exchanges
+        if a == "exch_check":
+            ok, msg, info = exchanges.check(uid, data.get("code"))
+            return jsonify(ok=ok, msg=msg, info=info)
+        ok, msg = exchanges.done(uid, int(data.get("xid") or 0))
         return jsonify(ok=ok, msg=msg)
     if a == "save":
         ok, msg, cid = ec.save_client(uid, data)
@@ -2990,6 +3013,11 @@ PAGE = r"""<!doctype html>
   /* продажа: выбранные клиент и продавец — зелёный только сам выбор (имя, номер), строка обычная */
   .row-btn.sel-ok .rt > span, body.erp-ui #view-shop .row-btn.sel-ok .rt > span { color: #30d158 !important; font-weight: 600; }
   .row-btn.sel-ok .rt b::after { content: " ✓"; font-weight: 800; color: #30d158; }
+  .exn { display: flex; gap: 6px; margin: 6px 0 0; } .exn button { flex: 1; padding: 9px 0; border-radius: 10px; border: 1px solid var(--line, rgba(127,127,127,.25)); background: transparent; color: inherit; font-weight: 700; font-size: 15px; cursor: pointer; }
+  .exn button.on { background: var(--accent, #0a84ff); border-color: transparent; color: #fff; }
+  .ic-tg { display: flex; gap: 8px; margin-top: 10px; } .ic-tg button { flex: 1; padding: 8px 6px; border-radius: 10px; border: 1px solid var(--line, rgba(127,127,127,.25)); background: transparent; color: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: center; }
+  .ic-tg button.ok { color: #30d158; border-color: rgba(48,209,88,.5); } .ic-tg button:disabled { cursor: default; }
+  .xqr-box { background: #fff; border-radius: 14px; padding: 10px; max-width: 260px; margin: 8px auto; } .xqr-box svg { width: 100%; height: auto; display: block; }
   .cc-inst { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
   .cc-inst .cc-ic { margin: 0; padding: 14px 16px; } .cc-inst .cc-ic .pmeta { margin-top: 6px; }
   #ptr { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 50%; z-index: 9999; width: 40px; height: 40px; border-radius: 50%;
@@ -7267,7 +7295,7 @@ const snum = v => +String(v || "").replace(/[^\d.,]/g, "").replace(",", ".") || 
 const todayISO = () => { const t = new Date(); return new Date(t.getTime() - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const POINT_COLORS = ["#60a5fa", "#a855f7", "#f59e0b", "#f97316", "#34d399", "#f472b6", "#22d3ee"];
 const newCart = () => ({amount: "", parts: [], step: "amount", client: null, name: "", seller_id: "", discount_mode: "sum", discount_value: 0,
-  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, contract: "", debt_due: "", sale_date: "", sale_time: "", exchange: false, note: "",
+  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, contract: "", exch_n: 0, bonus_got: false, debt_due: "", sale_date: "", sale_time: "", exchange: false, note: "",
   mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad", promo: null});
 let cart = newCart();
 const cartItemsSum = () => (cart.items || []).reduce((a, x) => a + x.price * x.qty, 0);
@@ -7792,7 +7820,7 @@ function erpSide() {
       ${grp("cart", "Товары", [it("catalog", "Каталог")])}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`), p.includes("delete") && it("deleted", "Удалённые")])}
-      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов")])}
+      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">🔁 Обмен по QR</button>`])}
       ${grp("chart", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
       ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы"), own && it("bximport", "Перенос из BILLZ")])}
     </div>
@@ -7805,6 +7833,7 @@ function deskNav(e) {
   if (e.target.closest("#ds-me")) { profileSheet(); return; }
   const g = e.target.closest("[data-dg]");
   if (g) { const box = g.parentElement; box.classList.toggle("open"); sideOpen[g.dataset.dg] = box.classList.contains("open"); return; }
+  if (e.target.closest("[data-xscan]")) { exchScan(); return; }
   const b = e.target.closest("[data-dk]"); if (!b) return;
   sideOpen = {};  // перешли на другой экран — открыт только его раздел
   const k = b.dataset.dk;
@@ -8350,7 +8379,10 @@ function sellPay() {
       <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение</span></span></div>
       <input id="sp-frz" inputmode="numeric" value="${snum(cart.frozen_bonus) || ""}" placeholder="сумма бонуса, 0 — без бонуса" style="margin:10px 0 0">
       <div class="f-lbl" style="margin-top:10px">📄 Номер договора</div>
-      <input id="sp-contract" value="${esc(cart.contract || "")}" placeholder="необязательно" autocomplete="off" maxlength="40" style="margin:0"></div>` : ""}
+      <input id="sp-contract" value="${esc(cart.contract || "")}" placeholder="необязательно" autocomplete="off" maxlength="40" style="margin:0">
+      <div class="f-lbl" style="margin-top:10px">🔁 Обменов по договору</div>${exnChips("sp-exn", cart.exch_n || 0)}
+      <div style="display:flex;align-items:center;gap:10px;margin-top:12px"><span class="rt" style="flex:1"><b>✅ Бонус уже выдан клиенту</b><span>замороженный бонус не перейдёт в баллы</span></span>
+      <label class="sw"><input type="checkbox" id="sp-bgot" ${cart.bonus_got ? "checked" : ""}><span></span></label></div></div>` : ""}
     ${cartKind("debt") ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">📅</span>
       <span class="rt"><b>Когда клиент оплатит долг</b><span>клиенту придут напоминания: за 3 дня, за 1 день, в день оплаты и через 5 дней просрочки</span></span></div>
       <input id="sp-due" type="date" min="${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}" value="${esc(cart.debt_due || "")}" style="margin:10px 0 0"></div>` : ""}
@@ -8373,6 +8405,8 @@ function sellPay() {
   if ($("sp-pts")) $("sp-pts").onclick = () => spendSheet(sellPay);
   if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
   if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
+  exnBind("sp-exn", n => { cart.exch_n = n; });
+  if ($("sp-bgot")) $("sp-bgot").onchange = e => { cart.bonus_got = e.target.checked; };
   if ($("sp-due")) $("sp-due").onchange = e => { cart.debt_due = e.target.value; };
   if ($("sp-date")) $("sp-date").onchange = e => { const v = e.target.value; if (v && v > todayISO()) { toast("Дата не может быть в будущем"); }
     cart.sale_date = v && v < todayISO() ? v : ""; if (!cart.sale_date) cart.sale_time = ""; sellPay(); };
@@ -8394,7 +8428,7 @@ function cartBody() {
     point_id: +cart.point_id || shopPoint || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
     loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
-    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", debt_due: cartKind("debt") ? cart.debt_due || "" : "", date: cart.sale_date || "", time: cart.sale_date ? cart.sale_time || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
+    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", exch_n: cartNasiya() ? cart.exch_n || 0 : 0, bonus_got: cartNasiya() && !!cart.bonus_got, debt_due: cartKind("debt") ? cart.debt_due || "" : "", date: cart.sale_date || "", time: cart.sale_date ? cart.sale_time || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
     promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
@@ -8707,7 +8741,7 @@ function shopMenu() {
     + sec("🧾", "Продажи", [p.includes("sell") ? btn("go:sell", "Новая продажа") : "", btn("go:list", "Транзакции"),
       p.includes("sell") ? btn("drafts", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`) : "",
       p.includes("delete") ? btn("deleted", "Удалённые") : ""].filter(Boolean))
-    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов")])
+    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов"), `<button class="card" data-xscan="1">🔁 Обмен по QR</button>`])
     + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
     + sec("⚙️", "Управление", [shopS.me.role === "owner" ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
       btn("set", "Настройки"), p.includes("settings") ? btn("slides", "Слайдер рекламы") : "",
@@ -8721,6 +8755,7 @@ function shopMenu() {
   if ($("mi-apk")) $("mi-apk").onclick = () => { const u = location.origin + "/app/radi-erp.apk";
     try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
   document.querySelectorAll("[data-mo]").forEach(hh => hh.onclick = () => { const c = hh.parentElement; c.classList.toggle("open"); modOpen[hh.dataset.mo] = c.classList.contains("open"); });
+  document.querySelectorAll("[data-xscan]").forEach(b => b.onclick = exchScan);
   document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
     const k = b.dataset.mi; if (k === "x") return;
     if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; shopGo(); return; }
@@ -9158,7 +9193,9 @@ async function shopClient() {
       <div class="inv-top"><b>📄 ${x.contract ? "Договор №" + esc(x.contract) : '<span class="hint">Без номера договора</span>'}</b><b>${sm(x.amount)} UZS</b></div>
       <div class="pmeta"><span>${esc(x.date)} · ${esc(x.pay)}</span><span>продажа №${x.id}</span></div>
       <div class="pmeta"><span>🧑‍💼 ${esc(x.seller || "—")}</span><span style="${x.bst === "frozen" ? "color:#60a5fa" : x.bonus ? "color:var(--green)" : ""}">${!x.bonus ? "без бонуса"
-        : x.bst === "frozen" ? "❄︎ " + sm(x.bonus) + " до " + esc(x.until) : "✅ " + sm(x.bonus) + " — в баллах"}</span></div></div>`).join("")}</div>`
+        : x.bst === "frozen" ? "❄︎ " + sm(x.bonus) + " до " + esc(x.until) : x.bst === "given" ? "🎁 " + sm(x.bonus) + " — выдан" : x.bst === "cancelled" ? "отменён" : "✅ " + sm(x.bonus) + " — в баллах"}</span></div>
+      <div class="ic-tg"><button data-ixe="${x.id}" ${owner ? "" : "disabled"}>🔁 Обмены: ${x.ext ? "осталось " + (x.ext - x.exu) + " из " + x.ext : "нет"}</button>
+        <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div></div>`).join("")}</div>`
       : `<div class="card empty">Рассрочек пока нет</div>`}`;
   if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет</div>`)
     + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
@@ -9196,6 +9233,24 @@ async function shopClient() {
   if ($("cc-debt")) $("cc-debt").onclick = () => { cliTab = "debt"; shopClient(); };
   if ($("cc-inst")) $("cc-inst").onclick = () => { cliTab = "inst"; shopClient(); };
   if ($("cc-inst-add")) $("cc-inst-add").onclick = () => instSheet(c);
+  document.querySelectorAll("[data-ibg]").forEach(b => b.onclick = async () => {
+    const x = (c.inst || []).find(i => i.id === +b.dataset.ibg); if (!x) return;
+    const on = !x.bgot, ok = await new Promise(res => tg.showConfirm(on ? `Отметить «Бонус получен» по договору ${x.contract || "№" + x.id}?${x.bst === "frozen" ? " Замороженный бонус не перейдёт в баллы." : ""}` : "Снять отметку «Бонус получен»?", res));
+    if (!ok) return;
+    try { const r = await cpost({action: "inst_bonus", sale_id: x.id, on}); toast(r.msg); if (r.ok) shopClient(); } catch (e) { toast(e.message); }
+  });
+  document.querySelectorAll("[data-ixe]").forEach(b => b.onclick = () => {
+    const x = (c.inst || []).find(i => i.id === +b.dataset.ixe); if (!x) return;
+    let tot = x.ext || 0, used = x.exu || 0;
+    invSheet(`<h3>🔁 Обмены · ${x.contract ? "договор №" + esc(x.contract) : "продажа №" + x.id}</h3>
+      <div class="f-lbl">Обменов всего</div><div id="ex-t"></div><div class="f-lbl" style="margin-top:12px">Использовано</div><div id="ex-u"></div>
+      <div class="hint" style="font-size:12.5px;margin:10px 0 12px">Клиент обменивает по пятницам: в кабинете берёт QR-код, продавец сканирует (Клиенты → «🔁 Обмен по QR»).</div>${sheetBtns("Сохранить")}`);
+    const draw = () => { $("ex-t").innerHTML = exnChips("ex-tc", tot); $("ex-u").innerHTML = exnChips("ex-uc", used, tot);
+      exnBind("ex-tc", n => { tot = n; if (used > tot) used = tot; draw(); }); exnBind("ex-uc", n => { used = n; draw(); }); };
+    draw();
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = async () => { try { const r = await cpost({action: "inst_exch", sale_id: x.id, total: tot, used}); toast(r.msg); if (r.ok) { invSheetClose(); shopClient(); } } catch (e) { toast(e.message); } };
+  });
   document.querySelectorAll("[data-cunf]").forEach(b => b.onclick = () => tg.showConfirm("Разморозить бонус и перевести в активные баллы клиента? Клиенту придёт сообщение.", ok => ok &&
     api("/api/shop/unfreeze", {id: +b.dataset.cunf}).then(r => { toast(r.msg); if (r.ok) { shopClient(); loadShop(true); } }).catch(e => toast(e.message))));
   if ($("cc-bfix")) $("cc-bfix").onclick = () => bfixSheet(c);
@@ -9230,6 +9285,44 @@ function ptsHistSheet(c, f = "all") {
   $("phs-x").onclick = invSheetClose;
 }
 /* «Рассрочки» → «➕ Добавить вручную»: договор, сумма, способ, дата (задним числом — право backdate), продавец; бонус пусто = 29% */
+/* обмены по договору: 0–4 (max — не больше этого) */
+function exnChips(id, val, max) { return `<div class="exn" id="${id}">${[0, 1, 2, 3, 4].filter(n => max === undefined || n <= max).map(n => `<button type="button" data-n="${n}" class="${n === val ? "on" : ""}">${n}</button>`).join("")}</div>`; }
+function exnBind(id, cb) { const el = $(id); if (!el) return; el.querySelectorAll("button").forEach(b => b.onclick = () => { el.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); cb(+b.dataset.n); }); }
+/* «🔁 Обмен по QR»: продавец сканирует QR-код клиента (Telegram / камера) или вводит 6 цифр */
+function exchScan() {
+  invSheet(`<h3>🔁 Обмен по QR</h3><div class="hint" style="font-size:13px;margin-bottom:10px">Клиент в пятницу открывает в кабинете «🔁 Обмен» и показывает QR-код. Отсканируйте его или введите 6 цифр под кодом.</div>
+    <button class="btn btn-main" style="width:100%" id="xs-scan">📷 Сканировать QR</button><video id="xs-v" playsinline muted style="display:none;width:100%;border-radius:12px;margin-top:10px"></video>
+    <div class="f-lbl" style="margin-top:12px">Или код</div><input id="xs-c" inputmode="numeric" maxlength="12" placeholder="6 цифр" autocomplete="off">
+    <div id="xs-r"></div>${sheetBtns("Проверить")}`);
+  let stream = null;
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  const stop = () => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } if ($("xs-v")) $("xs-v").style.display = "none"; };
+  const show = async code => {
+    stop(); if ($("xs-c")) $("xs-c").value = code;
+    try { const r = await cpost({action: "exch_check", code}); const i = r.info;
+      if (!i) { $("xs-r").innerHTML = `<div class="card" style="color:var(--red);margin-top:10px">${esc(r.msg)}</div>`; return; }
+      const st = i.status === "done" ? `<b style="color:var(--green)">✅ Обмен уже выполнен${i.done_at ? " в " + esc(i.done_at) : ""}${i.done_by ? " · " + esc(i.done_by) : ""}</b>`
+        : i.status === "expired" ? `<b style="color:var(--red)">⛔ ${esc(r.msg)}</b>` : `<b style="color:var(--green)">🟢 Действует сегодня</b>`;
+      $("xs-r").innerHTML = `<div class="card" style="margin-top:10px">${kv("Клиент", esc(i.name || "—"))}${kv("Телефон", esc(i.phone))}${kv("Договор", i.contract ? "№" + esc(i.contract) : "продажа №" + i.sale_id)}
+        ${kv("Покупка", esc(i.sdate.split("-").reverse().join(".")) + " · " + sm(i.amount))}${kv("Обмен", `№${i.n} из ${i.total}`)}<div style="margin-top:8px">${st}</div>
+        ${i.status === "open" ? `<button class="btn btn-main" style="width:100%;margin-top:12px" id="xs-done">✅ Обмен выполнен</button>` : ""}</div>`;
+      if ($("xs-done")) $("xs-done").onclick = async () => { const r2 = await cpost({action: "exch_done", xid: i.id}); toast(r2.msg); if (r2.ok) show(code); };
+    } catch (e) { toast(e.message); }
+  };
+  $("xs-scan").onclick = async () => {
+    if (tg.showScanQrPopup && tg.platform && tg.platform !== "unknown") {
+      try { tg.showScanQrPopup({text: "QR-код обмена клиента"}, t => { const m = String(t || "").match(/\d{6}/); if (m) { tg.closeScanQrPopup(); show(m[0]); return true; } }); return; } catch (e) { /* дальше — камера */ }
+    }
+    if (!("BarcodeDetector" in window) || !navigator.mediaDevices) return toast("Сканер недоступен — введите 6 цифр под QR-кодом");
+    try { stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}}); } catch (e) { return toast("Нет доступа к камере — введите код"); }
+    const v = $("xs-v"); v.srcObject = stream; v.style.display = "block"; await v.play();
+    const det = new BarcodeDetector({formats: ["qr_code"]});
+    const loop = async () => { if (!stream) return; try { const f = await det.detect(v); const m = f.length && String(f[0].rawValue).match(/\d{6}/); if (m) return show(m[0]); } catch (e) { /* ещё кадр */ } setTimeout(loop, 250); };
+    loop();
+  };
+  $("is-cancel").onclick = () => { stop(); invSheetClose(); };
+  $("is-ok").onclick = () => { const v = $("xs-c").value.replace(/\D/g, ""); if (v.length < 6) return toast("Введите 6 цифр"); show(v); };
+}
 function instSheet(c) {
   const types = shopS.pay_types.filter(t => t.active && t.kind === "nasiya"), pctD = c.bonus_pct_default || 29;
   if (!types.length) return toast("Нет типа оплаты рассрочкой (Настройки → Типы оплат)");
@@ -9241,7 +9334,11 @@ function instSheet(c) {
     ${bd ? `<div class="f-lbl">Дата продажи</div><input id="ia-d" type="date" max="${todayISO()}" value="${todayISO()}">` : ""}
     <div class="f-lbl">Продавец</div><select id="ia-s"><option value="">— выберите —</option>${shopS.sellers.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select>
     <div class="f-lbl">Замороженный бонус</div><input id="ia-b" inputmode="numeric" placeholder="пусто — ${pctD}% от суммы">
-    <div class="hint" id="ia-h" style="font-size:12.5px;margin:-4px 0 12px">Станет баллами клиента через 210 дней от даты продажи</div>${sheetBtns("Добавить")}`);
+    <div class="hint" id="ia-h" style="font-size:12.5px;margin:-4px 0 12px">Станет баллами клиента через 210 дней от даты продажи</div>
+    <div class="f-lbl">🔁 Обменов по договору</div>${exnChips("ia-x", 0)}
+    <label style="display:flex;align-items:center;gap:10px;margin:14px 0 12px"><span style="flex:1"><b>✅ Бонус уже получен</b><br><span class="hint" style="font-size:12.5px">клиент уже получил бонус — в баллы не перейдёт</span></span>
+      <span class="sw"><input type="checkbox" id="ia-g"><span></span></span></label>${sheetBtns("Добавить")}`);
+  let iaX = 0; exnBind("ia-x", n => { iaX = n; });
   const upd = () => { const a = snum($("ia-a").value); $("ia-b").placeholder = `пусто — ${pctD}%` + (a ? " = " + sm(Math.round(a * pctD / 100)) : " от суммы"); };
   $("ia-a").oninput = upd;
   $("is-cancel").onclick = invSheetClose;
@@ -9250,11 +9347,11 @@ function instSheet(c) {
     if (!$("ia-s").value) return toast("Выберите продавца");
     const b = $("ia-b").value.trim(), bonus = b === "" ? Math.round(a * pctD / 100) : snum(b), d = $("ia-d") ? $("ia-d").value : "";
     if (d && d > todayISO()) return toast("Дата не может быть в будущем");
-    const ok = await new Promise(res => tg.showConfirm(`Добавить рассрочку ${sm(a)} UZS${d && d !== todayISO() ? " от " + d.split("-").reverse().join(".") : ""}, бонус ❄︎ ${sm(bonus)}?`, res));
+    const ok = await new Promise(res => tg.showConfirm(`Добавить рассрочку ${sm(a)} UZS${d && d !== todayISO() ? " от " + d.split("-").reverse().join(".") : ""}, бонус ${$("ia-g").checked ? "✅ уже получен" : "❄︎"} ${sm(bonus)}${iaX ? ", обменов: " + iaX : ""}?`, res));
     if (!ok) return;
     $("is-ok").disabled = true;
     try { const r = await cpost({action: "inst_add", id: c.id, contract: $("ia-c").value.trim(), amount: a, pay_id: +$("ia-p").value,
-        date: d, seller_id: +$("ia-s").value, bonus: b === "" ? null : snum(b)});
+        date: d, seller_id: +$("ia-s").value, bonus: b === "" ? null : snum(b), exch_n: iaX, bonus_got: $("ia-g").checked});
       toast(r.msg); if (r.ok) { invSheetClose(); cliTab = "inst"; shopClient(); loadShop(true); } else $("is-ok").disabled = false;
     } catch (e) { toast(e.message); $("is-ok").disabled = false; }
   };

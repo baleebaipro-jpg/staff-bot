@@ -685,8 +685,26 @@ def me_data(uid: int, main: bool = False) -> dict:
         ct = managers.contact(mid)
         res["manager"] = {"name": ct["name"], "role": (core.employee(mid) or {}).get("role") or "",
                           "url": ct.get("url") or (f"https://t.me/{ct['username']}" if ct["username"] else f"tg://user?id={mid}")}
+    try:  # «🔁 Обмен» по договору — QR в пятницу (exchanges.py)
+        import exchanges
+        res["exch"] = exchanges.client_state(cid, co)
+    except Exception:  # noqa: BLE001
+        logging.exception("обмен: состояние клиента")
     res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return res
+
+
+def exch_burn(uid: int, main: bool = False):
+    """Клиент подтвердил «использовать обмен» → (ok, msg_key, state)."""
+    import exchanges
+    if main:
+        cid, co = trial_client(uid), XUPING_CO
+    else:
+        u = _user(uid)
+        cid, co = (u["client_id"] if u else None), radi_co()
+    if not cid:
+        return False, "none", None
+    return exchanges.burn(cid, co)
 
 
 def _slides() -> list:
@@ -888,6 +906,9 @@ html.xp .lnk{display:flex;align-items:center;gap:14px;margin-bottom:12px;cursor:
 html.xp .lnk .fi{width:48px;height:48px;border-radius:16px;flex:none;display:grid;place-items:center;font-size:24px;background:var(--icon);
  box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -6px 12px rgba(46,16,101,.5),0 6px 18px rgba(124,58,237,.42)}
 html.xp .lnk b{display:block;font-size:17px}html.xp .lnk span{font-size:13px;color:var(--sub)}html.xp .lnk .ar{margin-left:auto;font-size:26px;color:var(--acc)}
+.lnk{display:flex;align-items:center;gap:14px;margin-bottom:12px;cursor:pointer}.lnk .fi{width:44px;height:44px;border-radius:14px;flex:none;display:grid;place-items:center;font-size:22px}
+.lnk b{display:block;font-size:16px}.lnk span{font-size:13px;opacity:.7}.lnk .ar{margin-left:auto;font-size:24px}
+.lnk.exoff{opacity:.45;filter:grayscale(1)}.exqr{background:#fff;border-radius:16px;padding:10px;width:min(260px,72vw);margin:14px auto}.exqr svg{width:100%;height:auto;display:block}
 html.xp .nw{padding:12px 0;border-top:1px solid var(--line);white-space:pre-line;font-size:14.5px;line-height:1.45}
 html.xp .nw:first-of-type{border-top:0}html.xp .nw i{display:block;font-style:normal;font-size:12px;color:var(--sub);margin-top:4px}
 html.xp .nh{font-size:19px;font-weight:700;margin:0 0 6px}
@@ -920,6 +941,9 @@ const L = {
   xr: "Xarid", k_manual: "Qo'lda qo'shildi", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
   rc_e: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_x: "Yopish uchun bosing", nw: "📰 Yangiliklar", nw_e: "Hozircha yangiliklar yo'q",
   su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
+  ex: "Almashtirish", ex_left: "Qoldi: {l} / {a} · faqat juma kunlari", ex_no: "Sizda mahsulotni almashtirish imkoniyati yo'q", ex_fri: "Almashtirish faqat juma kuni mumkin",
+  ex_warn: "Hozir bossangiz, 1 ta almashtirish ishlatiladi (yonib ketadi). Davom etasizmi?", ex_qr: "Ushbu QR-kodni sotuvchiga ko'rsating", ex_valid: "Faqat bugun amal qiladi",
+  ex_done: "✅ Almashtirish bajarildi", ex_n: "Almashtirish №{n} / {t}", ex_code: "Kod", ex_open: "Bugungi QR-kod",
   more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", k_import: "BILLZ dan o'tkazildi", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
@@ -928,6 +952,9 @@ const L = {
   xr: "Покупка", k_manual: "Начислено вручную", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
   rc_e: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_x: "Нажмите, чтобы закрыть", nw: "📰 Новости", nw_e: "Новостей пока нет",
   su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
+  ex: "Обмен", ex_left: "Осталось: {l} из {a} · только по пятницам", ex_no: "У вас нет возможности обменять товар", ex_fri: "Обмен можно только в пятницу",
+  ex_warn: "Нажав сейчас, вы используете 1 обмен (он сгорит). Продолжить?", ex_qr: "Покажите этот QR-код продавцу", ex_valid: "Действует только сегодня",
+  ex_done: "✅ Обмен выполнен", ex_n: "Обмен №{n} из {t}", ex_code: "Код", ex_open: "QR-код на сегодня",
   more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", k_import: "Перенос из BILLZ", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
@@ -936,6 +963,9 @@ const L = {
   xr: "Purchase", k_manual: "Added manually", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
   rc_e: "No receipts yet — they will appear here when your order is shipped", rc_x: "Tap to close", nw: "📰 News", nw_e: "No news yet",
   su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
+  ex: "Exchange", ex_left: "Left: {l} of {a} · Fridays only", ex_no: "You have no product exchanges available", ex_fri: "Exchange is available on Fridays only",
+  ex_warn: "If you continue now, 1 exchange will be used up. Continue?", ex_qr: "Show this QR code to the seller", ex_valid: "Valid today only",
+  ex_done: "✅ Exchange completed", ex_n: "Exchange #{n} of {t}", ex_code: "Code", ex_open: "Today's QR code",
   more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", k_import: "Moved from BILLZ", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -1046,10 +1076,34 @@ function renderInst(t) {
      ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : "🎁 +" + m(x.b)}</span>` : ""}</div>
      <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
 }
+function exCard(t) {
+  const x = D.exch; if (!x) return "";
+  const off = !x.left && !x.today;
+  return `<div class="card lnk ${off ? "exoff" : ""}" id="ex-b"><div class="fi">🔁</div><div style="min-width:0"><b>${t.ex}</b><span>${x.today ? t.ex_open : x.total ? t.ex_left.replace("{l}", x.left).replace("{a}", x.total) : t.ex_no}</span></div><div class="ar">›</div></div>`;
+}
+function renderEx(t) {
+  const q = (D.exch || {}).today;
+  if (!q) return `<button class="back" id="bk">‹ ${t.back}</button><div class="card e">—</div>`;
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">🔁 ${t.ex}</div>
+   <div class="card" style="text-align:center"><div class="cap">${t.ex_n.replace("{n}", q.n).replace("{t}", q.total)}${q.c ? " · " + t.contract + " №" + esc(q.c) : ""}</div>
+    ${q.done ? `<div style="font-size:20px;font-weight:700;margin:26px 0">${t.ex_done}</div>` : `<div class="exqr">${q.qr}</div>
+    <div class="cap">${t.ex_code}</div><div style="font-size:30px;font-weight:800;letter-spacing:4px">${q.code.slice(0, 3)} ${q.code.slice(3)}</div>
+    <div class="mini" style="margin-top:10px">${t.ex_qr} · ${t.ex_valid}</div>`}</div>`;
+}
+async function exClick(t) {
+  const x = D.exch || {}; haptic();
+  if (x.today) return go("ex");
+  if (!x.left) return toast(t.ex_no);
+  if (!x.friday) return toast(t.ex_fri);
+  const ok = await new Promise(res => { try { tg.showConfirm(t.ex_warn, res); } catch (e) { res(confirm(t.ex_warn)); } });
+  if (!ok) return;
+  try { const r = await (await post("/api/erptest/exch", {})).json(); if (r.state) D.exch = r.state;
+    if (r.ok && D.exch && D.exch.today) go("ex"); else toast(r.key === "friday" ? t.ex_fri : t.ex_no); } catch (e) { toast("⚠️"); }
+}
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "rc" ? renderRc(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "rc" ? renderRc(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
     A.querySelectorAll("[data-rc]").forEach(b => b.onclick = () => { const x = RC[+b.dataset.rc], v = document.createElement("div"); v.id = "rcv";
       v.innerHTML = `<img src="${esc(x.url)}" alt="">${x.note ? `<div>💬 ${esc(x.note)}</div>` : ""}<div>${t.rc_x}</div>`; v.onclick = () => v.remove(); document.body.appendChild(v); });
@@ -1076,6 +1130,7 @@ function render() {
    ${D.inst.length ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
      <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
      <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
+   ${exCard(t)}
    ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
    ${XP ? xpExtra(t) : ""}
@@ -1090,6 +1145,7 @@ function render() {
   if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
+  if (document.getElementById("ex-b")) document.getElementById("ex-b").onclick = () => exClick(t);
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
   if (document.getElementById("trk")) bindSlider();
 }
