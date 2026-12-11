@@ -2980,6 +2980,13 @@ PAGE = r"""<!doctype html>
   .bottom-bar .btn { padding: 17px 10px; border-radius: 20px; font-size: 16px; }
   .cc-inst { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
   .cc-inst .cc-ic { margin: 0; padding: 14px 16px; } .cc-inst .cc-ic .pmeta { margin-top: 6px; }
+  #ptr { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 50%; z-index: 9999; width: 40px; height: 40px; border-radius: 50%;
+    transform: translate(-50%, -46px); opacity: 0; pointer-events: none; display: grid; place-items: center;
+    background: var(--card, #fff); box-shadow: 0 6px 20px rgba(0,0,0,.25); transition: opacity .15s; }
+  #ptr i { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid rgba(139,92,246,.35); border-top-color: #8b5cf6; display: block; }
+  #ptr.ready i { border-color: #8b5cf6; border-top-color: transparent; }
+  #ptr.spin { transition: transform .2s, opacity .15s; } #ptr.spin i { animation: ptrSpin .7s linear infinite; }
+  @keyframes ptrSpin { to { transform: rotate(360deg); } }
   .pay-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .pay-tile { border-radius: 20px; padding: 20px 10px 16px !important; text-align: center; background: rgba(var(--wr, 255,255,255),.05) !important;
     border: 1.5px solid var(--line) !important; }
@@ -7388,6 +7395,40 @@ const erpCacheKey = () => ERP_CACHE_BASE + (shopCo ? ":" + shopCo : "");
 const erpCacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith(ERP_CACHE_BASE)).forEach(k => localStorage.removeItem(k)); localStorage.removeItem("radi_erp_co_chosen"); localStorage.removeItem("radi_team_state"); } catch (e) {} };
 let shopSig = "", shopSeq = 0;
 const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-sheet-bg").classList.contains("hidden") || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
+/* RADI ERP (приложение и браузер, не Telegram): потянуть экран вниз — обновить данные; остаёмся на том же экране
+   (вкладка, карточка клиента, продажа — renderShop по текущему состоянию). Не срабатывает, когда открыто окно / ввод. */
+(function () {
+  if (!ERP_APP) return;
+  document.documentElement.style.overscrollBehaviorY = "contain";  // без перезагрузки страницы браузером (вернула бы на Главную)
+  const ind = document.createElement("div"); ind.id = "ptr"; ind.innerHTML = "<i></i>";
+  document.addEventListener("DOMContentLoaded", () => document.body.appendChild(ind)); if (document.body) document.body.appendChild(ind);
+  let y0 = null, d = 0, busy = false;
+  const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+  const reset = () => { ind.classList.remove("ready", "spin"); ind.style.transform = ""; ind.style.opacity = "0"; };
+  document.addEventListener("touchstart", e => {
+    y0 = null;
+    if (busy || e.touches.length !== 1 || !atTop() || shopBusy() || $("sd-pan") || $("view-shop").classList.contains("hidden")) return;
+    if (e.target.closest && e.target.closest("input, textarea, select, .wcol, [data-noptr]")) return;
+    y0 = e.touches[0].clientY; d = 0;
+  }, {passive: true});
+  document.addEventListener("touchmove", e => {
+    if (y0 === null) return;
+    const dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || !atTop()) { d = 0; reset(); if (dy < -6) y0 = null; return; }
+    d = Math.min(dy * 0.5, 96);
+    ind.style.transform = `translate(-50%, ${d - 46}px)`; ind.style.opacity = String(Math.min(1, d / 50));
+    ind.firstChild.style.transform = `rotate(${d * 5}deg)`; ind.classList.toggle("ready", d >= 64);
+  }, {passive: true});
+  document.addEventListener("touchend", async () => {
+    if (y0 === null) return; y0 = null;
+    if (d < 64) { reset(); return; }
+    busy = true; ind.classList.add("spin"); ind.style.transform = "translate(-50%, 22px)";
+    try { tg.HapticFeedback.impactOccurred("light"); } catch (e) {}
+    const t0 = Date.now();
+    try { shopSig = ""; await loadShop(); } catch (e) {}
+    setTimeout(() => { busy = false; reset(); }, Math.max(0, 450 - (Date.now() - t0)));
+  });
+})();
 async function loadShop(quiet) {
   const my = ++shopSeq;
   let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
