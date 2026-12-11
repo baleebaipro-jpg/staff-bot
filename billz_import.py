@@ -568,3 +568,70 @@ def undo(uid: int) -> tuple:
         c.execute("UPDATE shop_clients SET billz_id=NULL, billz_new=0")
     _st(step="Перенос отменён", applied=None, result=None)
     return True, f"↩️ Перенос отменён: убрано продаж {len(ids)}"
+
+
+# ---------- погашения долгов из BILLZ → RADI ERP (раз в 30 мин, только чтение BILLZ) ----------
+# Долг перенесён из BILLZ (shop_sales.billz_order = заказ BILLZ или «debt:<id>»). В BILLZ его погасили (paid_amount вырос /
+# fully_paid) — в ERP записывается «Погашение из BILLZ» на разницу: остаток ERP опускается до остатка BILLZ.
+# Если в ERP уже погасили сами (остаток ERP ≤ остатка BILLZ) — ничего не пишем: двойного погашения нет.
+_dsync = {"t": 0.0, "on": False, "last": None}
+DEBT_SYNC_EVERY = 1800
+
+
+def debt_sync_tick() -> None:
+    """Из фоновых проверок (shop.daily): не чаще раза в 30 минут, в отдельном потоке."""
+    if _dsync["on"] or time.time() - _dsync["t"] < DEBT_SYNC_EVERY:
+        return
+    try:
+        if not erp.enabled():
+            return
+    except Exception:  # noqa: BLE001
+        return
+    _dsync.update(t=time.time(), on=True)
+
+    def run():
+        try:
+            _dsync["last"] = sync_debt_pays()
+        except Exception:  # noqa: BLE001
+            logging.exception("ERP: погашения долгов из BILLZ")
+        finally:
+            _dsync["on"] = False
+    threading.Thread(target=run, daemon=True).start()
+
+
+def sync_debt_pays(debts: list = None) -> dict:
+    """debts — список долгов BILLZ (/v1/debt); без него — скачать. Возвращает {"n": записано, "sum": сумма}."""
+    if debts is None:
+        debts = []
+        _pages("/v1/debt", {"shop_ids": ",".join(erp.shop_ids())}, "data", debts.extend)
+    n, total, now = 0, 0.0, core.now().strftime(core.FMT)
+    with core.db() as c:
+        paid = {r[0]: r[1] or 0 for r in c.execute("SELECT sale_id, SUM(amount) FROM shop_debt_pays GROUP BY sale_id")}
+        for d in debts:
+            if not isinstance(d, dict) or d.get("deleted_at"):
+                continue
+            keys = [k for k in (d.get("order_id"), "debt:" + str(d.get("id") or "")) if k and k != "debt:"]
+            sale = None
+            for k in keys:
+                sale = c.execute("SELECT id, client_id, debt_amount FROM shop_sales WHERE billz_order=? AND status='ok' "
+                                 "AND debt_amount>0", (k,)).fetchone()
+                if sale:
+                    break
+            if not sale:
+                continue
+            b_left = 0.0 if d.get("status") == "fully_paid" else max(0.0, float(d.get("amount") or 0) - float(d.get("paid_amount") or 0))
+            e_left = round((sale["debt_amount"] or 0) - (paid.get(sale["id"]) or 0), 2)
+            part = round(e_left - b_left, 2)
+            if part < 0.5:
+                continue
+            c.execute("INSERT INTO shop_debt_pays(sale_id, client_id, amount, pay_type_id, by_uid, note, created_at) "
+                      "VALUES(?, ?, ?, NULL, NULL, ?, ?)", (sale["id"], sale["client_id"], part,
+                                                             f"Погашение из BILLZ (заказ №{d.get('order_number') or '—'})", now))
+            if part >= e_left - 0.5:
+                c.execute("UPDATE shop_sales SET kpi_mode='now' WHERE id=? AND kpi_mode='pending'", (sale["id"],))
+            paid[sale["id"]] = (paid.get(sale["id"]) or 0) + part
+            n += 1
+            total += part
+    if n:
+        logging.info("ERP: погашений из BILLZ записано %s на %s", n, total)
+    return {"n": n, "sum": round(total, 2)}

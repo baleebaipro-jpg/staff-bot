@@ -1595,6 +1595,11 @@ def freeze_reminders() -> None:
 
 def daily() -> None:
     try:
+        import billz_import
+        billz_import.debt_sync_tick()  # погашения долгов, сделанные в BILLZ → в ERP (раз в 30 мин, в фоне)
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: погашения из BILLZ")
+    try:
         _fix_freeze_dates()
         mark_nasiya_kinds()
         fill_managers()
