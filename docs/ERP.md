@@ -625,3 +625,10 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   продажа задним числом, для всех продажников (`allow_backdate=True`). `savdo.SALE_DATE_RE`; `savdo.parse` эту строку
   пропускает (не дата рождения). В предпросмотре — «🗓 Задним числом: …». Неверная / будущая дата — не пробивается.
   В BILLZ дата не передаётся (там продажа — сегодня).
+
+## Вход в XUPING Bonus для клиентов «пробно из ERP» (декабрь 2026)
+
+- Закрытый вход (`CLIENT_ACCESS="billz"`) пускает и клиентов RADI ERP с галочкой «XUPING Bonus из ERP (пробно)», даже если
+  их нет в BILLZ: `core.erp_trial_client(phone)` (номер / второй номер в `shop_clients`, `erp_trial=1`) — в `core.client_allowed`
+  и в `bot.client_invite_gate` (номер из «Поделиться номером»). `bot.after_phone`: не найден в BILLZ, но есть «пробно» —
+  имя и дата рождения из ERP, сразу меню (без вопросов). Остальные без BILLZ — по-прежнему отказ.
