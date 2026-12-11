@@ -2971,7 +2971,7 @@ def erp_trial_client(phone: str):
         return None
     try:
         with db() as c:
-            r = c.execute("SELECT id, name, birth FROM shop_clients WHERE erp_trial=1 AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?) "
+            r = c.execute("SELECT id, name, birth FROM shop_clients WHERE erp_trial>0 AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?) "
                           "LIMIT 1", ("%" + tail, "%" + tail)).fetchone()
     except Exception:  # noqa: BLE001 — старая база без ERP
         return None

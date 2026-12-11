@@ -1487,6 +1487,15 @@ def api_shop_settings(uid, data):
     if act in ("company_get", "staff", "point") and data.get("company_id"):
         with shop.company_ctx(int(data["company_id"])):
             return _company_action(uid, act, data)
+    if act in ("trial_all", "trial_all_get"):  # «Перевести всех клиентов XUPING в XUPING Bonus из ERP» — только владелец
+        import erp_testbot
+        if not owner:
+            return jsonify(ok=False, msg="Только владелец.")
+        if act == "trial_all_get":
+            return jsonify(ok=True, **erp_testbot.all_stats())
+        n = erp_testbot.set_all(bool(data.get("on")))
+        return jsonify(ok=True, msg=(f"✅ Все клиенты XUPING — из ERP (переведено {n})" if data.get("on")
+                                     else f"↩️ Клиенты XUPING снова из BILLZ (вернул {n}; включённые вручную — остались)"), **erp_testbot.all_stats())
     if act == "billz_company":
         shop.set_billz_company(int(data.get("id") or 0))
         return jsonify(ok=True, msg="BILLZ подключён к этой компании" if data.get("id") else "BILLZ отключён")
@@ -2978,6 +2987,11 @@ PAGE = r"""<!doctype html>
     margin: 6px -14px 0; padding: 18px 14px 10px; background: linear-gradient(to top, var(--es, #06050c) 78%, rgba(var(--sr, 6,5,12),0)); }
   .bottom-bar .btn-soft { background: #1d1833 !important; }
   .bottom-bar .btn { padding: 17px 10px; border-radius: 20px; font-size: 16px; }
+  /* продажа: выбранные клиент и продавец — зелёные (видно, что уже выбрано) */
+  .row-btn.sel-ok, body.erp-ui .row-btn.sel-ok, body.erp-ui #view-shop .card.row-btn.sel-ok, body.erp-ui.erp-light #view-shop .card.row-btn.sel-ok {
+    background: rgba(48,209,88,.14) !important; border: 1.5px solid rgba(48,209,88,.75) !important; }
+  .row-btn.sel-ok .rt b { color: #30d158; } .row-btn.sel-ok .rt b::after { content: " ✓"; font-weight: 800; }
+  .row-btn.sel-ok .ri { background: rgba(48,209,88,.2) !important; color: #30d158 !important; }
   .cc-inst { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
   .cc-inst .cc-ic { margin: 0; padding: 14px 16px; } .cc-inst .cc-ic .pmeta { margin-top: 6px; }
   #ptr { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 50%; z-index: 9999; width: 40px; height: 40px; border-radius: 50%;
@@ -6678,7 +6692,7 @@ async function load(fresh = false, cached = null) {
       $("error").innerHTML = `🔒 Доступ к ERP закрыт · ERP ga kirish yopiq<br><br><button class="btn btn-soft" onclick="appLogout()">Выйти · Chiqish</button>`; return; }
     if (ERP_APP && openedShop) { if (view !== "shop") { view = "shop"; show(view); } return; }
     if (!openedShop && (ERP_APP || new URLSearchParams(location.search).get("open") === "shop") && data.shop_access) {
-      openedShop = true; view = "shop"; shopTab = data.is_admin ? "home" : "sell"; show(view); loadShop(); return;
+      openedShop = true; view = "shop"; shopTab = data.is_admin ? "home" : "sell"; erpRestoreView(); show(view); loadShop(); return;
     }
     openedShop = true;
     if (appHiddenSec(APP_SEC_OF[view] || view)) view = data.is_employee ? "me" : "team";  // раздел скрыли в приложении
@@ -7484,7 +7498,20 @@ function companyPicker(first) {
   });
 }
 let shopScreen = "";
+/* RADI ERP: какой экран открыт — в памяти вкладки браузера; обновили страницу (F5 / ⟳ на компьютере) — тот же экран, не Главная */
+function erpSaveView() {
+  if (!ERP_APP) return;
+  try { sessionStorage.setItem("radi_erp_view", JSON.stringify({t: shopTab, s: shopSub, c: shopCid, ct: cliTab, ss: setSec})); } catch (e) {}
+}
+function erpRestoreView() {
+  if (!ERP_APP) return;
+  let v = null; try { v = JSON.parse(sessionStorage.getItem("radi_erp_view") || "null"); } catch (e) {}
+  if (!v || !v.t) return;
+  shopTab = v.t; shopSub = v.s || null; shopCid = v.c || null; cliTab = v.ct || "dash"; setSec = v.ss || null;
+  if (shopSub === "client" && !shopCid) shopSub = null;
+}
 function renderShop() {
+  erpSaveView();
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
   const scr = document.body.dataset.stab + ":" + (shopSub === "client" ? shopCid : "") + ":" + (shopTab === "sell" ? cart.step : "") + ":" + (shopTab === "catalog" && catEdit ? catEdit.id : "") + ":" + (shopSub === "set" ? setSec || "" : "") + ":" + (shopTab === "list" && !isDesk() ? shopOpenTx || "" : "");
   if (scr !== shopScreen) {  // новый экран — мягкое появление; обновление того же экрана — без анимации
@@ -8176,13 +8203,13 @@ function sellDetails() {
   const disc = cartDiscount(), toPay = cartToPay();
   const loy = !cart.loyalty_on ? 0 : cart.loyalty_mode === "pct" ? (toPay - snum(cart.spend)) * snum(cart.loyalty_value) / 100 : snum(cart.loyalty_value);
   const bon = cart.bonus_mode === "pct" ? toPay * snum(cart.bonus_value) / 100 : snum(cart.bonus_value);
-  const row = (id, icon, title, val, act) => `<button class="card row-btn" id="${id}"><span class="ri">${icon}</span>
+  const row = (id, icon, title, val, act, ok) => `<button class="card row-btn${ok ? " sel-ok" : ""}" id="${id}"><span class="ri">${icon}</span>
     <span class="rt"><b>${title}</b>${val ? `<span>${val}</span>` : ""}</span><span class="ra">${act || "Добавить ›"}</span></button>`;
   $(sellBox).innerHTML = `
     <div class="card" style="text-align:center;padding:14px"><div class="hint" style="font-size:13px">Сумма покупки</div>
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
-    ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "")}
+    ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "", !!c)}
     ${c && c.debt ? `<div class="card" id="sd-debt" style="border:1px solid rgba(255,69,58,.55);background:rgba(255,69,58,.12)">
       <div style="display:flex;gap:12px;align-items:flex-start"><span style="font-size:24px">⚠️</span><div style="flex:1">
       <b style="color:var(--red)">У клиента долг ${sm(c.debt.left)} UZS</b>
@@ -8190,7 +8217,7 @@ function sellDetails() {
       ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
     ${c && c.last_note ? `<div class="card" style="padding:12px 16px"><div class="hint" style="font-size:12px;margin-bottom:3px">Заметка о клиенте · ${esc(c.last_note.date)}${c.last_note.by ? " · " + esc(c.last_note.by) : ""}</div>
       <div style="white-space:pre-line;font-size:14.5px">${esc(c.last_note.text)}</div></div>` : ""}
-    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
+    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›", !!seller)}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
@@ -9055,7 +9082,7 @@ async function shopClient() {
         <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div></div>
       <div class="card cc-box"><b>Метки</b><div class="cc-pills">${(c.tags || []).map(t => `<span class="cc-pill off">${esc(t)}</span>`).join("") || '<span class="hint">нет</span>'}</div></div></div>
     <div class="cc-grid">
-      ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, pen: canB ? pen("cc-pts") : ""})}
+      ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length ? c.frozen_list.length + " шт · ближайший до " + c.frozen_list[0].until : "нет", click: "cc-frz", pen: canB || canUnf ? pen("cc-frz-p") : ""})}
       ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
       ${tile("Сумма покупок", sm(c.total) + " UZS")}
@@ -9114,7 +9141,7 @@ async function shopClient() {
         ${n.by_uid === shopS.me.id || owner ? `<button class="cn-del" data-cnd="${n.id}">Удалить</button>` : ""}</div></div>`).join("")}</div>`
       : `<div class="card empty">Заметок пока нет</div>`}`;
   if (cliTab === "bonus") body = `<div class="cc-grid">
-      ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, pen: canB ? pen("cc-pts") : ""})}
+      ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length + " шт"})}
       ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}</div>
     ${canB ? `<button class="btn btn-main" style="width:100%;margin:0 0 12px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}
@@ -9164,7 +9191,8 @@ async function shopClient() {
   if ($("cc-mgr") && owner) $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
     cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
       .then(r => { toast(r.ok ? "Менеджер сохранён" : r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)));
-  if ($("cc-pts")) $("cc-pts").onclick = () => pointsSheet(c);
+  if ($("cc-pts")) $("cc-pts").onclick = e => { e.stopPropagation(); pointsSheet(c); };
+  if ($("cc-ptsh")) $("cc-ptsh").onclick = () => ptsHistSheet(c);
   if ($("cc-pct")) $("cc-pct").onclick = () => pctSheet(c);
   ["cc-frz", "cc-frz-p"].forEach(id => { if ($(id)) $(id).onclick = e => { e.stopPropagation(); cliTab = "bonus"; shopClient(); }; });
   if ($("cc-debt")) $("cc-debt").onclick = () => { cliTab = "debt"; shopClient(); };
@@ -9187,6 +9215,22 @@ async function shopClient() {
     try { if (tg.openLink) return tg.openLink(u); } catch (e) {} window.open(u, "_blank"); });
 }
 /* сумма + причина (баланс, замороженный бонус) */
+/* «Баланс баллов» → история: начисления (+, зелёным) и списания (−, красным), фильтр Все / Начисления / Списания */
+function ptsHistSheet(c, f = "all") {
+  const all = (c.bonus_hist || []).filter(h => h.amount !== null && h.amount !== 0);
+  const L = all.filter(h => f === "all" || (f === "in" ? h.amount > 0 : h.amount < 0));
+  const sIn = all.filter(h => h.amount > 0).reduce((a, h) => a + h.amount, 0), sOut = all.filter(h => h.amount < 0).reduce((a, h) => a + h.amount, 0);
+  invSheet(`<h3>⭐ Баллы · ${esc(c.name || c.phone)}</h3>
+    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Баланс <b>${sm(c.points)} UZS</b> · начислено <b style="color:var(--green)">+${sm(sIn)}</b> · списано <b style="color:var(--red)">${sm(sOut)}</b></div>
+    <div class="seg" style="margin:0 0 10px">${[["all", "Все"], ["in", "Начисления"], ["out", "Списания"]].map(([k, t]) => `<button data-phf="${k}" class="${k === f ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div style="max-height:58vh;overflow:auto">${L.length ? L.map(h => `<div class="sale"><div class="inv-top"><b>${esc(h.title)}</b>
+      <b style="color:${h.amount > 0 ? "var(--green)" : "var(--red)"}">${h.amount > 0 ? "+" : "−"}${sm(Math.abs(h.amount))}</b></div>
+      <div class="pmeta"><span>${h.date} ${h.time}${h.sale_id ? " · продажа №" + h.sale_id : ""}${h.by ? " · " + esc(h.by) : ""}</span></div>
+      ${h.note ? `<div class="hint" style="font-size:12.5px;margin-top:3px">${esc(h.note)}</div>` : ""}</div>`).join("") : '<div class="empty">Движений нет</div>'}</div>
+    <button class="btn btn-soft" style="width:100%;margin-top:12px" id="phs-x">Закрыть</button>`);
+  document.querySelectorAll("[data-phf]").forEach(b => b.onclick = () => ptsHistSheet(c, b.dataset.phf));
+  $("phs-x").onclick = invSheetClose;
+}
 /* «Рассрочки» → «➕ Добавить вручную»: договор, сумма, способ, дата (задним числом — право backdate), продавец; бонус пусто = 29% */
 function instSheet(c) {
   const types = shopS.pay_types.filter(t => t.active && t.kind === "nasiya"), pctD = c.bonus_pct_default || 29;
@@ -9682,9 +9726,33 @@ function helpSheet() {
 }
 /* --- настройки: список разделов (как в BILLZ) → раздел --- */
 let setSec = null;
-const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка"};
+const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP"};
 /* Настройки → «Этикетка»: шаблон ценника с живым предпросмотром (сохраняется для всех) */
 let tagEd = null;
+/* Настройки → «XUPING Bonus из ERP»: одной кнопкой всех клиентов XUPING перевести (и вернуть на BILLZ) — только владелец */
+async function xpBotSettings(back) {
+  $("sh-title").textContent = "XUPING Bonus из ERP";
+  $("shop-body").innerHTML = back + `<div class="card empty">Загрузка…</div>`;
+  let r; try { r = await api("/api/shop/settings", {action: "trial_all_get"}); } catch (e) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "set" || setSec !== "xpbot") return;
+  if (!r.ok) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(r.msg)}</div>`; return; }
+  $("shop-body").innerHTML = back + `<div class="card">
+      <h3>📲 Все клиенты XUPING → RADI ERP</h3>
+      <div style="display:flex;gap:10px;margin:6px 0 12px">
+        <div class="card cc-tile${r.on ? " acc" : ""}" style="flex:1;margin:0"><div class="cc-t">Сейчас</div><div class="cc-v">${r.on ? "из ERP" : "из BILLZ"}</div></div>
+        <div class="card cc-tile" style="flex:1;margin:0"><div class="cc-t">Клиентов из ERP</div><div class="cc-v">${sm(r.erp)} <small class="hint">из ${sm(r.total)}</small></div></div></div>
+      <div class="hint" style="font-size:13px;line-height:1.5">В боте XUPING Bonus кабинет клиента — из RADI ERP: баллы, замороженные бонусы, рассрочки, покупки и долги
+        компании XUPING. Вход в бот — и тем, кого нет в BILLZ. Новые клиенты XUPING — тоже сразу из ERP.<br>
+        «Спасибо за покупку» — как раньше (из BILLZ), чтобы не было двойных сообщений.</div>
+      ${r.on ? `<button class="btn btn-soft cc-red" style="width:100%;margin-top:14px" id="xa-off">↩️ Вернуть всех на BILLZ</button>`
+        : `<button class="btn btn-main" style="width:100%;margin-top:14px" id="xa-on">📲 Перевести всех клиентов XUPING в ERP</button>`}
+      <div class="hint" style="font-size:12px;margin-top:8px">Клиентов, которым «пробно» включено вручную в карточке, кнопка «Вернуть» не трогает.</div></div>`;
+  const go = on => tg.showConfirm(on ? `Перевести всех клиентов XUPING (${sm(r.total)}) в XUPING Bonus из ERP?` : "Вернуть всех клиентов XUPING на BILLZ?", ok => ok &&
+    api("/api/shop/settings", {action: "trial_all", on}).then(x => { toast(x.msg); xpBotSettings(back); }).catch(e => toast(e.message)));
+  if ($("xa-on")) $("xa-on").onclick = () => go(true);
+  if ($("xa-off")) $("xa-off").onclick = () => go(false);
+  if ($("set-back")) $("set-back").onclick = () => { setSec = null; renderShop(); };
+}
 function tagSettings(back) {
   if (!tagEd) tagEd = JSON.parse(JSON.stringify(tagLayout()));
   const L = tagEd, [w, h] = tagSize(), sc = isDesk() ? Math.min(300 / w, 220 / h) : Math.min(180 / w, 104 / h);
@@ -9744,7 +9812,8 @@ function shopSettings() {
         ${own ? row("staff", "💼", "Сотрудники и роли", "Сотрудники · Роли · Доступы") : ""}
         ${set ? row("money", "💵", "Валюты и оплаты", "Валюты · Тип оплат") : ""}</div>` : ""}
       ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>
-      <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}`;
+      <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}
+      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}</div>` : ""}`;
     document.querySelectorAll("[data-ss]").forEach(b => b.onclick = () => {
       if (b.dataset.ss === "staff") { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); return; }
       setSec = b.dataset.ss; renderShop(); window.scrollTo(0, 0); });
@@ -9754,6 +9823,7 @@ function shopSettings() {
   const post = body => api("/api/shop/settings", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   let h = "";
   if (setSec === "tags") return tagSettings(back);
+  if (setSec === "xpbot") return xpBotSettings(back);
   if (setSec === "profile") h = `<div class="card"><div class="set-me" style="cursor:default"><span class="pf-ava">${esc(erpInit(me.name))}</span>
         <span><b>${esc(me.name || "")}</b><span>${esc(me.role_title)}${coT ? " · " + esc(coT) : ""} · ${esc(me.point_id ? ptTitle(me.point_id) : "все магазины")}</span></span></div>
       <div class="hint" style="font-size:12.5px;margin-top:10px">Имя берётся из RADI TEAM. Поменять имя, роль или магазин может руководитель.</div></div>
@@ -10811,7 +10881,7 @@ function erpFastStart() {
   let st = null; try { st = JSON.parse(localStorage.getItem(erpCacheKey()) || "null"); } catch (e) {}
   if (st && st.me) {
     shopS = st; shopSig = JSON.stringify(st); openedShop = true; view = "shop";
-    shopTab = st.me.role === "owner" || !st.me.perms.includes("sell") ? "home" : "sell";
+    shopTab = st.me.role === "owner" || !st.me.perms.includes("sell") ? "home" : "sell"; erpRestoreView();
     $("loading").classList.add("hidden"); show("shop"); shopNav(); renderShop(); hideSplash(true);
   }
   if (st && st.me) loadShop(true);  // без сохранённого — как раньше, через load()

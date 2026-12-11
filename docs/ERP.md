@@ -653,3 +653,19 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 - Наверху страницы потянуть вниз ≥ 64 px → кружок `#ptr` → `loadShop()` → `renderShop()` по текущему состоянию:
   остаёмся в той же вкладке / карточке клиента / разделе. Не срабатывает, когда открыто окно, панель продажи или идёт ввод.
 - Браузерная перезагрузка свайпом отключена (`overscroll-behavior-y: contain`) — она вернула бы на Главную.
+
+## Зелёные «Клиент / Продавец», тот же экран после F5, история баллов (декабрь 2026)
+
+- Продажа → «Детали»: выбранные клиент и продавец — зелёные (`.row-btn.sel-ok`, `row(..., ok)` в `sellDetails`).
+- RADI ERP (`ERP_APP`): текущий экран — в `sessionStorage` (`radi_erp_view`: вкладка, раздел, клиент, вкладка карточки,
+  раздел настроек; `erpSaveView` в `renderShop`, `erpRestoreView` при запуске) — после обновления страницы тот же экран.
+- Карточка клиента → нажать «Баланс баллов» → окно истории (`ptsHistSheet`, из `bonus_history`): все / начисления / списания,
+  итоги; карандаш — как раньше, изменить баланс.
+
+## Настройки → «XUPING Bonus из ERP»: все клиенты XUPING одной кнопкой (декабрь 2026)
+
+- Только владелец. `xpBotSettings` → `/api/shop/settings {action:"trial_all"|"trial_all_get"}` → `erp_testbot.set_all / all_stats`.
+- `shop_clients.erp_trial`: 0 — BILLZ; 1 — «пробно» вручную в карточке («спасибо за покупку» из ERP);
+  2 — переведён кнопкой (кабинет и вход из ERP, «спасибо» — как раньше из BILLZ, без двойных: `trial_bot_uid(manual_only=True)`).
+- Клиенты XUPING = с продажами компании XUPING (`XUPING_CO`). Новые — `erp_testbot.mark_new` в `shop.create_sale` (флаг `erp_trial_all`).
+- «Вернуть всех на BILLZ» — 2 → 0, ручные (1) не трогает. Проверки «пробно» — `erp_trial>0` (`trial_client`, `core.erp_trial_client`).
