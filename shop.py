@@ -31,6 +31,7 @@ PERMS = {
     "debts": "Принимать погашение долгов",
     "products": "Изменять товары",
     "bonus_edit": "Менять бонусы клиентов",
+    "backdate": "Пробивать продажи задним числом",
 }
 ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
@@ -705,8 +706,30 @@ def check_promo(code: str):
     return dict(r), None
 
 
-def create_sale(uid: int, d: dict):
-    """Кассир вводит продажу. Возвращает (ok, msg, sale_id)."""
+def sale_when(uid: int, d: dict, allow_backdate: bool = False):
+    """Дата продажи: сейчас или задним числом (d["date"] = ГГГГ-ММ-ДД, d["time"] = ЧЧ:ММ — необязательно).
+    Задним числом — владелец, право «backdate» или продажа из чата (allow_backdate). Возвращает (datetime | None, ошибка)."""
+    now = core.now()
+    bd = str(d.get("date") or "").strip()[:10]
+    if not bd or bd == now.strftime("%Y-%m-%d"):
+        return now, ""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", bd):
+        return None, "Проверьте дату продажи."
+    if bd > now.strftime("%Y-%m-%d"):
+        return None, "Дата продажи не может быть в будущем."
+    if not (allow_backdate or can(uid, "backdate")):
+        return None, "Пробивать задним числом может только владелец (или кому он дал доступ в Настройках)."
+    tm = str(d.get("time") or "").strip()[:5]
+    if not re.fullmatch(r"\d{2}:\d{2}", tm):
+        tm = now.strftime("%H:%M")
+    try:
+        return datetime.strptime(f"{bd} {tm}:{now.strftime('%S')}", core.FMT).replace(tzinfo=now.tzinfo), ""
+    except ValueError:
+        return None, "Проверьте дату продажи."
+
+
+def create_sale(uid: int, d: dict, allow_backdate: bool = False):
+    """Кассир вводит продажу. Возвращает (ok, msg, sale_id). d["date"] — задним числом (см. sale_when)."""
     me = staff_row(uid)
     if "sell" not in me.get("perms", []):
         return False, "Вводить продажи может только кассир.", None
@@ -800,7 +823,9 @@ def create_sale(uid: int, d: dict):
     debt_due = str(d.get("debt_due") or "")[:10]
     if debt and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", debt_due) or debt_due < core.now().strftime("%Y-%m-%d")):
         return False, "Продажа в долг: выберите дату, когда клиент оплатит.", None
-    now = core.now()
+    now, why = sale_when(uid, d, allow_backdate)
+    if not now:
+        return False, why, None
     birth = birth_iso(d.get("birth"))
     with core.db() as c:
         known = c.execute("SELECT id, birth FROM shop_clients WHERE phone LIKE ?", ("%" + _tail(phone),)).fetchone()

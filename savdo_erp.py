@@ -80,11 +80,33 @@ def is_blocked(text: str) -> bool:
     return dum(text) is None
 
 
+def sale_date(text: str):
+    """«08.12.2026 sale» (или «sale 08.12.2026») — продажа задним числом. Возвращает (ГГГГ-ММ-ДД | "", ошибка)."""
+    from datetime import date
+    m = savdo.SALE_DATE_RE.search(text or "")
+    if not m:
+        return "", ""
+    d, mth, y = (int(x) for x in (m.group(1, 2, 3) if m.group(1) else m.group(4, 5, 6)))
+    try:
+        iso = date(y, mth, d).isoformat()
+    except ValueError:
+        return "", f"дата продажи «{m.group(0).strip()}» — такой даты нет"
+    if iso > core.now().strftime("%Y-%m-%d"):
+        return "", f"дата продажи {d:02d}.{mth:02d}.{y} — в будущем"
+    if iso == core.now().strftime("%Y-%m-%d"):
+        return "", ""
+    return iso, ""
+
+
 def plan(text: str, poster: int = 0) -> dict:
     """Что будет пробито в ERP. Ничего не создаёт."""
     move_old()
     p = savdo.parse(text)
     p["text"], p["erp"], p["problems"] = text, True, list(p["problems"])
+    p["date"], why = sale_date(text)
+    if why:
+        p["problems"].append(why)
+        p["date_bad"] = True
     with shop.company_ctx(company_id()):
         s = _seller(p["seller"], poster)
         p["seller_uid"], p["seller_name"] = (s, core.name(s)) if s else (None, "")
@@ -122,7 +144,7 @@ def move_old() -> None:
 
 
 def can_run(p: dict) -> bool:
-    return bool(p.get("seller_uid") and p.get("pay_id") and p.get("total") and p.get("phone")
+    return bool(not p.get("date_bad") and p.get("seller_uid") and p.get("pay_id") and p.get("total") and p.get("phone")
                 and (p.get("client_known") or (p.get("words") and p.get("birth"))))
 
 
@@ -130,6 +152,7 @@ def preview(p: dict, poster_name: str = "") -> str:
     m = savdo.money
     lines = [f"🧾 <b>Продажа из чата → RADI ERP</b>{' · от ' + poster_name if poster_name else ''}",
              f"🏢 Компания: {p.get('company') or '—'}",
+             *([f"🗓 <b>Задним числом: {p['date'][8:10]}.{p['date'][5:7]}.{p['date'][:4]}</b>"] if p.get("date") else []),
              f"👤 Продавец: {p.get('seller_name') or '❓ ' + (p['seller'] or '—')}",
              f"💳 Оплата: {p.get('pay_name') or '❓'}",
              f"🙍 Клиент: {' '.join(p.get('words') or []) or '—'} · {p['phone'] or '❓'}"
@@ -152,11 +175,11 @@ def run(sid: int, confirmer: int):
     p = s["plan"] or {}
     with shop.company_ctx(company_id()):
         ok, msg, sale_id = shop.create_sale(confirmer, {
-            "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "",
+            "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "", "date": p.get("date") or "",
             "amount": p["total"], "seller_id": p["seller_uid"],
             "payments": [{"type_id": p["pay_id"], "amount": p["total"]}],
             "loyalty_on": False, "frozen_bonus": p.get("bonus_add") or 0, "bonus_mode": "sum", "bonus_value": p.get("dum") or 0, "contract": p.get("contract") or "",
-            "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]})
+            "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]}, allow_backdate=True)
     if not ok:
         savdo.finish(sid, "error", msg)
         return False, "⚠️ " + msg
