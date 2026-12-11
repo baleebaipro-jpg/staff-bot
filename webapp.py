@@ -3835,6 +3835,10 @@ PAGE = r"""<!doctype html>
   .txc .tot { margin-top: 10px; }
   .tx-wrap { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 16px; align-items: start; }
   .tx-sum { position: sticky; top: 12px; }
+  .tx-bar { display: flex; gap: 10px; align-items: center; padding: 10px 12px; } .tx-bar input { margin: 0; flex: 1; min-width: 0; }
+  .tx-bar .btn { white-space: nowrap; width: auto; padding: 12px 16px; } .tx-bar .btn.on { outline: 2px solid var(--accent, #8b5cf6); }
+  .tx-flt { padding: 14px 16px; } .tx-fg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; } .tx-fg select, .tx-fg input { margin: 0; }
+  @media (max-width: 700px) { .tx-fg { grid-template-columns: 1fr; } .tx-fg > div:empty { display: none; } }
   .tx-sum .card { margin-bottom: 12px; }
   .ts-h { font-size: 13px; color: var(--hint); }
   .ts-v { font-size: 22px; font-weight: 650; margin-top: 2px; color: var(--blue-t, #7c3aed); font-variant-numeric: tabular-nums; }
@@ -8503,14 +8507,86 @@ function txCard(x) {
     ${open && !txDrawerOk(x) ? txDetail(x) : ""}</div></div>`;
 }
 /* итоги справа (компьютер), как в BILLZ */
+let txF = {pay: "", min: "", max: "", seller: "", cashier: ""}, txFOpen = false;
+const txFN = () => ["pay", "seller", "cashier"].filter(k => txF[k]).length + (txF.min !== "" || txF.max !== "" ? 1 : 0);
+const txFOn = () => txFN() > 0;
+function txFiltered(list) {
+  return list.filter(x => { const net = x.amount - (x.discount || 0);
+    if (txF.pay && !(x.pays || []).some(p => (p.title || "") === txF.pay)) return false;
+    if (txF.min !== "" && net < +txF.min) return false;
+    if (txF.max !== "" && net > +txF.max) return false;
+    if (txF.seller && (x.seller || "") !== txF.seller) return false;
+    if (txF.cashier && (x.cashier || "") !== txF.cashier) return false;
+    return true; });
+}
+/* «Все продажи», как в BILLZ: поиск · дата · «Фильтры» (магазин, тип оплаты, сумма чека, продавец, кассир) */
+function txBar() {
+  const d = shopDay || {from: todayISO(), to: todayISO()}, t = todayISO();
+  const txt = d.from === t && d.to === t ? "Сегодня " + dmy(t) : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
+  const uniq = f => [...new Set(shopS.sales.flatMap(f).filter(v => v && v !== "—"))].sort((a, b) => a.localeCompare(b));
+  const opt = (id, lbl, vals, cur) => `<div><div class="f-lbl">${lbl}</div><select id="${id}"><option value="">Все</option>${vals.map(v => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div>`;
+  const pts = shopS.points.filter(p => p.active), n = txFN() + (shopPoint ? 1 : 0);
+  return `<div class="card tx-bar"><input id="tx-q" placeholder="🔍 ID транзакции, клиент, продавец" value="${esc(shopQ)}">
+      ${isDesk() ? `<button class="btn btn-soft" id="tx-date">📅 ${txt}</button>` : ""}
+      <button class="btn btn-soft ${n || txFOpen ? "on" : ""}" id="tx-fb">⚙ Фильтры${n ? " · " + n : ""}</button></div>
+    ${txFOpen ? `<div class="card tx-flt"><div class="tx-fg">
+      <div><div class="f-lbl">Магазин</div><select id="tf-pt"><option value="">Все</option>${pts.map(p => `<option value="${p.id}" ${+shopPoint === p.id ? "selected" : ""}>${esc(p.title)}</option>`).join("")}</select></div>
+      ${opt("tf-pay", "Тип оплаты", uniq(x => (x.pays || []).map(p => p.title || "")), txF.pay)}
+      <div><div class="f-lbl">Сумма чека</div><div class="two"><input id="tf-min" inputmode="numeric" placeholder="от" value="${txF.min !== "" ? sm(txF.min) : ""}"><input id="tf-max" inputmode="numeric" placeholder="до" value="${txF.max !== "" ? sm(txF.max) : ""}"></div></div>
+      <div></div>
+      ${opt("tf-sel", "Продавец", uniq(x => [x.seller || ""]), txF.seller)}
+      ${opt("tf-cas", "Кассир", uniq(x => [x.cashier || ""]), txF.cashier)}</div>
+      <div class="two" style="margin-top:12px"><button class="btn btn-soft" id="tf-reset">Сбросить</button><button class="btn btn-main" id="tf-ok">Применить</button></div></div>` : ""}`;
+}
+function bindTxBar(list) {
+  if ($("tx-date")) $("tx-date").onclick = () => rangePicker(shopDay || {from: todayISO(), to: todayISO()}, v => { shopDay = v; loadShop(); });
+  $("tx-fb").onclick = () => { txFOpen = !txFOpen; shopList(); };
+  if ($("tx-print")) $("tx-print").onclick = () => txPrint(list);
+  if (!$("tf-ok")) return;
+  const n = v => { const x = String(v || "").replace(/[^\d]/g, ""); return x === "" ? "" : +x; };
+  $("tf-ok").onclick = () => {
+    txF = {pay: $("tf-pay").value, seller: $("tf-sel").value, cashier: $("tf-cas").value, min: n($("tf-min").value), max: n($("tf-max").value)};
+    if (txF.min !== "" && txF.max !== "" && txF.min > txF.max) return toast("Сумма «от» больше, чем «до»");
+    txFOpen = false;
+    if (String($("tf-pt").value) !== String(shopPoint || "")) { setPoint($("tf-pt").value); loadShop(); } else shopList();
+  };
+  $("tf-reset").onclick = () => { txF = {pay: "", min: "", max: "", seller: "", cashier: ""}; txFOpen = false;
+    if (shopPoint) { setPoint(""); loadShop(); } else shopList(); };
+}
+/* «Распечатать отчёт»: период, итоги и все транзакции (с учётом фильтров) */
+function txPrint(list) {
+  const d = shopDay || {from: todayISO(), to: todayISO()}, per = d.from === d.to ? dmy(d.from) : dmy(d.from) + " — " + dmy(d.to);
+  const co = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
+  const ok = list.filter(x => x.status === "ok"), ret = list.filter(x => x.status === "return"), pays = {};
+  list.forEach(x => { if (x.status === "exchange") return; (x.pays || []).forEach(p => { const k = p.title || "—"; pays[k] = (pays[k] || 0) + (x.status === "return" ? -1 : 1) * (+p.amount || 0); }); });
+  const e = v => String(v == null ? "" : v).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  const tp = x => x.status === "return" ? "Возврат" : x.status === "repay" ? "Погашение долга" : x.status === "exchange" ? "Обмен" : "Продажа";
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Отчёт ${e(per)}</title><style>body{font:12px Arial,sans-serif;margin:18px;color:#000}
+    h2{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:12px}td,th{border:1px solid #999;padding:4px 6px;text-align:left}th{background:#eee}
+    .r{text-align:right;white-space:nowrap}.g{display:flex;gap:28px;flex-wrap:wrap;margin-top:10px}.g div b{display:block;font-size:14px}</style></head><body>
+    <h2>Отчёт по продажам · ${e(co)}</h2><div>Период: <b>${e(per)}</b>${shopPoint ? " · " + e((shopS.points.find(p => p.id === +shopPoint) || {}).title || "") : ""}${txFOn() ? " · с фильтрами" : ""} · напечатано ${e(new Date().toLocaleString("ru-RU"))}</div>
+    <div class="g"><div>Транзакции<b>${list.length} шт</b></div><div>Продажи<b>${ok.length} шт</b></div><div>Возвраты<b>${ret.length} шт · ${sm(ret.reduce((a, x) => a + x.amount - (x.discount || 0), 0))}</b></div>
+      <div>Сумма транзакций<b>${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</b></div>${Object.entries(pays).map(([k, v]) => `<div>${e(k)}<b>${sm(v)} UZS</b></div>`).join("")}</div>
+    <table><tr><th>№</th><th>Дата</th><th>Тип</th><th>Магазин</th><th>Клиент</th><th>Продавец</th><th>Оплата</th><th class="r">Сумма</th></tr>
+    ${list.map(x => `<tr><td>${e(x.status === "repay" ? "№" + x.sale_id : x.id)}</td><td class="r">${e(x.date)} ${e((x.created_at || "").slice(11, 16) || x.time)}</td><td>${tp(x)}</td><td>${e(x.point || "")}</td>
+      <td>${e(x.client_name || x.client_phone || "")}</td><td>${e(x.seller || "")}</td><td>${(x.pays || []).map(p => e(p.title) + " " + sm(p.amount)).join(", ")}</td>
+      <td class="r">${x.status === "return" ? "−" : ""}${sm(x.amount - (x.discount || 0))}</td></tr>`).join("")}</table></body></html>`;
+  let f = $("tx-pf"); if (f) f.remove();
+  f = document.createElement("iframe"); f.id = "tx-pf"; f.style.cssText = "position:fixed;width:0;height:0;border:0;right:0;bottom:0";
+  document.body.appendChild(f); f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+  setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (er) { toast("Не удалось открыть печать"); } }, 300);
+}
 function txSummary(list) {
   const cnt = s => list.filter(x => x.status === s).length, pays = {};
+  const sumOf = s => list.filter(x => x.status === s).reduce((a, x) => a + x.amount - (x.discount || 0), 0);
+  const units = list.filter(x => x.status === "ok").reduce((a, x) => a + (x.units || (x.items || []).reduce((b, i) => b + (+i.qty || 0), 0) || 1), 0);
   list.forEach(x => { if (x.status === "exchange") return; (x.pays || []).forEach(p => { const k = ((p.icon || "") + " " + (p.title || "")).trim() || "—";
     pays[k] = (pays[k] || 0) + (x.status === "return" ? -1 : 1) * (+p.amount || 0); }); });
   const earn = list.reduce((a, x) => a + (x.status === "ok" ? (+x.loyalty_amount || 0) : 0), 0), spent = list.reduce((a, x) => a + (+x.points_spent || 0), 0);
   const frz = list.reduce((a, x) => a + (x.status === "ok" && x.bonus_frozen ? (+x.bonus_amount || 0) : 0), 0);
-  return `<div class="tx-sum"><div class="card"><div class="ts-h">Транзакции</div><div class="ts-v">${list.length} шт</div>
-      <div class="ts-g"><div>Продажи<b>${cnt("ok")} шт</b></div><div>Возвраты<b>${cnt("return")} шт</b></div><div>Обмены<b>${cnt("exchange")} шт</b></div><div>Погашения долга<b>${cnt("repay")} шт</b></div></div></div>
+  return `<div class="tx-sum"><button class="btn btn-main" style="width:100%;margin-bottom:12px" id="tx-print">🖨 Распечатать отчёт →</button><div class="card"><div class="ts-h">Транзакции</div><div class="ts-v">${list.length} шт</div>
+      <div class="ts-g"><div>Продажи<b>${cnt("ok")} шт</b></div><div>Товары<b>${sm(units)} шт</b></div><div>Возвраты<b>${cnt("return")} шт</b></div><div>Сумма возвратов<b>${sm(sumOf("return"))} UZS</b></div>
+        <div>Обмены<b>${cnt("exchange")} шт</b></div><div>Сумма обменов<b>${sm(sumOf("exchange"))} UZS</b></div><div>Погашения долга<b>${cnt("repay")} шт</b></div><div>Сумма погашений<b>${sm(sumOf("repay"))} UZS</b></div></div></div>
     <div class="card"><div class="ts-h">Сумма транзакций</div><div class="ts-v">${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</div>
       ${Object.keys(pays).length ? `<div class="ts-g">${Object.entries(pays).map(([k, v]) => `<div>${esc(k)}<b>${sm(v)} UZS</b></div>`).join("")}</div>` : ""}</div>
     <div class="card"><div class="ts-h">Баллы клиентов</div><div class="ts-v">${earn - spent < 0 ? "−" : "+"}${sm(Math.abs(earn - spent))} UZS</div>
@@ -8519,14 +8595,15 @@ function txSummary(list) {
 function shopList() {
   $("sh-title").textContent = "Транзакции";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = shopS.summary.count; head.onclick = null;
-  const groups = {};
-  shopS.sales.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
-  $("shop-body").innerHTML = sourceSwitch("ts") + `<div class="card" style="padding:10px 12px"><input id="tx-q" placeholder="🔍 ID, клиент, продавец" value="${esc(shopQ)}" style="margin:0"></div>`
+  const groups = {}, LIST = txFiltered(shopS.sales);
+  head.textContent = LIST.length;
+  LIST.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
+  $("shop-body").innerHTML = sourceSwitch("ts") + txBar()
     + pointChips("tp") + (Object.keys(groups).length ? (isDesk() ? `<div class="tx-wrap"><div>` : "")
       + Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</span></div>
-        ${list.map(txCard).join("")}`).join("") + (isDesk() ? `</div>${txSummary(shopS.sales)}</div>` : "")
-    : `<div class="card empty">${shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + dateBar();
-  bindPointChips("tp"); bindDateBar(); bindSourceSwitch("ts");
+        ${list.map(txCard).join("")}`).join("") + (isDesk() ? `</div>${txSummary(LIST)}</div>` : "")
+    : `<div class="card empty">${txFOn() && shopS.sales.length ? "По фильтрам ничего не найдено — нажмите «Сбросить»" : shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + (isDesk() ? "" : dateBar());
+  bindPointChips("tp"); if ($("sd-range")) bindDateBar(); bindSourceSwitch("ts"); bindTxBar(LIST);
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = e => {
     if (e.target.closest(".tot")) return;
@@ -8674,7 +8751,7 @@ function saleEdit(x) {
     invSheet(`<div class="sv-eh"><button class="btn btn-soft btn-sm" id="se-x">Отмена</button><b>Редактирование</b><button class="btn btn-main btn-sm" id="se-ok">Применить</button></div>
       <div class="seg" style="margin:10px 0 12px"><button data-st="det" class="${E.tab === "det" ? "on" : ""}">Детали</button><button data-st="pay" class="${E.tab === "pay" ? "on" : ""}">Оплата</button></div>
       ${E.tab === "det" ? `<div class="f-lbl">Дата и время</div><div class="two"><input type="date" id="se-d" value="${E.date}"><input type="time" step="1" id="se-t" value="${E.time}"></div>
-        <div class="f-lbl">Клиент</div><input id="se-cq" placeholder="🔍 номер или имя" value="${esc(E.client)}" autocomplete="off"><div id="se-cl"></div>
+        <div class="f-lbl">Клиент</div><input id="se-cq" placeholder="🔍 номер или имя" value="${esc(E.client)}" autocomplete="off"><div id="se-cst"></div><div id="se-cl"></div>
         <div class="f-lbl">Продавец</div><select id="se-sel">${sellers.map(s => `<option value="${s.id}" ${s.id === (E.seller_id || "") ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
         <div class="f-lbl">Заметка</div><textarea id="se-note" rows="3" maxlength="300" placeholder="Заметка">${esc(E.note)}</textarea>`
       : `<div class="kv" style="border:0"><span class="hint">Итого${x.points_spent ? " (без баллов)" : ""}</span><b style="font-size:20px">${sm(total)} UZS</b></div>
@@ -8686,11 +8763,20 @@ function saleEdit(x) {
     document.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { keep(); E.tab = b.dataset.st; draw(); });
     $("se-ok").onclick = save;
     if (E.tab === "det") {
+      // клиент: только выбор из списка; вписан текст без выбора — подсказка и «↩ Вернуть прежнего клиента»
+      const cst = (mode) => { const el = $("se-cst"); if (!el) return;
+        el.innerHTML = mode === "busy" ? `<div class="hint" style="font-size:13px;margin:6px 2px">⏳ Ищу клиента…</div>`
+          : E.client_id ? `<div style="font-size:13px;margin:6px 2px;color:#30d158;font-weight:600">✓ ${esc(E.client || "клиент выбран")}${E.client_id !== x.client_id ? " — новый клиент продажи" : ""}</div>`
+          : E.client.trim() ? `<div style="font-size:13px;margin:6px 2px;color:var(--red)">Нажмите на клиента в списке ниже или верните прежнего</div>${x.client_id ? `<button class="btn btn-soft btn-sm" id="se-crb" style="margin:2px 0 6px">↩ Вернуть прежнего клиента</button>` : ""}` : "";
+        if ($("se-crb")) $("se-crb").onclick = () => { E.client_id = x.client_id; E.client = x.client_name || x.client_phone || ""; $("se-cq").value = E.client; $("se-cl").innerHTML = ""; cst(); }; };
+      cst();
       let t = null; $("se-cq").oninput = e => { clearTimeout(t); const q = e.target.value.trim(); E.client_id = null; E.client = q;
-        if (q.length < 2) { $("se-cl").innerHTML = ""; return; }
+        if (q.length < 2) { $("se-cl").innerHTML = ""; cst(); return; }
+        cst("busy");
         t = setTimeout(() => api("/api/shop/client", {q}).then(r => { if (!$("se-cl")) return;
-          $("se-cl").innerHTML = (r.items || []).slice(0, 8).map(c => `<button class="sv-mi" data-ci="${c.id}" data-cn="${esc(c.name || c.phone || "")}">👤 ${esc(c.name || "—")} <span class="hint" style="margin-left:auto">${esc(c.phone || "")}</span></button>`).join("") || `<div class="hint" style="font-size:13px;padding:6px 2px">Не найдено</div>`;
-          document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => { E.client_id = +b.dataset.ci; E.client = b.dataset.cn; $("se-cq").value = E.client; $("se-cl").innerHTML = ""; }); }).catch(() => {}), 300); };
+          $("se-cl").innerHTML = (r.items || []).slice(0, 8).map(c => `<button class="sv-mi" data-ci="${c.id}" data-cn="${esc(c.name || c.phone || "")}">👤 ${esc(c.name || "—")} <span class="hint" style="margin-left:auto">${esc(c.phone || "")}</span></button>`).join("") || `<div class="hint" style="font-size:13px;padding:6px 2px">Не найдено — проверьте номер или имя</div>`;
+          cst();
+          document.querySelectorAll("[data-ci]").forEach(b => b.onclick = () => { E.client_id = +b.dataset.ci; E.client = b.dataset.cn; $("se-cq").value = E.client; $("se-cl").innerHTML = ""; cst(); }); }).catch(() => cst()), 300); };
     } else {
       document.querySelectorAll("[data-pa]").forEach(b => b.onclick = () => { keep(); payTouched = true; const l = left(), ex = E.pays.find(p => p.type_id === +b.dataset.pa);
         if (ex) ex.amount = (+ex.amount || 0) + (l > 0 ? l : 0); else E.pays.push({type_id: +b.dataset.pa, amount: l > 0 ? l : 0}); draw(); });
@@ -8706,7 +8792,7 @@ function saleEdit(x) {
   };
   const save = () => {
     keep();
-    if (!E.client_id && E.client.trim()) return toast("Выберите клиента из списка");
+    if (!E.client_id && E.client.trim()) { if (E.tab !== "det") { E.tab = "det"; draw(); } return toast("Клиент не выбран: нажмите на клиента в списке или «↩ Вернуть прежнего клиента»"); }
     if (payTouched && Math.abs(left()) > 0.5) { E.tab = "pay"; draw(); return toast("Оплата не сходится с суммой продажи"); }
     const body = {id: x.id, date: E.date, time: E.time.length === 5 ? E.time + ":00" : E.time, note: E.note, debt_due: E.debt_due};
     if (E.seller_id && E.seller_id !== x.seller_id) body.seller_id = E.seller_id;
