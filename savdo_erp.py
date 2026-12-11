@@ -161,7 +161,7 @@ def preview(p: dict, poster_name: str = "") -> str:
              f"📄 Договор: {p['contract'] or '—'}",
              f"💰 Сумма: <b>{m(p['total'])}</b>",
              (f"❄️ Бонус клиенту: +{m(p['bonus_add'])} ({savdo.BONUS_PCT}%) — заморожен на {shop.FREEZE_DAYS} дней" if p.get("bonus")
-              else "🎁 Бонус: не начисляется" + (f" («{p['bonus_line']}»)" if p.get("bonus") is False
+              else "🎁 Бонус: не начисляется" + (f" («{p['bonus_line']}») — ✅ отмечу «Бонус получен»" if p.get("bonus") is False
                                                  else " — ⚠️ в сообщении нет строки «bonus omagan / berilgan»")),
              f"🎁 В активные баллы: +{m(p['dum'])} (dum)" if p.get("dum") else "🎁 В активные баллы: ничего (dum yoq)"]
     if p["problems"]:
@@ -178,7 +178,7 @@ def run(sid: int, confirmer: int):
             "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "", "date": p.get("date") or "",
             "amount": p["total"], "seller_id": p["seller_uid"],
             "payments": [{"type_id": p["pay_id"], "amount": p["total"]}],
-            "loyalty_on": False, "frozen_bonus": p.get("bonus_add") or 0, "bonus_mode": "sum", "bonus_value": p.get("dum") or 0, "contract": p.get("contract") or "",
+            "loyalty_on": False, "frozen_bonus": p.get("bonus_add") or 0, "bonus_mode": "sum", "bonus_value": p.get("dum") or 0, "contract": p.get("contract") or "", "bonus_got": p.get("bonus") is False,
             "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]}, allow_backdate=True)
     if not ok:
         savdo.finish(sid, "error", msg)

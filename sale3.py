@@ -132,7 +132,7 @@ def run_erp(sid: int, confirmer: int):
             ok, res, sale_id = shop.create_sale(confirmer, {
                 "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "", "date": p.get("date") or "",
                 "amount": p["total"], "seller_id": p["seller_uid"], "payments": [{"type_id": p["pay_id"], "amount": p["total"]}],
-                "loyalty_on": False, "frozen_bonus": 0, "bonus_mode": "sum", "bonus_value": 0, "contract": p.get("contract") or "",
+                "loyalty_on": False, "frozen_bonus": 0, "bonus_mode": "sum", "bonus_value": 0, "contract": p.get("contract") or "", "bonus_got": p.get("bonus") is False,
                 "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]}, allow_backdate=True)
     except Exception as e:  # noqa: BLE001
         logging.exception("3 в 1: ERP %s", sid)

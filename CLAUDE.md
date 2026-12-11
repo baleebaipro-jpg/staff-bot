@@ -130,7 +130,7 @@
 - **CRM в кабинете** (переписки рабочих аккаунтов, ответы, голосовые, кружки, заметки, задачи): `crm.py`, `/api/crm/*`.
   RADI Chat / Messenger (отдельное приложение) — `msgr.py`, `tgnumbers.py`, `docs/RADI_MESSENGER.md`.
 - **Фотограф → группы Silver / Bronza** с ценами: `relay.py` (`RELAY_*`).
-- **ERP / свой учёт продаж и баллов:** `shop.py`, клиенты / долги / отчёты — `erp_clients.py`, каталог товаров (копия BILLZ, `catalog.db`) — `catalog.py`. **Инвестиции** сотрудников: `invest.py` (`INVEST_ENABLED=False`).
+- **ERP / свой учёт продаж и баллов:** `shop.py`, клиенты / долги / отчёты — `erp_clients.py`, каталог товаров (копия BILLZ, `catalog.db`) — `catalog.py`. **Обмены** по договору (QR клиенту по пятницам) и «Бонус получен» — `exchanges.py`. **Инвестиции** сотрудников: `invest.py` (`INVEST_ENABLED=False`).
 - **Приложение RADI Team** (Android `android/`, iOS `ios/`) — вход через бот: `appauth.py`.
 - **Тестовый бот «XUPING Bonus TEST»** (ERP-данные вместо BILLZ, `ERP_TEST_BOT_TOKEN`): `erp_testbot.py`, см. `docs/ERP.md`.
 - **Приложение RADI ERP** (Android `android-erp/`, только раздел ERP, `?app=erp`) — вход через бот или по логину и паролю

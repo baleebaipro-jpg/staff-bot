@@ -119,6 +119,8 @@ def init() -> None:
     billz_import.init()
     import erp_slides  # слайдер рекламы в кабинете клиента
     erp_slides.init()
+    import exchanges  # обмены по договору (QR в пятницу) и «Бонус получен»
+    exchanges.init()
 
 
 # ---------- настройки ----------
@@ -818,6 +820,11 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
         return False, "Замороженный бонус — только при оплате рассрочкой (Uzum Nasiya, Variant, Iman, Anor Bank).", None
     freeze = frozen_val > 0
     contract = re.sub(r"\s+", " ", str(d.get("contract") or "")).strip()[:40] if nasiya else ""  # номер договора рассрочки
+    try:
+        exch_n = max(0, min(4, int(d.get("exch_n") or 0))) if nasiya else 0  # обменов по договору
+    except (TypeError, ValueError):
+        exch_n = 0
+    bonus_got = bool(d.get("bonus_got"))
     bonus_amount = round(bonus_amount + frozen_val, 2)
     debt = sum(a for t, a in pays if types[t]["kind"] == "debt")
     debt_due = str(d.get("debt_due") or "")[:10]
@@ -851,6 +858,8 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
              secrets.token_urlsafe(12), debt_due if debt else None)).lastrowid
         if contract:
             c.execute("UPDATE shop_sales SET contract=? WHERE id=?", (contract, sid))
+        if exch_n or bonus_got:  # обмены по договору (0–4) и «Бонус получен» — exchanges.py
+            c.execute("UPDATE shop_sales SET exch_total=?, bonus_got=? WHERE id=?", (exch_n, int(bonus_got), sid))
         if promo:
             c.execute("UPDATE shop_promos SET uses=uses+1 WHERE id=?", (promo["id"],))
         for t, a in pays:
@@ -867,6 +876,9 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
         if freeze:  # рассрочка — заморожен на 210 дней, потом сам переходит в баллы (daily → auto_unfreeze)
             c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at, contract) VALUES(?, ?, ?, ?, ?)",
                       (cid, sid, frozen_val, (now + timedelta(days=FREEZE_DAYS)).strftime(core.FMT), str(d.get("contract") or "").strip()))
+            if bonus_got:  # бонус уже выдан клиенту — в баллы не перейдёт
+                c.execute("UPDATE shop_bonus SET status='given', released_at=?, released_by=? WHERE sale_id=? AND status='frozen'",
+                          (now.strftime(core.FMT), uid, sid))
         if bonus_amount - frozen_val > 0.005:  # обычный бонус сразу становится баллами
             c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, created_at) VALUES(?, ?, 'bonus', ?, ?)",
                       (cid, round(bonus_amount - frozen_val, 2), sid, now.strftime(core.FMT)))
@@ -1513,6 +1525,8 @@ def unfreeze(uid: int, bonus_id: int):
             u = b["unfreeze_at"]
             return False, f"Срок ещё не наступил: разморозить можно с {u[8:10]}.{u[5:7]}.{u[:4]} (210 дней от продажи)."
         c.execute("UPDATE shop_bonus SET status='released', released_at=?, released_by=? WHERE id=?", (now, uid, bonus_id))
+        if b["sale_id"]:  # «Бонус получен» у договора — ставится сам
+            c.execute("UPDATE shop_sales SET bonus_got=1 WHERE id=?", (b["sale_id"],))
         c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, sale_id, note, created_at) VALUES(?, ?, 'release', ?, ?, ?)",
                   (b["client_id"], b["amount"], b["sale_id"], f"бонус #{bonus_id}", now))
         bot_uid = c.execute("SELECT bot_uid FROM shop_clients WHERE id=?", (b["client_id"],)).fetchone()["bot_uid"]
