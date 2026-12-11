@@ -8147,7 +8147,6 @@ function sellDetails() {
     ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›")}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
-    ${c && c.points ? row("sd-spend", "🎁", "Оплатить баллами", snum(cart.spend) ? `−${sm(cart.spend)} из ${sm(c.points)}` : `доступно ${sm(c.points)}`, snum(cart.spend) ? "Изменить ›" : "Списать ›") : ""}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
       <span id="sd-loy-v">${cart.loyalty_on ? `+${sm(loy)}${cart.loyalty_mode === "pct" ? ` (${cart.loyalty_value}%)` : ""} — изменить` : "не начислять"}</span></span>
       <label class="sw"><input type="checkbox" id="sd-loy" ${cart.loyalty_on ? "checked" : ""}><span></span></label></div>
@@ -8174,14 +8173,6 @@ function sellDetails() {
       cart.promo = r.promo; cart.discount_mode = r.promo.mode; cart.discount_value = r.promo.value;
       invSheetClose(); toast(`🏷 Промокод ${r.promo.code} применён`); sellDetails();
     };
-  };
-  if ($("sd-spend")) $("sd-spend").onclick = () => {
-    const max = Math.min(c.points, Math.floor(toPay * S.settings.spend_limit_pct / 100));
-    invSheet(`<h3>🎁 Оплатить баллами</h3><div class="hint" style="font-size:13px;margin:-6px 0 10px">Доступно ${sm(c.points)} · максимум ${sm(max)} (${S.settings.spend_limit_pct}% покупки)</div>
-      <input id="sv-v" inputmode="numeric" value="${snum(cart.spend) || ""}" placeholder="0"><div class="quick" style="margin:0 0 10px"><button id="sv-max">Максимум ${sm(max)}</button><button id="sv-0">Не списывать</button></div>${sheetBtns("Готово")}`);
-    $("sv-max").onclick = () => { $("sv-v").value = max; }; $("sv-0").onclick = () => { $("sv-v").value = ""; };
-    $("is-cancel").onclick = invSheetClose;
-    $("is-ok").onclick = () => { const v = snum($("sv-v").value); if (v > max) return toast("Не больше " + sm(max)); cart.spend = v; invSheetClose(); sellDetails(); };
   };
   $("sd-loy").onchange = e => { cart.loyalty_on = e.target.checked; sellDetails(); };
   $("sd-loy-v").onclick = () => cart.loyalty_on && valueSheet("⭐ Баллы лояльности", "loyalty_mode", "loyalty_value", true);
@@ -8259,6 +8250,15 @@ function sellClient() {
   api("/api/shop/client", {recent: 1}).then(r => { csRecent = r.items || []; if (cart.step === "client" && !$("cs-q").value.trim()) draw(csRecent, ""); }).catch(() => {});
   if (!IS_APP || !/iPhone|iPad/.test(navigator.userAgent)) setTimeout(() => $("cs-q") && $("cs-q").focus(), 150);
 }
+/* «🎁 Оплатить баллами» — плитка в способах оплаты: списать баллы клиента (до spend_limit_pct покупки), остаток — другой оплатой */
+function spendSheet(done) {
+  const c = cart.client, max = Math.min(c.points, Math.floor(cartToPay() * shopS.settings.spend_limit_pct / 100));
+  invSheet(`<h3>🎁 Оплатить баллами</h3><div class="hint" style="font-size:13px;margin:-6px 0 10px">Доступно ${sm(c.points)} · максимум ${sm(max)} (${shopS.settings.spend_limit_pct}% покупки)</div>
+    <input id="sv-v" inputmode="numeric" value="${snum(cart.spend) || max || ""}" placeholder="0"><div class="quick" style="margin:0 0 10px"><button id="sv-max">Максимум ${sm(max)}</button><button id="sv-0">Не списывать</button></div>${sheetBtns("Готово")}`);
+  $("sv-max").onclick = () => { $("sv-v").value = max; }; $("sv-0").onclick = () => { $("sv-v").value = ""; };
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = () => { const v = snum($("sv-v").value); if (v > max) return toast("Не больше " + sm(max)); cart.spend = v; invSheetClose(); done(); };
+}
 /* --- продажа: 3) оплата --- */
 function sellPay() {
   $("sh-title").textContent = "Оплата";
@@ -8271,7 +8271,8 @@ function sellPay() {
       ${snum(cart.spend) ? `<div class="hint" style="font-size:13px">ещё ${sm(cart.spend)} баллами</div>` : ""}</div>
     <div class="card row-btn" style="cursor:default"><span class="rt"><b>Смешанная оплата</b></span>
       <label class="sw"><input type="checkbox" id="sp-mixed" ${cart.mixed ? "checked" : ""}><span></span></label></div>
-    <div class="pay-tiles">${types.map(t => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">
+    <div class="pay-tiles">${cart.client && cart.client.points ? `<button class="card pay-tile ${snum(cart.spend) ? "on" : ""}" id="sp-pts"><span class="pi">🎁</span><b>Оплатить баллами</b>
+      <div class="hint" style="font-size:11px">${snum(cart.spend) ? "−" + sm(cart.spend) + " из " + sm(cart.client.points) : "доступно " + sm(cart.client.points)}</div></button>` : ""}${types.map(t => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">
       <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
     ${cartNasiya() ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">❄︎</span>
@@ -8298,6 +8299,7 @@ function sellPay() {
     sellPay();
   });
   document.querySelectorAll("[data-tamt]").forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { cart.pays[+i.dataset.tamt] = snum(i.value); sellPay(); }; });
+  if ($("sp-pts")) $("sp-pts").onclick = () => spendSheet(sellPay);
   if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
   if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
   if ($("sp-due")) $("sp-due").onchange = e => { cart.debt_due = e.target.value; };
