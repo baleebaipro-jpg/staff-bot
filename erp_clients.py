@@ -563,6 +563,38 @@ def _billz_history(c, r) -> list:
     return out
 
 
+def add_installment(uid: int, cid: int, d: dict):
+    """Карточка клиента → «Рассрочки» → «➕ Добавить вручную»: продажа рассрочкой (дата, продавец, договор, способ).
+    Бонус — замороженный на 210 дней от даты продажи; не указан — SALE_BONUS_PCT (29%) от суммы. Возвращает (ok, msg)."""
+    with core.db() as c:
+        r = c.execute("SELECT phone, name FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+    if not r:
+        return False, "Клиент не найден."
+    try:
+        amount = float(str(d.get("amount") or "0").replace(" ", "").replace(",", "."))
+        pay_id = int(d.get("pay_id") or 0)
+    except (TypeError, ValueError):
+        return False, "Проверьте сумму."
+    if amount <= 0:
+        return False, "Введите сумму рассрочки."
+    pt = next((t for t in shop.pay_types() if t["id"] == pay_id and t["kind"] == "nasiya"), None)
+    if not pt:
+        return False, "Выберите способ рассрочки."
+    raw = str(d.get("bonus") if d.get("bonus") is not None else "").replace(" ", "").replace(",", ".")
+    try:
+        bonus = float(raw) if raw else round(amount * getattr(config, "SALE_BONUS_PCT", 29) / 100)
+    except ValueError:
+        return False, "Проверьте бонус."
+    if bonus < 0 or bonus > amount:
+        return False, "Бонус — от 0 до суммы рассрочки."
+    ok, msg, sid = shop.create_sale(uid, {
+        "phone": r["phone"], "name": r["name"] or "", "amount": amount, "seller_id": d.get("seller_id"),
+        "payments": [{"type_id": pay_id, "amount": amount}], "loyalty_on": False, "bonus_mode": "sum", "bonus_value": 0,
+        "frozen_bonus": bonus, "contract": str(d.get("contract") or ""), "date": d.get("date") or "", "time": d.get("time") or "",
+        "note": "Рассрочка добавлена вручную (карточка клиента)"})
+    return ok, (f"📄 Рассрочка добавлена — продажа №{sid}" if ok else msg)
+
+
 def client(uid: int, cid: int):
     with core.db() as c:
         r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
@@ -589,6 +621,13 @@ def client(uid: int, cid: int):
                 items.setdefault(it["sale_id"], []).append({"name": it["name"] or "", "sku": it["sku"] or "", "price": it["price"] or 0, "qty": it["qty"] or 1})
             for pp in c.execute(f"SELECT p.sale_id, p.amount, t.title FROM shop_sale_pay p LEFT JOIN shop_pay_types t ON t.id=p.pay_type_id WHERE p.sale_id IN ({part})"):
                 spay.setdefault(pp["sale_id"], []).append({"title": pp["title"] or "—", "amount": pp["amount"] or 0})
+        # рассрочки: продажи, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Variant, Iman, Anor Bank) — вкладка «Рассрочки»
+        sset = set(sids)
+        inst = [dict(x) for x in c.execute(
+            "SELECT s.id, s.created_at, s.contract, s.seller_id, s.status, sp.amount, t.title, b.id AS bid, b.amount AS bonus, "
+            "b.unfreeze_at, b.status AS bst FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t "
+            "ON t.id=sp.pay_type_id LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' "
+            "ORDER BY s.created_at DESC, s.id DESC", (int(cid),)) if x["id"] in sset]
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
     sales.sort(key=lambda s: (s["created_at"] or "", s["id"]), reverse=True)
@@ -625,6 +664,11 @@ def client(uid: int, cid: int):
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "frozen_list": _frozen_list(fb),
+            "inst": [{"id": x["id"], "date": _dmy(x["created_at"]), "contract": x["contract"] or "", "amount": x["amount"] or 0,
+                      "pay": x["title"] or "", "seller": core.name(x["seller_id"]) if x["seller_id"] else "",
+                      "bonus": x["bonus"] or 0, "until": _dmy(x["unfreeze_at"]) if x["unfreeze_at"] else "",
+                      "bst": x["bst"] or ""} for x in inst],
+            "bonus_pct_default": getattr(config, "SALE_BONUS_PCT", 29),
             "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
             "tier": tier_info(tier), "tiers": [tier_info(k) for k in config.CLIENT_TIERS],
             "count": len(hok), "total": round(total, 2), "avg": round(total / len(hok), 2) if hok else 0,
