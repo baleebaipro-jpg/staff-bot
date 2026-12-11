@@ -164,6 +164,9 @@ def _num(s: str) -> float:
     return float(raw) if raw.isdigit() else 0
 
 
+SALE_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4})\s*[-–—:]?\s*sale\b|\bsale\s*[-–—:]?\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?!\d)", re.I)
+
+
 def parse(text: str) -> dict:
     lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
     out = {"seller": "", "pay": "", "last_name": "", "first_name": "", "birth": "", "contract": "", "total": 0.0,
@@ -171,6 +174,8 @@ def parse(text: str) -> dict:
     rest = []
     for i, ln in enumerate(lines):
         low = ln.lower()
+        if SALE_DATE_RE.search(ln):  # «08.12.2026 sale» — дата продажи задним числом (только RADI ERP, savdo_erp), не дата рождения
+            continue
         digits = re.sub(r"\D", "", ln)
         if i == 0 and re.search(r"[a-zа-яўқғҳ]", low):
             m = re.match(r"\s*([^()]+?)\s*\(\s*([^)]*)\)?", ln)

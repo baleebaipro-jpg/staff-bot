@@ -130,10 +130,10 @@ def run_erp(sid: int, confirmer: int):
                 _set(sid, "erp", "fail", msg)
                 return False, msg
             ok, res, sale_id = shop.create_sale(confirmer, {
-                "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "",
+                "phone": p["phone"], "name": " ".join(p.get("words") or []), "birth": p.get("birth") or "", "date": p.get("date") or "",
                 "amount": p["total"], "seller_id": p["seller_uid"], "payments": [{"type_id": p["pay_id"], "amount": p["total"]}],
                 "loyalty_on": False, "frozen_bonus": 0, "bonus_mode": "sum", "bonus_value": 0, "contract": p.get("contract") or "",
-                "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]})
+                "note": ("Из чата: " + (s.get("poster_name") or "") + "\n" + (s.get("text") or ""))[:300]}, allow_backdate=True)
     except Exception as e:  # noqa: BLE001
         logging.exception("3 в 1: ERP %s", sid)
         ok, res, sale_id = False, str(e)[:200], None
@@ -266,7 +266,8 @@ def preview(sid: int, poster_name: str = "") -> str:
     m = savdo.money
     lines = [savdo.preview(p, poster_name), "",
              f"🏢 RADI ERP: продавец {e.get('seller_name') or '❓ ' + (e.get('seller') or '—')} · "
-             + ("клиент есть" if e.get("client_known") else "клиент будет создан")]
+             + ("клиент есть" if e.get("client_known") else "клиент будет создан")
+             + (f" · 🗓 <b>задним числом {e['date'][8:10]}.{e['date'][5:7]}.{e['date'][:4]}</b> (BILLZ — сегодня)" if e.get("date") else "")]
     if e.get("bonus"):
         lines.append(f"❄️ Разбор: {m(e.get('bonus_add') or 0)} ({savdo.BONUS_PCT}%) — в замороженный по договору {e.get('contract') or '❓'}")
     elif e.get("bonus") is False:

@@ -153,7 +153,8 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
             except TelegramError:
                 pass
         if m and m.contact and m.contact.user_id == u.id:
-            if await asyncio.to_thread(core.in_billz, m.contact.phone_number):
+            if (await asyncio.to_thread(core.in_billz, m.contact.phone_number)
+                    or core.erp_trial_client(m.contact.phone_number)):  # или клиент RADI ERP «пробно» (без BILLZ)
                 old = core.get_client(u.id) or {}
                 core.save_client(u.id, phone=m.contact.phone_number, first_name=u.first_name or "", username=u.username or "")
                 core.update_client(u.id, lang=old.get("lang") or lang, step=None)
@@ -402,6 +403,13 @@ async def after_phone(update: Update) -> None:
             await asyncio.to_thread(erp.sync_client, u.id, True)  # сумма покупок и статус
         except Exception:
             logging.exception("Ошибка BILLZ")
+        await reply(update, i18n.t(lang, "found"))
+        return await client_menu(update, greet=True)
+    trial = core.erp_trial_client(cl["phone"])  # клиент RADI ERP «пробно»: имя и дата рождения — из ERP, без вопросов
+    if trial and (trial.get("name") or "").strip():
+        parts = trial["name"].split()
+        core.update_client(u.id, first_name=parts[0], last_name=" ".join(parts[1:]) or None,
+                           birth_date=trial.get("birth") or cl.get("birth_date"), step="done")
         await reply(update, i18n.t(lang, "found"))
         return await client_menu(update, greet=True)
     core.update_client(u.id, step="name")

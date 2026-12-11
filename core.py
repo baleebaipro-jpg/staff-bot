@@ -2962,6 +2962,22 @@ def in_billz(phone: str) -> bool:
         return False
 
 
+def erp_trial_client(phone: str):
+    """Клиент RADI ERP с галочкой «XUPING Bonus из ERP (пробно)» по номеру — {id, name, birth} или None.
+    Такого клиента XUPING Bonus пускает, даже если его нет в BILLZ (кабинет — из ERP, erp_testbot)."""
+    import re
+    tail = re.sub(r"\D", "", str(phone or ""))[-9:]
+    if len(tail) < 9:
+        return None
+    try:
+        with db() as c:
+            r = c.execute("SELECT id, name, birth FROM shop_clients WHERE erp_trial=1 AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?) "
+                          "LIMIT 1", ("%" + tail, "%" + tail)).fetchone()
+    except Exception:  # noqa: BLE001 — старая база без ERP
+        return None
+    return dict(r) if r else None
+
+
 def client_allowed(uid: int) -> bool:
     """Можно ли этому человеку пользоваться клиентским ботом (закрытый вход)."""
     if not getattr(config, "CLIENT_INVITE_ONLY", False):
@@ -2982,6 +2998,8 @@ def client_allowed(uid: int) -> bool:
             r = c.execute("SELECT id FROM billz_clients WHERE phone_tail=? LIMIT 1", (tail,)).fetchone()
         if r:
             update_client(uid, billz_id=r["id"])  # запомнить связь — дальше проверка мгновенная
+            return True
+        if erp_trial_client(tail):  # клиент RADI ERP «пробно» — в BILLZ его может не быть
             return True
     return False
 

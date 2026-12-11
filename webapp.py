@@ -7243,7 +7243,7 @@ const snum = v => +String(v || "").replace(/[^\d.,]/g, "").replace(",", ".") || 
 const todayISO = () => { const t = new Date(); return new Date(t.getTime() - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const POINT_COLORS = ["#60a5fa", "#a855f7", "#f59e0b", "#f97316", "#34d399", "#f472b6", "#22d3ee"];
 const newCart = () => ({amount: "", parts: [], step: "amount", client: null, name: "", seller_id: "", discount_mode: "sum", discount_value: 0,
-  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, contract: "", debt_due: "", exchange: false, note: "",
+  loyalty_on: true, loyalty_mode: "pct", loyalty_value: null, spend: 0, bonus_mode: "sum", bonus_value: 0, frozen_bonus: 0, contract: "", debt_due: "", sale_date: "", sale_time: "", exchange: false, note: "",
   mixed: false, single: null, pays: {}, draft_id: null, point_id: null, items: [], view: "pad", promo: null});
 let cart = newCart();
 const cartItemsSum = () => (cart.items || []).reduce((a, x) => a + x.price * x.qty, 0);
@@ -8282,6 +8282,10 @@ function sellPay() {
     ${cartKind("debt") ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">📅</span>
       <span class="rt"><b>Когда клиент оплатит долг</b><span>клиенту придут напоминания: за 3 дня, за 1 день, в день оплаты и через 5 дней просрочки</span></span></div>
       <input id="sp-due" type="date" min="${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}" value="${esc(cart.debt_due || "")}" style="margin:10px 0 0"></div>` : ""}
+    ${shopS.me.perms.includes("backdate") ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">🗓</span>
+      <span class="rt"><b>Дата продажи</b><span>${cart.sale_date && cart.sale_date !== todayISO() ? "⚠️ задним числом — продажа встанет в этот день" : "сегодня — или выберите прошлый день"}</span></span></div>
+      <div class="two" style="margin-top:10px"><input id="sp-date" type="date" max="${todayISO()}" value="${esc(cart.sale_date || todayISO())}" style="margin:0">
+      <input id="sp-time" type="time" value="${esc(cart.sale_time || "")}" style="margin:0" ${cart.sale_date && cart.sale_date !== todayISO() ? "" : "disabled"}></div></div>` : ""}
     <div class="to-pay" style="color:${Math.abs(left) < 0.5 && need ? "var(--green)" : "var(--red)"}">${Math.abs(left) < 0.5 ? (need ? "✅ Всё оплачено" : "Оплата баллами") : left > 0 ? "К оплате: " + sm(left) + " UZS" : "Лишние: " + sm(-left) + " UZS"}</div>
     <div class="bottom-bar"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить</button></div>`;
   $("sp-mixed").onchange = e => { cart.mixed = e.target.checked; if (cart.mixed && cart.single) cart.pays = {[cart.single]: need}; if (!cart.mixed) cart.pays = {}; sellPay(); };
@@ -8297,9 +8301,13 @@ function sellPay() {
   if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
   if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
   if ($("sp-due")) $("sp-due").onchange = e => { cart.debt_due = e.target.value; };
+  if ($("sp-date")) $("sp-date").onchange = e => { const v = e.target.value; if (v && v > todayISO()) { toast("Дата не может быть в будущем"); }
+    cart.sale_date = v && v < todayISO() ? v : ""; if (!cart.sale_date) cart.sale_time = ""; sellPay(); };
+  if ($("sp-time")) $("sp-time").onchange = e => { cart.sale_time = e.target.value; };
   $("sp-later").onclick = postpone;
   $("sp-pay").onclick = async () => { const b = $("sp-pay"); if (b.disabled) return;
     if (cartKind("debt") && !cart.debt_due) { toast("📅 Выберите дату, когда клиент оплатит долг"); if ($("sp-due")) $("sp-due").focus(); return; }
+    if (cart.sale_date && !await new Promise(res => tg.showConfirm(`🗓 Пробить продажу задним числом — ${cart.sale_date.split("-").reverse().join(".")}${cart.sale_time ? " " + cart.sale_time : ""}?`, res))) return;
     const dbt = cart.client && cart.client.debt;
     if (dbt && dbt.overdue_days && !await new Promise(res => tg.showConfirm(`⚠️ У клиента просроченный долг ${sm(dbt.left)} UZS (просрочен на ${dbt.overdue_days} дн.). Всё равно провести продажу?`, res))) return;
     b.disabled = true; b.textContent = "Провожу…";
@@ -8313,7 +8321,7 @@ function cartBody() {
     point_id: +cart.point_id || shopPoint || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
     loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
-    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", debt_due: cartKind("debt") ? cart.debt_due || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
+    bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", debt_due: cartKind("debt") ? cart.debt_due || "" : "", date: cart.sale_date || "", time: cart.sale_date ? cart.sale_time || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
     promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
 }
