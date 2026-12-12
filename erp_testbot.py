@@ -945,7 +945,8 @@ const L = {
   rc_e: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_x: "Yopish uchun bosing", nw: "📰 Yangiliklar", nw_e: "Hozircha yangiliklar yo'q",
   su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
   ex_ct: "Almashtirish: {l} / {t}", b_got: "Bonus olindi", b_pts: "ballarda",
-  ex: "Almashtirish", ex_left: "Qoldi: {l} / {a} · faqat juma kunlari", ex_no: "Sizda mahsulotni almashtirish imkoniyati yo'q", ex_fri: "Almashtirish faqat juma kuni mumkin",
+  ex: "Almashtirish", ex_left: "Qoldi: {l} / {a} · faqat {d} kunlari", ex_no: "Sizda mahsulotni almashtirish imkoniyati yo'q", ex_fri: "Almashtirish faqat {d} kunlari mumkin",
+  ex_dn: ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"], ex_and: " va ",
   ex_warn: "Hozir bossangiz, 1 ta almashtirish ishlatiladi (yonib ketadi). Davom etasizmi?", ex_qr: "Ushbu QR-kodni sotuvchiga ko'rsating", ex_valid: "Faqat bugun amal qiladi",
   ex_done: "✅ Almashtirish bajarildi", ex_n: "Almashtirish №{n} / {t}", ex_code: "Kod", ex_open: "Bugungi QR-kod",
   more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", k_import: "BILLZ dan o'tkazildi", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
@@ -957,7 +958,8 @@ const L = {
   rc_e: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_x: "Нажмите, чтобы закрыть", nw: "📰 Новости", nw_e: "Новостей пока нет",
   su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
   ex_ct: "Обмен: {l} из {t}", b_got: "Бонус получен", b_pts: "в баллах",
-  ex: "Обмен", ex_left: "Осталось: {l} из {a} · только по пятницам", ex_no: "У вас нет возможности обменять товар", ex_fri: "Обмен можно только в пятницу",
+  ex: "Обмен", ex_left: "Осталось: {l} из {a} · только: {d}", ex_no: "У вас нет возможности обменять товар", ex_fri: "Обмен можно только в эти дни: {d}",
+  ex_dn: ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"], ex_and: ", ",
   ex_warn: "Нажав сейчас, вы используете 1 обмен (он сгорит). Продолжить?", ex_qr: "Покажите этот QR-код продавцу", ex_valid: "Действует только сегодня",
   ex_done: "✅ Обмен выполнен", ex_n: "Обмен №{n} из {t}", ex_code: "Код", ex_open: "QR-код на сегодня",
   more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", k_import: "Перенос из BILLZ", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
@@ -969,7 +971,8 @@ const L = {
   rc_e: "No receipts yet — they will appear here when your order is shipped", rc_x: "Tap to close", nw: "📰 News", nw_e: "No news yet",
   su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
   ex_ct: "Exchange: {l} of {t}", b_got: "Bonus received", b_pts: "in points",
-  ex: "Exchange", ex_left: "Left: {l} of {a} · Fridays only", ex_no: "You have no product exchanges available", ex_fri: "Exchange is available on Fridays only",
+  ex: "Exchange", ex_left: "Left: {l} of {a} · {d} only", ex_no: "You have no product exchanges available", ex_fri: "Exchange is available only on: {d}",
+  ex_dn: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], ex_and: ", ",
   ex_warn: "If you continue now, 1 exchange will be used up. Continue?", ex_qr: "Show this QR code to the seller", ex_valid: "Valid today only",
   ex_done: "✅ Exchange completed", ex_n: "Exchange #{n} of {t}", ex_code: "Code", ex_open: "Today's QR code",
   more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", k_import: "Moved from BILLZ", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
@@ -1083,10 +1086,11 @@ function renderInst(t) {
      ${x.xt ? `<br><span class="tag" style="margin-top:6px">🔁 ${t.ex_ct.replace("{l}", x.xl).replace("{t}", x.xt)}</span>` : ""}</div>
      <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
 }
+const exDays = t => ((D.exch || {}).days || [4]).map(i => t.ex_dn[i]).join(t.ex_and);
 function exCard(t) {
   const x = D.exch; if (!x) return "";
   const off = !x.left && !x.today;
-  return `<div class="card lnk ${off ? "exoff" : ""}" id="ex-b"><div class="fi">🔁</div><div style="min-width:0"><b>${t.ex}</b><span>${x.today ? t.ex_open : x.total ? t.ex_left.replace("{l}", x.left).replace("{a}", x.total) : t.ex_no}</span></div><div class="ar">›</div></div>`;
+  return `<div class="card lnk ${off ? "exoff" : ""}" id="ex-b"><div class="fi">🔁</div><div style="min-width:0"><b>${t.ex}</b><span>${x.today ? t.ex_open : x.total ? t.ex_left.replace("{l}", x.left).replace("{a}", x.total).replace("{d}", exDays(t)) : t.ex_no}</span></div><div class="ar">›</div></div>`;
 }
 function renderEx(t) {
   const q = (D.exch || {}).today;
@@ -1101,11 +1105,11 @@ async function exClick(t) {
   const x = D.exch || {}; haptic();
   if (x.today) return go("ex");
   if (!x.left) return toast(t.ex_no);
-  if (!x.friday) return toast(t.ex_fri);
+  if (!x.friday) return toast(t.ex_fri.replace("{d}", exDays(t)));
   const ok = await new Promise(res => { try { tg.showConfirm(t.ex_warn, res); } catch (e) { res(confirm(t.ex_warn)); } });
   if (!ok) return;
   try { const r = await (await post("/api/erptest/exch", {})).json(); if (r.state) D.exch = r.state;
-    if (r.ok && D.exch && D.exch.today) go("ex"); else toast(r.key === "friday" ? t.ex_fri : t.ex_no); } catch (e) { toast("⚠️"); }
+    if (r.ok && D.exch && D.exch.today) go("ex"); else toast(r.key === "friday" ? t.ex_fri.replace("{d}", exDays(t)) : t.ex_no); } catch (e) { toast("⚠️"); }
 }
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");

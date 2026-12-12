@@ -1510,6 +1510,12 @@ def api_shop_settings(uid, data):
     if act in ("company_get", "staff", "point") and data.get("company_id"):
         with shop.company_ctx(int(data["company_id"])):
             return _company_action(uid, act, data)
+    if act in ("exch_days", "exch_days_get"):  # «🔁 Дни обмена» (по умолчанию пятница) — только владелец
+        import exchanges
+        if act == "exch_days_get":
+            return jsonify(ok=True, days=exchanges.days())
+        ok, msg = exchanges.set_days(uid, data.get("days") or [])
+        return jsonify(ok=ok, msg=msg, days=exchanges.days())
     if act in ("trial_all", "trial_all_get"):  # «Перевести всех клиентов XUPING в XUPING Bonus из ERP» — только владелец
         import erp_testbot
         if not owner:
@@ -9330,7 +9336,7 @@ async function shopClient() {
     let tot = x.ext || 0, used = x.exu || 0;
     invSheet(`<h3>🔁 Обмены · ${x.contract ? "договор №" + esc(x.contract) : "продажа №" + x.id}</h3>
       <div class="f-lbl">Обменов всего</div><div id="ex-t"></div><div class="f-lbl" style="margin-top:12px">Использовано</div><div id="ex-u"></div>
-      <div class="hint" style="font-size:12.5px;margin:10px 0 12px">Клиент обменивает по пятницам: в кабинете берёт QR-код, продавец сканирует (Клиенты → «🔁 Обмен по QR»).</div>${sheetBtns("Сохранить")}`);
+      <div class="hint" style="font-size:12.5px;margin:10px 0 12px">Клиент обменивает в дни обмена (Настройки → «Дни обмена»): в кабинете берёт QR-код, продавец сканирует (Клиенты → «🔁 Обмен по QR»).</div>${sheetBtns("Сохранить")}`);
     const draw = () => { $("ex-t").innerHTML = exnChips("ex-tc", tot); $("ex-u").innerHTML = exnChips("ex-uc", used, tot);
       exnBind("ex-tc", n => { tot = n; if (used > tot) used = tot; draw(); }); exnBind("ex-uc", n => { used = n; draw(); }); };
     draw();
@@ -9376,7 +9382,7 @@ function exnChips(id, val, max) { return `<div class="exn" id="${id}">${[0, 1, 2
 function exnBind(id, cb) { const el = $(id); if (!el) return; el.querySelectorAll("button").forEach(b => b.onclick = () => { el.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); cb(+b.dataset.n); }); }
 /* «🔁 Обмен по QR»: продавец сканирует QR-код клиента (Telegram / камера) или вводит 6 цифр */
 function exchScan() {
-  invSheet(`<h3>🔁 Обмен по QR</h3><div class="hint" style="font-size:13px;margin-bottom:10px">Клиент в пятницу открывает в кабинете «🔁 Обмен» и показывает QR-код. Отсканируйте его или введите 6 цифр под кодом.</div>
+  invSheet(`<h3>🔁 Обмен по QR</h3><div class="hint" style="font-size:13px;margin-bottom:10px">Клиент в день обмена (Настройки → «Дни обмена») открывает в кабинете «🔁 Обмен» и показывает QR-код. Отсканируйте его или введите 6 цифр под кодом.</div>
     <button class="btn btn-main" style="width:100%" id="xs-scan">📷 Сканировать QR</button><video id="xs-v" playsinline muted style="display:none;width:100%;border-radius:12px;margin-top:10px"></video>
     <div class="f-lbl" style="margin-top:12px">Или код</div><input id="xs-c" inputmode="numeric" maxlength="12" placeholder="6 цифр" autocomplete="off">
     <div id="xs-r"></div>${sheetBtns("Проверить")}`);
@@ -9907,7 +9913,21 @@ function helpSheet() {
 }
 /* --- настройки: список разделов (как в BILLZ) → раздел --- */
 let setSec = null;
-const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP"};
+const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP", exch: "Дни обмена"};
+/* Настройки → «🔁 Дни обмена»: в какие дни клиент может взять QR обмена (по умолчанию только пятница) — только владелец */
+async function exchDaysSettings(back) {
+  $("sh-title").textContent = "Дни обмена";
+  let r; try { r = await api("/api/shop/settings", {action: "exch_days_get"}); } catch (e) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(e.message)}</div>`; return; }
+  if (shopSub !== "set" || setSec !== "exch") return;
+  const NM = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"], sel = new Set(r.days || [4]);
+  $("shop-body").innerHTML = back + `<div class="card"><h3>🔁 Дни обмена</h3>
+      <div class="hint" style="font-size:13px;margin:-4px 0 10px">В эти дни клиент в кабинете XUPING Bonus может взять QR-код обмена (1 обмен в день). Для теста можно включить ещё день, потом снять.</div>
+      ${NM.map((n, i) => `<label class="sw-row" style="cursor:pointer"><b>${n}</b><span class="sw"><input type="checkbox" data-xd="${i}" ${sel.has(i) ? "checked" : ""}><span></span></span></label>`).join("")}
+      <button class="btn btn-main" style="width:100%;margin-top:12px" id="xd-save">Сохранить</button></div>`;
+  $("xd-save").onclick = () => { const days = [...document.querySelectorAll("[data-xd]")].filter(x => x.checked).map(x => +x.dataset.xd);
+    api("/api/shop/settings", {action: "exch_days", days}).then(x => { toast(x.msg); if (x.ok) exchDaysSettings(back); }).catch(e => toast(e.message)); };
+  if ($("set-back")) $("set-back").onclick = () => { setSec = null; renderShop(); };
+}
 /* Настройки → «Этикетка»: шаблон ценника с живым предпросмотром (сохраняется для всех) */
 let tagEd = null;
 /* Настройки → «XUPING Bonus из ERP»: одной кнопкой всех клиентов XUPING перевести (и вернуть на BILLZ) — только владелец */
@@ -9994,7 +10014,7 @@ function shopSettings() {
         ${set ? row("money", "💵", "Валюты и оплаты", "Валюты · Тип оплат") : ""}</div>` : ""}
       ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>
       <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}
-      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}</div>` : ""}`;
+      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}${row("exch", "🔁", "Дни обмена", "когда клиент может взять QR обмена")}</div>` : ""}`;
     document.querySelectorAll("[data-ss]").forEach(b => b.onclick = () => {
       if (b.dataset.ss === "staff") { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); return; }
       setSec = b.dataset.ss; renderShop(); window.scrollTo(0, 0); });
@@ -10005,6 +10025,7 @@ function shopSettings() {
   let h = "";
   if (setSec === "tags") return tagSettings(back);
   if (setSec === "xpbot") return xpBotSettings(back);
+  if (setSec === "exch") return exchDaysSettings(back);
   if (setSec === "profile") h = `<div class="card"><div class="set-me" style="cursor:default"><span class="pf-ava">${esc(erpInit(me.name))}</span>
         <span><b>${esc(me.name || "")}</b><span>${esc(me.role_title)}${coT ? " · " + esc(coT) : ""} · ${esc(me.point_id ? ptTitle(me.point_id) : "все магазины")}</span></span></div>
       <div class="hint" style="font-size:12.5px;margin-top:10px">Имя берётся из RADI TEAM. Поменять имя, роль или магазин может руководитель.</div></div>
