@@ -203,3 +203,63 @@ def set_bonus_got(uid: int, sale_id: int, on: bool):
                       (int(sale_id),))
         c.execute("UPDATE shop_sales SET bonus_got=? WHERE id=?", (int(bool(on)), int(sale_id)))
     return True, "✅ Бонус получен" if on else "Отметка «Бонус получен» снята"
+
+
+def set_contract(uid: int, sale_id: int, contract):
+    """Карточка клиента → «Рассрочки» → «📄 Номер договора» (только руководитель)."""
+    import re
+    if not _owner(uid):
+        return False, "Номер договора меняет только руководитель."
+    con = re.sub(r"\s+", " ", str(contract or "")).strip()[:40]
+    with core.db() as c:
+        if not c.execute("UPDATE shop_sales SET contract=? WHERE id=?", (con, int(sale_id))).rowcount:
+            return False, "Продажа не найдена."
+        c.execute("UPDATE shop_bonus SET contract=? WHERE sale_id=?", (con, int(sale_id)))
+    return True, f"📄 Договор №{con}" if con else "Номер договора убран"
+
+
+def set_frozen(uid: int, sale_id: int, amount):
+    """«❄︎ Бонус» у договора (только руководитель): поставить / изменить замороженный бонус (210 дней от даты продажи),
+    0 — убрать. Одна запись бонуса на договор (без дублей)."""
+    from datetime import datetime, timedelta
+    import erp_clients
+    if not _owner(uid):
+        return False, "Бонус меняет только руководитель."
+    try:
+        v = round(float(str(amount if amount is not None else "").replace(" ", "").replace(",", ".") or 0), 2)
+    except ValueError:
+        return False, "Введите сумму."
+    if v < 0:
+        return False, "Сумма не может быть меньше нуля."
+    with core.db() as c:
+        s = c.execute("SELECT * FROM shop_sales WHERE id=?", (int(sale_id),)).fetchone()
+        if not s or s["status"] != "ok":
+            return False, "Продажа не найдена."
+        if v > (s["amount"] or 0):
+            return False, "Бонус больше суммы договора."
+        b = c.execute("SELECT * FROM shop_bonus WHERE sale_id=? ORDER BY id DESC", (s["id"],)).fetchone()
+        if b and b["status"] == "released":
+            return False, "Бонус уже перешёл в баллы — менять его нельзя (баллы — во вкладке «Бонусы»)."
+        old = b["amount"] if b and b["status"] in ("frozen", "given") else 0
+        tail = f" (договор {s['contract'] or '№' + str(s['id'])})"
+        now = core.now().strftime(core.FMT)
+        if v == 0:
+            if not old:
+                return True, "Бонуса и так нет."
+            c.execute("UPDATE shop_bonus SET status='cancelled', released_at=?, released_by=? WHERE id=?", (now, uid, b["id"]))
+            c.execute("UPDATE shop_sales SET bonus_amount=MAX(0, COALESCE(bonus_amount, 0)-?), bonus_frozen=0 WHERE id=?", (old, s["id"]))
+            erp_clients._blog(c, s["client_id"], "frozen", f"Убран замороженный бонус {erp_clients._sum(old)}" + tail, -old, uid)
+            return True, "Бонус убран"
+        until = (datetime.strptime(s["created_at"], core.FMT) + timedelta(days=shop.FREEZE_DAYS)).strftime(core.FMT)
+        if b:
+            st = "given" if b["status"] == "given" else "frozen"
+            c.execute("UPDATE shop_bonus SET amount=?, status=?, unfreeze_at=CASE WHEN ?='frozen' AND status<>'frozen' THEN ? ELSE unfreeze_at END, "
+                      "released_at=CASE WHEN ?='given' THEN released_at ELSE NULL END, contract=COALESCE(NULLIF(contract, ''), ?) WHERE id=?",
+                      (v, st, st, until, st, s["contract"] or "", b["id"]))
+        else:
+            c.execute("INSERT INTO shop_bonus(client_id, sale_id, amount, unfreeze_at, contract) VALUES(?, ?, ?, ?, ?)",
+                      (s["client_id"], s["id"], v, until, s["contract"] or ""))
+        c.execute("UPDATE shop_sales SET bonus_amount=MAX(0, COALESCE(bonus_amount, 0)-?)+?, bonus_frozen=1 WHERE id=?", (old, v, s["id"]))
+        erp_clients._blog(c, s["client_id"], "frozen", (f"Замороженный бонус: {erp_clients._sum(old)} → {erp_clients._sum(v)}" if old
+                                                         else f"Добавлен замороженный бонус {erp_clients._sum(v)}") + tail, v - old, uid)
+    return True, f"❄︎ Бонус {erp_clients._sum(v)} — станет баллами {until[8:10]}.{until[5:7]}.{until[:4]}"

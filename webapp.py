@@ -1219,6 +1219,11 @@ def api_shop_clients(uid, data):
     if a == "inst_add":  # «Рассрочки» → добавить вручную (дата, продавец, договор; бонус по умолчанию 29%, замороженный)
         ok, msg = ec.add_installment(uid, int(data.get("id") or 0), data)
         return jsonify(ok=ok, msg=msg)
+    if a in ("inst_frozen", "inst_contract"):  # договор: «❄︎ Бонус» (замороженный, 210 дней) и «📄 Номер договора» — только руководитель
+        import exchanges
+        ok, msg = (exchanges.set_frozen(uid, int(data.get("sale_id") or 0), data.get("amount")) if a == "inst_frozen"
+                   else exchanges.set_contract(uid, int(data.get("sale_id") or 0), data.get("contract")))
+        return jsonify(ok=ok, msg=msg)
     if a in ("inst_exch", "inst_bonus"):  # договор: обмены (всего / использовано), «Бонус получен» — только руководитель
         import exchanges
         ok, msg = (exchanges.set_exch(uid, int(data.get("sale_id") or 0), data.get("total"), data.get("used")) if a == "inst_exch"
@@ -9287,7 +9292,9 @@ async function shopClient() {
       <div class="pmeta"><span>🧑‍💼 ${esc(x.seller || "—")}</span><span style="${x.bst === "frozen" ? "color:#60a5fa" : x.bonus ? "color:var(--green)" : ""}">${!x.bonus ? "без бонуса"
         : x.bst === "frozen" ? "❄︎ " + sm(x.bonus) + " до " + esc(x.until) : x.bst === "given" ? "🎁 " + sm(x.bonus) + " — выдан" : x.bst === "cancelled" ? "отменён" : "✅ " + sm(x.bonus) + " — в баллах"}</span></div>
       <div class="ic-tg"><button data-ixe="${x.id}" ${owner ? "" : "disabled"}>🔁 Обмены: ${x.ext ? "осталось " + (x.ext - x.exu) + " из " + x.ext : "нет"}</button>
-        <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div></div>`).join("")}</div>`
+        <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div>
+      ${owner ? `<div class="ic-tg"><button data-ifz="${x.id}" ${x.bst === "released" ? "disabled" : ""}>❄︎ ${x.bonus && x.bst !== "cancelled" ? "Бонус: изменить" : "Добавить бонус"}</button>
+        <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}</div>`).join("")}</div>`
       : `<div class="card empty">Рассрочек пока нет</div>`}`;
   if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет</div>`)
     + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
@@ -9330,6 +9337,24 @@ async function shopClient() {
     const on = !x.bgot, ok = await new Promise(res => tg.showConfirm(on ? `Отметить «Бонус получен» по договору ${x.contract || "№" + x.id}?${x.bst === "frozen" ? " Замороженный бонус не перейдёт в баллы." : ""}` : "Снять отметку «Бонус получен»?", res));
     if (!ok) return;
     try { const r = await cpost({action: "inst_bonus", sale_id: x.id, on}); toast(r.msg); if (r.ok) shopClient(); } catch (e) { toast(e.message); }
+  });
+  document.querySelectorAll("[data-ifz]").forEach(b => b.onclick = () => {
+    const x = (c.inst || []).find(i => i.id === +b.dataset.ifz); if (!x) return;
+    const has = x.bonus && x.bst !== "cancelled", pct = c.bonus_pct_default || 29, def = Math.round(x.amount * pct / 100);
+    invSheet(`<h3>❄︎ Замороженный бонус · ${x.contract ? "договор №" + esc(x.contract) : "продажа №" + x.id}</h3>
+      <div class="hint" style="font-size:13px;margin-bottom:8px">Сумма договора ${sm(x.amount)} UZS. Бонус заморожен на 210 дней от даты продажи (${esc(x.date)}), потом сам станет баллами.${x.bst === "given" ? " Отмечено «Бонус получен» — в баллы не перейдёт." : ""}</div>
+      <div class="f-lbl">Сумма бонуса</div><input id="fz-a" inputmode="numeric" value="${has ? sm(x.bonus) : ""}" placeholder="пусто — ${pct}% = ${sm(def)}">
+      ${has ? `<button class="btn btn-soft cc-red" style="width:100%;margin:6px 0 4px" id="fz-del">Убрать бонус</button>` : ""}${sheetBtns("Сохранить")}`);
+    const send = amount => cpost({action: "inst_frozen", sale_id: x.id, amount}).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); shopClient(); } }).catch(e => toast(e.message));
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = () => { const v = $("fz-a").value.trim(), a = v === "" ? def : snum(v); if (!a) return toast("Введите сумму или нажмите «Убрать бонус»"); send(a); };
+    if ($("fz-del")) $("fz-del").onclick = () => tg.showConfirm("Убрать замороженный бонус у этого договора?", ok => ok && send(0));
+  });
+  document.querySelectorAll("[data-icn]").forEach(b => b.onclick = () => {
+    const x = (c.inst || []).find(i => i.id === +b.dataset.icn); if (!x) return;
+    invSheet(`<h3>📄 Номер договора · продажа №${x.id}</h3><div class="f-lbl">Номер договора</div><input id="cn-v" maxlength="40" autocomplete="off" value="${esc(x.contract || "")}" placeholder="например 128834">${sheetBtns("Сохранить")}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = () => cpost({action: "inst_contract", sale_id: x.id, contract: $("cn-v").value.trim()}).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); shopClient(); } }).catch(e => toast(e.message));
   });
   document.querySelectorAll("[data-ixe]").forEach(b => b.onclick = () => {
     const x = (c.inst || []).find(i => i.id === +b.dataset.ixe); if (!x) return;
