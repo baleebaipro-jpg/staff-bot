@@ -636,7 +636,8 @@ def me_data(uid: int, main: bool = False) -> dict:
         pays = [dict(r) for r in c.execute("SELECT p.* FROM shop_debt_pays p JOIN shop_sales s ON s.id=p.sale_id WHERE p.client_id=? "
                                            "AND s.company_id=? ORDER BY p.id DESC", (cid, co))]
         inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
-            "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst "
+            "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst, "
+            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot "
             "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
             "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' AND s.company_id=? "
             "ORDER BY s.id DESC", (cid, co))]
@@ -664,7 +665,9 @@ def me_data(uid: int, main: bool = False) -> dict:
                     "c": next((r.get("contract") or "" for r in rows if r["id"] == b["sale_id"]), ""),
                     "d": next((_date(r["created_at"]) for r in rows if r["id"] == b["sale_id"]), "")} for b in fb],
            "inst": [{"s": x["id"], "d": _date(x["created_at"]), "c": x.get("contract") or "", "a": x["amount"], "p": x["title"] or "",
-                     "b": x["bonus"] or 0, "u": _date(x["unfreeze_at"]) if x["unfreeze_at"] else "", "fz": x["bst"] == "frozen"} for x in inst],
+                     "b": x["bonus"] or 0, "u": _date(x["unfreeze_at"]) if x["unfreeze_at"] else "", "fz": x["bst"] == "frozen",
+                     "got": x["bst"] == "given" or (bool(x["bgot"]) and x["bst"] != "released"), "rel": x["bst"] == "released",
+                     "xt": x["ext"], "xl": max(0, x["ext"] - x["exu"])} for x in inst if x["bst"] != "cancelled" or x["ext"]],
            "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
                             if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
                            + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
@@ -941,6 +944,7 @@ const L = {
   xr: "Xarid", k_manual: "Qo'lda qo'shildi", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
   rc_e: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_x: "Yopish uchun bosing", nw: "📰 Yangiliklar", nw_e: "Hozircha yangiliklar yo'q",
   su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
+  ex_ct: "Almashtirish: {l} / {t}", b_got: "Bonus olindi", b_pts: "ballarda",
   ex: "Almashtirish", ex_left: "Qoldi: {l} / {a} · faqat juma kunlari", ex_no: "Sizda mahsulotni almashtirish imkoniyati yo'q", ex_fri: "Almashtirish faqat juma kuni mumkin",
   ex_warn: "Hozir bossangiz, 1 ta almashtirish ishlatiladi (yonib ketadi). Davom etasizmi?", ex_qr: "Ushbu QR-kodni sotuvchiga ko'rsating", ex_valid: "Faqat bugun amal qiladi",
   ex_done: "✅ Almashtirish bajarildi", ex_n: "Almashtirish №{n} / {t}", ex_code: "Kod", ex_open: "Bugungi QR-kod",
@@ -952,6 +956,7 @@ const L = {
   xr: "Покупка", k_manual: "Начислено вручную", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
   rc_e: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_x: "Нажмите, чтобы закрыть", nw: "📰 Новости", nw_e: "Новостей пока нет",
   su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
+  ex_ct: "Обмен: {l} из {t}", b_got: "Бонус получен", b_pts: "в баллах",
   ex: "Обмен", ex_left: "Осталось: {l} из {a} · только по пятницам", ex_no: "У вас нет возможности обменять товар", ex_fri: "Обмен можно только в пятницу",
   ex_warn: "Нажав сейчас, вы используете 1 обмен (он сгорит). Продолжить?", ex_qr: "Покажите этот QR-код продавцу", ex_valid: "Действует только сегодня",
   ex_done: "✅ Обмен выполнен", ex_n: "Обмен №{n} из {t}", ex_code: "Код", ex_open: "QR-код на сегодня",
@@ -963,6 +968,7 @@ const L = {
   xr: "Purchase", k_manual: "Added manually", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
   rc_e: "No receipts yet — they will appear here when your order is shipped", rc_x: "Tap to close", nw: "📰 News", nw_e: "No news yet",
   su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
+  ex_ct: "Exchange: {l} of {t}", b_got: "Bonus received", b_pts: "in points",
   ex: "Exchange", ex_left: "Left: {l} of {a} · Fridays only", ex_no: "You have no product exchanges available", ex_fri: "Exchange is available on Fridays only",
   ex_warn: "If you continue now, 1 exchange will be used up. Continue?", ex_qr: "Show this QR code to the seller", ex_valid: "Valid today only",
   ex_done: "✅ Exchange completed", ex_n: "Exchange #{n} of {t}", ex_code: "Code", ex_open: "Today's QR code",
@@ -1073,7 +1079,8 @@ function renderInst(t) {
     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)} · ${t.instH}</div></div>
    <div class="card list">${D.inst.map(x => `<div class="row" style="cursor:default"><div class="rt">
      <b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</b><div>${x.d} · ${esc(x.p)}</div>
-     ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : "🎁 +" + m(x.b)}</span>` : ""}</div>
+     ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : x.got ? "✅ " + t.b_got + " · " + m(x.b) : "🎁 +" + m(x.b) + (x.rel ? " · " + t.b_pts : "")}</span>` : x.got ? `<span class="tag">✅ ${t.b_got}</span>` : ""}
+     ${x.xt ? `<br><span class="tag" style="margin-top:6px">🔁 ${t.ex_ct.replace("{l}", x.xl).replace("{t}", x.xt)}</span>` : ""}</div>
      <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
 }
 function exCard(t) {
