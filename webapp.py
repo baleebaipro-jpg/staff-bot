@@ -1186,7 +1186,7 @@ def api_erptest_exch():
     uid, main = erp_testbot.check_any((request.get_json(silent=True) or {}).get("initData") or "")
     if not uid:
         return jsonify(ok=False), 403
-    ok, key, state = erp_testbot.exch_burn(uid, main)
+    ok, key, state = erp_testbot.exch_burn(uid, main, (request.get_json(silent=True) or {}).get("sale_id"))
     return jsonify(ok=ok, key=key, state=state)
 
 
@@ -3670,6 +3670,12 @@ PAGE = r"""<!doctype html>
   .pe-in { position: relative; display: block; min-width: 110px; }
   .pe-in input { margin: 0 !important; padding-right: 48px !important; }
   .pe-in i { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-style: normal; font-size: 12px; opacity: .45; pointer-events: none; }
+  .pe-all { position: absolute; left: 50%; bottom: calc(100% + 4px); transform: translateX(-50%); z-index: 3; white-space: nowrap; border: 0; border-radius: 9px;
+    background: #7a55e0; color: #fff; font: 600 11.5px/1 inherit; padding: 6px 10px; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.3); }
+  .pe-tbl td { overflow: visible; }
+  .dk-drawer .dk-btns { position: sticky; bottom: -26px; margin: 18px -30px -26px; padding: 14px 30px 22px; background: inherit; z-index: 2;
+    border-top: .5px solid rgba(var(--wr, 255,255,255),.1); }
+  @media (max-width: 760px) { .dk-drawer .dk-btns { bottom: -18px; margin: 18px -16px -18px; padding: 12px 16px calc(14px + env(safe-area-inset-bottom)); } }
   .pe-tbl td { padding-top: 6px !important; padding-bottom: 6px !important; }
   @media (max-width: 760px) { .pe { grid-template-columns: 1fr; } .pe-nav { position: static; flex-direction: row; overflow-x: auto; }
     .pe-nav button { white-space: nowrap; } .pe-h b { font-size: 18px; } .pe .two { grid-template-columns: 1fr; }
@@ -8034,6 +8040,17 @@ function catEditPage() {
     if (f === "mk") { if (b > 0) { s.price = Math.round(b * (1 + val(el) / 100)); const p = document.querySelector(`[data-pf="price"][data-pi="${el.dataset.pi}"]`); p.value = num(s.price); } return; }
     s[f] = val(el);
     const m = document.querySelector(`[data-pf="mk"][data-pi="${el.dataset.pi}"]`); if (m && (f === "price" || f === "supply")) m.value = mkp(s);
+  });
+  if (d.shops.length > 1) document.querySelectorAll('[data-pf="price"], [data-pf="supply"], [data-pf="whole"]').forEach(el => {  // «Применить ко всем» над полем цены (как в BILLZ)
+    el.onfocus = () => { document.querySelectorAll(".pe-all").forEach(x => x.remove());
+      const b = document.createElement("button"); b.className = "pe-all"; b.type = "button"; b.textContent = "Применить ко всем";
+      b.onmousedown = e => e.preventDefault();
+      b.onclick = e => { e.preventDefault(); const f = el.dataset.pf, v = val(el);
+        d.shops.forEach((s, i) => { s[f] = v; const o = document.querySelector(`[data-pf="${f}"][data-pi="${i}"]`); if (o && o !== el) o.value = num(v);
+          const m = document.querySelector(`[data-pf="mk"][data-pi="${i}"]`); if (m) m.value = mkp(s); });
+        b.remove(); toast("✅ Во все магазины: " + num(v)); };
+      el.parentNode.appendChild(b); };
+    el.addEventListener("blur", () => setTimeout(() => { const b = el.parentNode.querySelector(".pe-all"); if (b && document.activeElement !== el) b.remove(); }, 150));
   });
   document.querySelectorAll("[data-pn]").forEach(b => b.onclick = () => $(b.dataset.pn).scrollIntoView({behavior: "smooth", block: "start"}));
   $("pe-gsku").onclick = e => { e.preventDefault(); $("pe-sku").value = "RD" + String(Date.now()).slice(-7); };

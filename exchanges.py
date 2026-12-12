@@ -5,7 +5,9 @@
 - обменов нет / все использованы — кнопка серая: «У вас нет возможности обменять товар»;
 - не пятница (Ташкент) — «Обмен можно только в пятницу»;
 - пятница — предупреждение «нажав, вы используете 1 обмен» → обмен списывается (exch_used + 1) и показывается QR-код
-  с кодом из 6 цифр. В одну пятницу — один обмен; QR действует до конца этой пятницы (открыть его ещё раз можно).
+  с кодом из 6 цифр. Обмены действуют 30 дней со дня покупки (VALID_DAYS), за 3 дня до конца — напоминание клиенту
+  (reminders, из shop.daily). Кнопка — внутри договора («Рассрочки» → договор → «🔁 Обмен: 1 из 2»); в один день — один обмен
+  на договор; QR действует до конца дня (открыть его ещё раз можно).
 Продавец в RADI ERP: Меню → Клиенты → «🔁 Обмен по QR» — сканирует QR (или вводит код) → видит клиента, договор и
 «Обмен №2 из 3» → «✅ Обмен выполнен».
 
@@ -21,6 +23,22 @@ import core
 import shop
 
 MAX_EXCH = 4
+VALID_DAYS = 30   # обмены договора действуют 30 дней со дня покупки, потом сгорают
+REMIND_DAYS = 3   # за 3 дня до конца — напоминание клиенту в XUPING Bonus
+
+
+def till(created_at: str):
+    """Последний день, когда можно обменять (дата покупки + 30 дней)."""
+    import datetime
+    try:
+        return datetime.date.fromisoformat(str(created_at)[:10]) + datetime.timedelta(days=VALID_DAYS)
+    except ValueError:
+        return None
+
+
+def expired(created_at: str, t=None) -> bool:
+    d = till(created_at)
+    return bool(d) and (t or core.now()).date() > d
 
 
 def init() -> None:
@@ -91,28 +109,45 @@ def client_state(cid: int, co: int) -> dict:
     day = t.strftime("%Y-%m-%d")
     with core.db() as c:
         rows = _contracts(c, cid, co)
-        q = c.execute("SELECT e.*, s.contract FROM shop_exch e LEFT JOIN shop_sales s ON s.id=e.sale_id "
-                      "WHERE e.client_id=? AND e.company_id=? AND e.day=? ORDER BY e.id DESC", (cid, co, day)).fetchone()
-    left = sum(max(0, r["total"] - r["used"]) for r in rows)
-    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "days": days(), "today": None,
-           "list": [{"c": r["contract"] or "", "t": r["total"], "u": r["used"]} for r in rows]}
-    if q:
-        res["today"] = {"code": q["code"], "n": q["n"], "total": q["total"], "c": q["contract"] or "", "done": q["status"] == "done",
-                        "qr": _qr_svg(qr_text(q["code"])) if q["status"] == "open" else ""}
+        qs = c.execute("SELECT e.*, s.contract FROM shop_exch e LEFT JOIN shop_sales s ON s.id=e.sale_id "
+                       "WHERE e.client_id=? AND e.company_id=? AND e.day=? ORDER BY e.id DESC", (cid, co, day)).fetchall()
+    left = sum(max(0, r["total"] - r["used"]) for r in rows if not expired(r["created_at"], t))
+    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "days": days(), "today": None, "by": {},
+           "list": [{"s": r["id"], "c": r["contract"] or "", "t": r["total"], "u": r["used"], "exp": expired(r["created_at"], t),
+                     "till": str(till(r["created_at"]) or "")} for r in rows]}
+    for q in qs:  # QR этого дня — по каждому договору свой
+        if str(q["sale_id"]) in res["by"]:
+            continue
+        res["by"][str(q["sale_id"])] = {"s": q["sale_id"], "code": q["code"], "n": q["n"], "total": q["total"], "c": q["contract"] or "",
+                                        "done": q["status"] == "done", "qr": _qr_svg(qr_text(q["code"])) if q["status"] == "open" else ""}
+    if qs:
+        res["today"] = res["by"][str(qs[0]["sale_id"])]
     return res
 
 
-def burn(cid: int, co: int):
-    """Клиент нажал «Использовать обмен» (после предупреждения). Возвращает (ok, msg_key, state)."""
+def burn(cid: int, co: int, sale_id=None):
+    """Клиент нажал «🔁 Обмен» в договоре (после предупреждения). Возвращает (ok, msg_key, state).
+    sale_id — договор, с которого списать обмен (кнопка внутри договора); в один день — один QR на договор."""
     init()
     t = core.now()
     if not is_friday(t):
         return False, "friday", client_state(cid, co)
     day = t.strftime("%Y-%m-%d")
     with core.db() as c:
-        if c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=?", (cid, co, day)).fetchone():
-            return True, "", client_state(cid, co)  # в эту пятницу уже взят — показываем тот же QR
-        row = next((r for r in _contracts(c, cid, co) if r["used"] < r["total"]), None)
+        rows = _contracts(c, cid, co)
+        if sale_id:
+            try:
+                sale_id = int(sale_id)
+            except (TypeError, ValueError):
+                return False, "none", client_state(cid, co)
+            if not any(r["id"] == sale_id for r in rows):
+                return False, "none", client_state(cid, co)
+            if c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=? AND sale_id=?", (cid, co, day, sale_id)).fetchone():
+                return True, "", client_state(cid, co)  # по этому договору сегодня уже взят — тот же QR
+            rows = [r for r in rows if r["id"] == sale_id]
+        elif c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=?", (cid, co, day)).fetchone():
+            return True, "", client_state(cid, co)  # в этот день уже взят — показываем тот же QR
+        row = next((r for r in rows if r["used"] < r["total"] and not expired(r["created_at"], t)), None)
         if not row:
             return False, "none", client_state(cid, co)
         busy = {x[0] for x in c.execute("SELECT code FROM shop_exch")}
@@ -263,3 +298,54 @@ def set_frozen(uid: int, sale_id: int, amount):
         erp_clients._blog(c, s["client_id"], "frozen", (f"Замороженный бонус: {erp_clients._sum(old)} → {erp_clients._sum(v)}" if old
                                                          else f"Добавлен замороженный бонус {erp_clients._sum(v)}") + tail, v - old, uid)
     return True, f"❄︎ Бонус {erp_clients._sum(v)} — станет баллами {until[8:10]}.{until[5:7]}.{until[:4]}"
+
+
+_RM = {"uz": "⏳ {c} bo'yicha {n} ta almashtirish qoldi. Muddati — {d} gacha, keyin yonib ketadi.\n"
+             "Almashtirish faqat {w} kunlari: Kabinet → Bo'lib to'lash → shartnoma → «🔁 Almashtirish».",
+       "ru": "⏳ По {c} осталось обменов: {n}. Срок — до {d}, потом сгорят.\n"
+             "Обмен только в эти дни: {w}. Кабинет → Bo'lib to'lash → договор → «🔁 Обмен».",
+       "en": "⏳ {c}: {n} exchange(s) left. Valid until {d}, then they expire.\n"
+             "Exchange days: {w}. Cabinet → Installments → contract → «🔁 Exchange»."}
+_CN = {"uz": ("Shartnoma №{c}", "Xarid №{s}"), "ru": ("договору №{c}", "покупке №{s}"), "en": ("Contract #{c}", "Purchase #{s}")}
+_DN = {"uz": ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"],
+       "ru": ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"],
+       "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
+
+
+def _bot_uid(c, cid: int):
+    try:
+        import erp_testbot
+        u = erp_testbot.trial_bot_uid(cid)
+        if u:
+            return u
+    except Exception:  # noqa: BLE001
+        logging.exception("обмен: кому напомнить")
+    r = c.execute("SELECT bot_uid FROM shop_clients WHERE id=?", (cid,)).fetchone()
+    if r and r["bot_uid"] and c.execute("SELECT 1 FROM clients WHERE user_id=?", (r["bot_uid"],)).fetchone():
+        return r["bot_uid"]
+    return None
+
+
+def reminders() -> int:
+    """Раз в сутки (shop.daily): за 3 дня до конца срока обменов — сообщение клиенту в XUPING Bonus (по договору один раз)."""
+    init()
+    t = core.now()
+    sent = 0
+    with core.db() as c:
+        rows = c.execute("SELECT id, client_id, contract, created_at, COALESCE(exch_total, 0) - COALESCE(exch_used, 0) AS left FROM shop_sales "
+                         "WHERE status='ok' AND COALESCE(exch_total, 0) > COALESCE(exch_used, 0) AND client_id IS NOT NULL").fetchall()
+        for r in rows:
+            d = till(r["created_at"])
+            if not d or not (0 <= (d - t.date()).days <= REMIND_DAYS):
+                continue
+            uid = _bot_uid(c, r["client_id"])
+            if not uid or not core.flag_once(f"exch_remind:{r['id']}"):
+                continue
+            cl = c.execute("SELECT lang FROM clients WHERE user_id=?", (uid,)).fetchone()
+            lang = (cl["lang"] if cl else "") or "uz"
+            lang = lang if lang in _RM else "uz"
+            cn = _CN[lang][0].format(c=r["contract"]) if r["contract"] else _CN[lang][1].format(s=r["id"])
+            text = _RM[lang].format(c=cn, n=r["left"], d=d.strftime("%d.%m.%Y"), w=", ".join(_DN[lang][i] for i in days()))
+            c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (uid, text))
+            sent += 1
+    return sent
