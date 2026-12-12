@@ -35,8 +35,31 @@ def init() -> None:
                 c.execute(f"ALTER TABLE shop_sales ADD COLUMN {col} INTEGER DEFAULT 0")
 
 
+DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+
+def days() -> list:
+    """Дни обмена (0 — понедельник … 6 — воскресенье). ERP → Настройки → «🔁 Дни обмена»; по умолчанию — только пятница."""
+    v = core.flag_json("exch_days")
+    return sorted({int(x) for x in v if str(x).isdigit() and 0 <= int(x) <= 6}) if isinstance(v, list) and v else [4]
+
+
+def set_days(uid: int, ds) -> tuple:
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Дни обмена меняет только владелец."
+    try:
+        ds = sorted({int(x) for x in ds or [] if 0 <= int(x) <= 6})
+    except (TypeError, ValueError):
+        return False, "Проверьте дни."
+    if not ds:
+        return False, "Выберите хотя бы один день."
+    core.flag_json("exch_days", ds)
+    return True, "🔁 Дни обмена: " + ", ".join(DAY_NAMES[d] for d in ds)
+
+
 def is_friday(t=None) -> bool:
-    return (t or core.now()).weekday() == 4
+    """Сегодня день обмена? (название осталось с тех пор, когда обмен был только в пятницу)"""
+    return (t or core.now()).weekday() in days()
 
 
 def _qr_svg(text: str) -> str:
@@ -71,7 +94,7 @@ def client_state(cid: int, co: int) -> dict:
         q = c.execute("SELECT e.*, s.contract FROM shop_exch e LEFT JOIN shop_sales s ON s.id=e.sale_id "
                       "WHERE e.client_id=? AND e.company_id=? AND e.day=? ORDER BY e.id DESC", (cid, co, day)).fetchone()
     left = sum(max(0, r["total"] - r["used"]) for r in rows)
-    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "today": None,
+    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "days": days(), "today": None,
            "list": [{"c": r["contract"] or "", "t": r["total"], "u": r["used"]} for r in rows]}
     if q:
         res["today"] = {"code": q["code"], "n": q["n"], "total": q["total"], "c": q["contract"] or "", "done": q["status"] == "done",
