@@ -709,3 +709,9 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 - Карточка клиента → «Рассрочки» (руководитель): «❄︎ Добавить бонус / Бонус: изменить» — замороженный бонус договора вручную
   (пусто — 29% от суммы, 210 дней от даты продажи, 0 / «Убрать бонус» — отменить; одна запись на договор; `exchanges.set_frozen`,
   `inst_frozen`) и «📄 Номер договора» (`set_contract`, `inst_contract`, обновляет и `shop_bonus.contract`).
+
+## RADI ERP для Windows (декабрь 2026)
+
+Папка `windows-erp/` (Electron, как `windows/` у RADI Team): открывает `?app=erp` — всё как в браузере и в приложении на Android.
+Сборка — GitHub Actions «Build RADI ERP (Windows)» (сама после изменения `windows-erp/` в main), файл `RADI-ERP-Windows` → `RADI-ERP-Setup-*.exe`.
+Подробно — `windows-erp/README.md`.
