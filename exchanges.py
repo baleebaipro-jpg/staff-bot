@@ -5,7 +5,8 @@
 - обменов нет / все использованы — кнопка серая: «У вас нет возможности обменять товар»;
 - не пятница (Ташкент) — «Обмен можно только в пятницу»;
 - пятница — предупреждение «нажав, вы используете 1 обмен» → обмен списывается (exch_used + 1) и показывается QR-код
-  с кодом из 6 цифр. В одну пятницу — один обмен; QR действует до конца этой пятницы (открыть его ещё раз можно).
+  с кодом из 6 цифр. Кнопка — внутри договора («Рассрочки» → договор → «🔁 Обмен: 1 из 2»); в один день — один обмен
+  на договор; QR действует до конца дня (открыть его ещё раз можно).
 Продавец в RADI ERP: Меню → Клиенты → «🔁 Обмен по QR» — сканирует QR (или вводит код) → видит клиента, договор и
 «Обмен №2 из 3» → «✅ Обмен выполнен».
 
@@ -91,28 +92,44 @@ def client_state(cid: int, co: int) -> dict:
     day = t.strftime("%Y-%m-%d")
     with core.db() as c:
         rows = _contracts(c, cid, co)
-        q = c.execute("SELECT e.*, s.contract FROM shop_exch e LEFT JOIN shop_sales s ON s.id=e.sale_id "
-                      "WHERE e.client_id=? AND e.company_id=? AND e.day=? ORDER BY e.id DESC", (cid, co, day)).fetchone()
+        qs = c.execute("SELECT e.*, s.contract FROM shop_exch e LEFT JOIN shop_sales s ON s.id=e.sale_id "
+                       "WHERE e.client_id=? AND e.company_id=? AND e.day=? ORDER BY e.id DESC", (cid, co, day)).fetchall()
     left = sum(max(0, r["total"] - r["used"]) for r in rows)
-    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "days": days(), "today": None,
-           "list": [{"c": r["contract"] or "", "t": r["total"], "u": r["used"]} for r in rows]}
-    if q:
-        res["today"] = {"code": q["code"], "n": q["n"], "total": q["total"], "c": q["contract"] or "", "done": q["status"] == "done",
-                        "qr": _qr_svg(qr_text(q["code"])) if q["status"] == "open" else ""}
+    res = {"left": left, "total": sum(r["total"] for r in rows), "friday": is_friday(t), "days": days(), "today": None, "by": {},
+           "list": [{"s": r["id"], "c": r["contract"] or "", "t": r["total"], "u": r["used"]} for r in rows]}
+    for q in qs:  # QR этого дня — по каждому договору свой
+        if str(q["sale_id"]) in res["by"]:
+            continue
+        res["by"][str(q["sale_id"])] = {"s": q["sale_id"], "code": q["code"], "n": q["n"], "total": q["total"], "c": q["contract"] or "",
+                                        "done": q["status"] == "done", "qr": _qr_svg(qr_text(q["code"])) if q["status"] == "open" else ""}
+    if qs:
+        res["today"] = res["by"][str(qs[0]["sale_id"])]
     return res
 
 
-def burn(cid: int, co: int):
-    """Клиент нажал «Использовать обмен» (после предупреждения). Возвращает (ok, msg_key, state)."""
+def burn(cid: int, co: int, sale_id=None):
+    """Клиент нажал «🔁 Обмен» в договоре (после предупреждения). Возвращает (ok, msg_key, state).
+    sale_id — договор, с которого списать обмен (кнопка внутри договора); в один день — один QR на договор."""
     init()
     t = core.now()
     if not is_friday(t):
         return False, "friday", client_state(cid, co)
     day = t.strftime("%Y-%m-%d")
     with core.db() as c:
-        if c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=?", (cid, co, day)).fetchone():
-            return True, "", client_state(cid, co)  # в эту пятницу уже взят — показываем тот же QR
-        row = next((r for r in _contracts(c, cid, co) if r["used"] < r["total"]), None)
+        rows = _contracts(c, cid, co)
+        if sale_id:
+            try:
+                sale_id = int(sale_id)
+            except (TypeError, ValueError):
+                return False, "none", client_state(cid, co)
+            if not any(r["id"] == sale_id for r in rows):
+                return False, "none", client_state(cid, co)
+            if c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=? AND sale_id=?", (cid, co, day, sale_id)).fetchone():
+                return True, "", client_state(cid, co)  # по этому договору сегодня уже взят — тот же QR
+            rows = [r for r in rows if r["id"] == sale_id]
+        elif c.execute("SELECT 1 FROM shop_exch WHERE client_id=? AND company_id=? AND day=?", (cid, co, day)).fetchone():
+            return True, "", client_state(cid, co)  # в этот день уже взят — показываем тот же QR
+        row = next((r for r in rows if r["used"] < r["total"]), None)
         if not row:
             return False, "none", client_state(cid, co)
         busy = {x[0] for x in c.execute("SELECT code FROM shop_exch")}
