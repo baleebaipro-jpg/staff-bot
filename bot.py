@@ -146,15 +146,18 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return  # верная ссылка — пускаем (remember_client запишет)
     lc = (u.language_code or "")[:2]
     lang = lc if lc in ("ru", "en") else "uz"
-    if getattr(config, "CLIENT_ACCESS", "invite") == "billz":  # вход — только если номер есть в базе BILLZ
+    access = getattr(config, "CLIENT_ACCESS", "invite")
+    if access in ("billz", "erp"):  # вход — только если номер есть в базе (BILLZ или RADI ERP)
         if update.callback_query:
             try:
                 await update.callback_query.answer()
             except TelegramError:
                 pass
         if m and m.contact and m.contact.user_id == u.id:
-            if (await asyncio.to_thread(core.in_billz, m.contact.phone_number)
-                    or core.erp_trial_client(m.contact.phone_number)):  # или клиент RADI ERP «пробно» (без BILLZ)
+            ok = (core.erp_client(m.contact.phone_number) if access == "erp"  # RADI ERP — мгновенно, без BILLZ
+                  else (await asyncio.to_thread(core.in_billz, m.contact.phone_number)
+                        or core.erp_trial_client(m.contact.phone_number)))  # или клиент RADI ERP «пробно» (без BILLZ)
+            if ok:
                 old = core.get_client(u.id) or {}
                 core.save_client(u.id, phone=m.contact.phone_number, first_name=u.first_name or "", username=u.username or "")
                 core.update_client(u.id, lang=old.get("lang") or lang, step=None)
@@ -193,7 +196,7 @@ async def invite_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     link = f"https://t.me/{bot_name}?start={code}"
     blocked = await asyncio.to_thread(core.blocked_clients_count)
     await m.reply_text(("🔄 Новая ссылка — старая больше не работает.\n\n" if new else "")
-                       + f"👥 Клиентов в боте без доступа (номера нет в BILLZ): {blocked}\n\n"
+                       + f"👥 Клиентов в боте без доступа (номера нет в {'RADI ERP' if getattr(config, 'CLIENT_ACCESS', '') == 'erp' else 'BILLZ'}): {blocked}\n\n"
                        + f"🔒 Вход в клиентский бот — только по этой ссылке:\n{link}\n\n"
                        "Давайте её клиентам (QR в магазине, сообщение менеджера). Кто уже есть в базе клиентов — "
                        "входит как обычно. Если ссылка попала не туда — /invite new.",
@@ -321,7 +324,7 @@ async def client_menu(update: Update, greet: bool = False) -> None:
     name = core.client_first_name(cl) or u.first_name
     text = (i18n.t(lang, "greet", name=name) + "\n" if greet else "")
     text += i18n.t(lang, "status_line", tier=core.tier_title(core.tier_of(cl))) + "\n\n" + i18n.t(lang, "menu")
-    if erp.enabled() and cl.get("phone"):
+    if erp.enabled() and core.client_billz() and cl.get("phone"):
         try:  # свежие данные (с кэшем) — чтобы кнопка «💳 Долг» появилась/исчезла вовремя
             await asyncio.to_thread(erp.sync_client, u.id)
         except Exception:  # noqa: BLE001
@@ -389,7 +392,8 @@ async def after_phone(update: Update) -> None:
     lang = cl.get("lang")
     found = None
     try:
-        found = await asyncio.to_thread(erp.find_client, cl["phone"])  # поиск в BILLZ по номеру
+        if core.client_billz():  # без BILLZ (CLIENT_BILLZ=False) — сразу из RADI ERP, без ожидания
+            found = await asyncio.to_thread(erp.find_client, cl["phone"])  # поиск в BILLZ по номеру
     except Exception:
         logging.exception("Ошибка поиска клиента в ERP")
     if found and found.get("first_name"):
@@ -402,7 +406,8 @@ async def after_phone(update: Update) -> None:
             logging.exception("Ошибка BILLZ")
         await reply(update, i18n.t(lang, "found"))
         return await client_menu(update, greet=True)
-    trial = core.erp_trial_client(cl["phone"])  # клиент RADI ERP «пробно»: имя и дата рождения — из ERP, без вопросов
+    trial = (core.erp_trial_client(cl["phone"]) if core.client_billz()  # клиент RADI ERP: имя и дата рождения — из ERP
+             else core.erp_client(cl["phone"]))
     if trial and (trial.get("name") or "").strip():
         parts = trial["name"].split()
         core.update_client(u.id, first_name=parts[0], last_name=" ".join(parts[1:]) or None,
@@ -432,7 +437,7 @@ async def client_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not birth:
             return await reply(update, i18n.t(lang, "bad_birth"))
         core.update_client(u.id, birth_date=birth, step="done")
-        if erp.CREATE_CLIENTS:  # завести клиента в BILLZ (включается в config.py)
+        if erp.CREATE_CLIENTS and core.client_billz():  # завести клиента в BILLZ (включается в config.py)
             try:
                 await asyncio.to_thread(erp.create_client, u.id)
             except Exception:
@@ -451,6 +456,10 @@ async def client_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return await reply(update, i18n.t(None, "choose_lang"), reply_markup=lang_buttons())
     if not lang or not cl.get("phone"):
         return await client_menu(update)
+    if not core.client_billz() and any(text in i18n.all_variants(k) for k in ("btn_purchases", "btn_bonus", "btn_debt")):
+        # без BILLZ: бонусы, покупки и долг — в кабинете (из RADI ERP); заодно обновить старое меню
+        await reply(update, i18n.t(lang, "cabinet_kb_new"), reply_markup=client_keyboard(u.id))
+        return await reply(update, i18n.t(lang, "open_cabinet"), reply_markup=cabinet_button(i18n.t(lang, "open_cabinet_btn")))
     if text in i18n.all_variants("btn_purchases") or text in i18n.all_variants("btn_bonus"):
         purchases = text in i18n.all_variants("btn_purchases")
         if not erp.enabled():
@@ -545,7 +554,10 @@ async def channel_link(update: Update, context: ContextTypes.DEFAULT_TYPE, lang:
                 [[InlineKeyboardButton(i18n.t(lang, "channel_open_btn"), url=await _channel_url(context.bot, chat))]]))
     except TelegramError:
         pass  # не смогли проверить — просто продолжаем
-    stats = await asyncio.to_thread(erp.sync_client, uid, True) if erp.enabled() else {}
+    if core.client_billz():
+        stats = await asyncio.to_thread(erp.sync_client, uid, True) if erp.enabled() else {}
+    else:  # без BILLZ — покупки из RADI ERP
+        stats = {"purchases": await asyncio.to_thread(core.erp_purchases, uid)}
     bought = float(stats.get("purchases") or 0)
     if bought < getattr(config, "CLIENT_CHANNEL_MIN_PURCHASES", 1):
         return await reply(update, i18n.t(lang, "channel_no_purchase"), reply_markup=client_keyboard(uid))

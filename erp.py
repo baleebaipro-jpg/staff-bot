@@ -438,6 +438,9 @@ def _notify_purchase(uid: int, purchases, balance) -> None:
     """Вызывается из sync_client: сумма покупок выросла — «спасибо» и бонусы (один раз на рост)."""
     if purchases is None or not getattr(config, "THANK_AFTER_PURCHASE", False):
         return
+    if not core.client_billz():  # бот клиентов без BILLZ — «спасибо» из BILLZ не шлём (только запоминаем сумму)
+        core.update_client(uid, purchases_notified=purchases)
+        return
     cl = core.get_client(uid) or {}
     before = cl.get("purchases_notified")
     if before is None or purchases < before - 0.5:  # первый раз — запоминаем; возврат — просто обновляем
@@ -461,6 +464,10 @@ def _notify_debt(uid: int, debt: float) -> None:
     """Долг уменьшился (оплата) — сообщение клиенту с остатком. Новый долг просто запоминаем."""
     cl = core.get_client(uid) or {}
     before = cl.get("debt_notified")
+    if not core.client_billz():  # бот клиентов без BILLZ — об оплате долга из BILLZ не пишем
+        if before is None or abs(debt - before) > 0.5:
+            core.update_client(uid, debt_notified=debt)
+        return
     if before is None or debt > before - 0.5:
         if before is None or abs(debt - before) > 0.5:
             core.update_client(uid, debt_notified=debt)
@@ -701,7 +708,7 @@ def check_purchases() -> int:
         seen.add(oid)
         with core.db() as c:
             c.execute("INSERT OR IGNORE INTO purchase_seen(order_id, seen_at) VALUES(?, ?)", (oid, core.now().strftime(core.FMT)))
-        uid = _bot_client_for(r["customer_id"]) if r.get("customer_id") else None
+        uid = _bot_client_for(r["customer_id"]) if r.get("customer_id") and core.client_billz() else None
         if uid:
             found += 1
             sync_client(uid, force=True)
@@ -714,6 +721,8 @@ def check_purchases() -> int:
 
 def check_cards(batch: int = WATCH_BATCH) -> None:
     """Обход клиентов бота по кругу (давно не обновлённые — первыми)."""
+    if not core.client_billz():  # бот клиентов без BILLZ — карточки из BILLZ не обновляем
+        return
     with core.db() as c:
         ids = [r["user_id"] for r in c.execute(
             "SELECT user_id FROM clients WHERE billz_id IS NOT NULL AND phone IS NOT NULL "

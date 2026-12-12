@@ -60,10 +60,14 @@
 Токен `CLIENT_BOT_TOKEN`. Код — `bot.py` (`build_client_app`, `client_*`), тексты — `i18n.py` (uz / ru / en),
 мини-приложение клиента — `webapp.py` (`/api/me` → `res["client"]`, экран `#view-client`, `renderClient()`, тексты `CL_T` / `ct()`).
 
+- **Без BILLZ** (решение владельца): `config.CLIENT_BILLZ=False` (`core.client_billz()`) — бот клиентов и его кабинет в BILLZ
+  не ходят: регистрация, меню, кабинет, долг, «📢 Канал» (покупки — `core.erp_purchases`, RADI ERP), «спасибо за покупку» и
+  «оплата долга» из BILLZ не шлются (`erp._notify_*`, `check_cards`). Копия продаж BILLZ для ERP (`mirror_sales`) работает как раньше.
 - **Закрытый вход:** `client_invite_gate` (group −3). Новый человек — бот просит номер, пускает, только если номер есть
-  в BILLZ (`config.CLIENT_ACCESS="billz"`, `core.in_billz`, `core.client_allowed`). Секретная ссылка `/invite` (бот сотрудников)
+  в **RADI ERP** (`config.CLIENT_ACCESS="erp"`, `core.erp_client`, `core.client_allowed`; уже пущенные с `billz_id` — входят;
+  `"billz"` — старый режим через BILLZ). Секретная ссылка `/invite` (бот сотрудников)
   тоже пускает (`core.client_invite_code`, `mark_invited`). Мини-приложение без доступа — 403.
-- **Регистрация:** язык → номер → поиск в BILLZ (`after_phone`, `erp.find_client`) → имя / дата рождения.
+- **Регистрация:** язык → номер → имя и дата рождения из RADI ERP (`after_phone`, `core.erp_client`; при `CLIENT_BILLZ` — `erp.find_client`) → если нет — спросить.
 - **Меню** (`client_keyboard`): только Мой менеджер, Язык, Выход (решение владельца). Кабинет — синяя кнопка «Kabinet» (Menu Button).
   Кнопки нижнего меню с мини-приложением (web_app) **не передают initData** — кабинет / каталог оттуда не узнают человека; не ставить.
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
