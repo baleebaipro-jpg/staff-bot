@@ -275,16 +275,11 @@ def client_keyboard(uid: int):
                                    resize_keyboard=True, one_time_keyboard=True)
     if step in ("name", "birth"):
         return ReplyKeyboardRemove()
-    # покупки, новости и остальное клиент смотрит в мини-приложении (кнопка «Кабинет»)
-    # «🏠 Мой кабинет» — сразу открывает мини-приложение (как «📚 KATALOG»), без промежуточного сообщения
-    rows = [[KeyboardButton(i18n.t(lang, "btn_cabinet"), web_app=WebAppInfo(url=config.WEBAPP_URL))
-             if config.WEBAPP_URL else i18n.t(lang, "btn_cabinet")]]
-    if config.WEBAPP_URL:  # КАТАЛОГ — кнопка мини-приложения (открывает витрину Silver / Bronza)
-        rows.append([KeyboardButton("📚 KATALOG", web_app=WebAppInfo(url=config.WEBAPP_URL + "/katalog"))])
-    return ReplyKeyboardMarkup(rows + [
-        [i18n.t(lang, "btn_bonus")] + ([i18n.t(lang, "btn_channel")] if getattr(config, "CLIENT_CHANNEL_ID", None) else []),
-        [i18n.t(lang, "btn_manager")] + ([i18n.t(lang, "btn_silver")] if _silver_offer_for(cl) else []),
-    ] + ([[i18n.t(lang, "btn_debt")]] if float(cl.get("billz_debt") or 0) > 0 else []) + [
+    # В меню — только «Мой менеджер», «Язык», «Выход». Кабинет (бонусы, покупки, долг, каталог) — синяя кнопка «Kabinet»
+    # слева от поля ввода: кнопки нижнего меню не передают кабинету, кто нажал (кабинет и KATALOG оттуда не открывались).
+    # Старые кнопки (Бонусы, Канал, Долг…) у кого остались — по-прежнему отвечают и обновляют меню.
+    return ReplyKeyboardMarkup([
+        [i18n.t(lang, "btn_manager")],
         [i18n.t(lang, "btn_lang"), i18n.t(lang, "btn_logout")],
     ], resize_keyboard=True)
 
@@ -444,7 +439,7 @@ async def client_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 logging.exception("BILLZ: не удалось создать клиента")
         await reply(update, i18n.t(lang, "registered"))
         return await client_menu(update)
-    if text in i18n.all_variants("btn_cabinet"):  # старая клавиатура (кнопка-текст): обновить её и дать кнопку кабинета
+    if text in i18n.all_variants("btn_cabinet"):  # старое меню: обновить его и дать кнопку кабинета
         if config.WEBAPP_URL:
             await reply(update, i18n.t(lang, "cabinet_kb_new"), reply_markup=client_keyboard(u.id))
         return await reply(update, i18n.t(lang, "open_cabinet"), reply_markup=cabinet_button(i18n.t(lang, "open_cabinet_btn")))
