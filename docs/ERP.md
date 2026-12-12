@@ -727,3 +727,7 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   «Применить ко всем» (`.pe-all`): цена ставится во все магазины, наценка пересчитывается.
 - **Карточка товара** (`catDrawer`): кнопки «Добавить остатки / Печать ценников / Изменить / В корзину» закреплены внизу
   (`.dk-drawer .dk-btns` — sticky), прокручивать не нужно.
+- **Срок обменов — 30 дней со дня покупки** (`exchanges.VALID_DAYS`, `till`, `expired`): после срока неиспользованные обмены
+  сгорают (`burn` не даёт), у клиента в договоре — серая «Срок обмена истёк»; пока в сроке — «… · до 11.01 · получить QR».
+  **За 3 дня до конца** (`REMIND_DAYS`) клиенту в XUPING Bonus — напоминание (`exchanges.reminders()` из `shop.daily`,
+  один раз на договор — flag `exch_remind:<sale_id>`; кому — `erp_testbot.trial_bot_uid` или `shop_clients.bot_uid`).

@@ -641,6 +641,7 @@ def me_data(uid: int, main: bool = False) -> dict:
             "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
             "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' AND s.company_id=? "
             "ORDER BY s.id DESC", (cid, co))]
+    import exchanges
     net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
     fb = frozen(cid, co)
     debts = [erp_clients._debt_row(r, paid, {}) for r in rows if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
@@ -667,7 +668,9 @@ def me_data(uid: int, main: bool = False) -> dict:
            "inst": [{"s": x["id"], "d": _date(x["created_at"]), "c": x.get("contract") or "", "a": x["amount"], "p": x["title"] or "",
                      "b": x["bonus"] or 0, "u": _date(x["unfreeze_at"]) if x["unfreeze_at"] else "", "fz": x["bst"] == "frozen",
                      "got": x["bst"] == "given" or (bool(x["bgot"]) and x["bst"] != "released"), "rel": x["bst"] == "released",
-                     "xt": x["ext"], "xl": max(0, x["ext"] - x["exu"])} for x in inst if x["bst"] != "cancelled" or x["ext"]],
+                     "xt": x["ext"], "xl": 0 if exchanges.expired(x["created_at"]) else max(0, x["ext"] - x["exu"]),
+                     "xe": bool(x["ext"] > x["exu"] and exchanges.expired(x["created_at"])),
+                     "xu": _date(str(exchanges.till(x["created_at"]) or ""))} for x in inst if x["bst"] != "cancelled" or x["ext"]],
            "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
                             if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
                            + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
@@ -950,7 +953,7 @@ const L = {
   ex: "Almashtirish", ex_left: "Qoldi: {l} / {a} · faqat {d} kunlari", ex_no: "Sizda mahsulotni almashtirish imkoniyati yo'q", ex_fri: "Almashtirish faqat {d} kunlari mumkin",
   ex_dn: ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"], ex_and: " va ",
   ex_warn: "Hozir bossangiz, 1 ta almashtirish ishlatiladi (yonib ketadi). Davom etasizmi?", ex_qr: "Ushbu QR-kodni sotuvchiga ko'rsating", ex_valid: "Faqat bugun amal qiladi",
-  ex_done: "✅ Almashtirish bajarildi", ex_n: "Almashtirish №{n} / {t}", ex_code: "Kod", ex_open: "Bugungi QR-kod", ex_get: "QR olish", ex_none: "Almashtirish yo'q",
+  ex_done: "✅ Almashtirish bajarildi", ex_n: "Almashtirish №{n} / {t}", ex_code: "Kod", ex_open: "Bugungi QR-kod", ex_get: "QR olish", ex_none: "Almashtirish yo'q", ex_exp: "Almashtirish muddati tugagan", ex_till: "{d} gacha",
   more: "Batafsil", mgr: "Sizning menejeringiz", write: "Yozish", inst: "Bo'lib to'lash", instH: "Uzum Nasiya, Iman, Variant, Anor Bank orqali xaridlar", contracts: "ta shartnoma", nocontract: "Shartnoma raqami yo'q", dcount: "ta xarid", nearest: "eng yaqin muddat", back: "Orqaga", act: "Faol", frzT: "Muzlatilgan", actH: "Ballar va bonuslar — xaridda ishlatish mumkin", frzH: "Bo'lib to'lash (Uzum Nasiya, Variant, Iman, Anor Bank) bonuslari — muddati kelganda o'zi faollashadi", hist: "Tarix", noh: "Hali harakat yo'q", nofrz: "Muzlatilgan bonus yo'q", k_earn: "Xarid uchun ball", k_spend: "Xaridda ishlatildi", k_bonus: "Bonus", k_release: "Muzdan chiqarildi", k_expire: "Muddati tugadi", k_adjust: "Tuzatish", k_import: "BILLZ dan o'tkazildi", sale: "Xarid", contract: "Shartnoma", byday: "Kunlar bo'yicha", d_buy: "Qarzga xarid", d_pay: "To'lov", nodebt: "Faol qarz yo'q", left: "qoldi",
   nolink: "Avval botda /start bosing va raqamingizni yuboring.", err: "Botdagi «📱 Kabinet» tugmasi orqali oching.", all: "Hammasi"},
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
@@ -963,7 +966,7 @@ const L = {
   ex: "Обмен", ex_left: "Осталось: {l} из {a} · только: {d}", ex_no: "У вас нет возможности обменять товар", ex_fri: "Обмен можно только в эти дни: {d}",
   ex_dn: ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"], ex_and: ", ",
   ex_warn: "Нажав сейчас, вы используете 1 обмен (он сгорит). Продолжить?", ex_qr: "Покажите этот QR-код продавцу", ex_valid: "Действует только сегодня",
-  ex_done: "✅ Обмен выполнен", ex_n: "Обмен №{n} из {t}", ex_code: "Код", ex_open: "QR-код на сегодня", ex_get: "получить QR", ex_none: "Обмена нет",
+  ex_done: "✅ Обмен выполнен", ex_n: "Обмен №{n} из {t}", ex_code: "Код", ex_open: "QR-код на сегодня", ex_get: "получить QR", ex_none: "Обмена нет", ex_exp: "Срок обмена истёк", ex_till: "до {d}",
   more: "Подробнее", mgr: "Ваш менеджер", write: "Написать", inst: "Рассрочки", instH: "Покупки через Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["договор", "договора", "договоров"], nocontract: "Номер договора не указан", dcount: ["покупка", "покупки", "покупок"], nearest: "ближайший срок", back: "Назад", act: "Активные", frzT: "Замороженные", actH: "Баллы и бонусы — можно потратить на покупку", frzH: "Бонусы за рассрочку (Uzum Nasiya, Variant, Iman, Anor Bank) — в срок сами станут активными", hist: "История", noh: "Пока нет движений", nofrz: "Замороженных бонусов нет", k_earn: "Баллы за покупку", k_spend: "Списано в покупке", k_bonus: "Бонус", k_release: "Разморожено", k_expire: "Сгорело", k_adjust: "Корректировка", k_import: "Перенос из BILLZ", sale: "Покупка", contract: "Договор", byday: "По датам", d_buy: "Покупка в долг", d_pay: "Оплата", nodebt: "Активного долга нет", left: "осталось",
   nolink: "Сначала нажмите /start в боте и отправьте номер.", err: "Откройте через кнопку «📱 Кабинет» в боте.", all: "Все"},
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
@@ -976,7 +979,7 @@ const L = {
   ex: "Exchange", ex_left: "Left: {l} of {a} · {d} only", ex_no: "You have no product exchanges available", ex_fri: "Exchange is available only on: {d}",
   ex_dn: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], ex_and: ", ",
   ex_warn: "If you continue now, 1 exchange will be used up. Continue?", ex_qr: "Show this QR code to the seller", ex_valid: "Valid today only",
-  ex_done: "✅ Exchange completed", ex_n: "Exchange #{n} of {t}", ex_code: "Code", ex_open: "Today's QR code", ex_get: "get QR", ex_none: "No exchange",
+  ex_done: "✅ Exchange completed", ex_n: "Exchange #{n} of {t}", ex_code: "Code", ex_open: "Today's QR code", ex_get: "get QR", ex_none: "No exchange", ex_exp: "Exchange period ended", ex_till: "until {d}",
   more: "Details", mgr: "Your manager", write: "Message", inst: "Installments", instH: "Purchases via Uzum Nasiya, Iman, Variant, Anor Bank", contracts: ["contract", "contracts"], nocontract: "No contract number", dcount: ["purchase", "purchases"], nearest: "next due", back: "Back", act: "Active", frzT: "Frozen", actH: "Points and bonuses — can be used for purchases", frzH: "Installment bonuses (Uzum Nasiya, Variant, Iman, Anor Bank) — become active automatically on the date", hist: "History", noh: "No activity yet", nofrz: "No frozen bonuses", k_earn: "Points for purchase", k_spend: "Spent on purchase", k_bonus: "Bonus", k_release: "Unfrozen", k_expire: "Expired", k_adjust: "Adjustment", k_import: "Moved from BILLZ", sale: "Purchase", contract: "Contract", byday: "By date", d_buy: "Purchase on credit", d_pay: "Payment", nodebt: "No active debt", left: "left",
   nolink: "First press /start in the bot and share your number.", err: "Open it with the «📱 Cabinet» button in the bot.", all: "All"}};
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -1093,7 +1096,7 @@ let exSale = 0;
 function exTag(t, x) {  // «🔁 Обмен» — кнопка внутри договора: QR в день обмена
   if (!D.exch) return "";
   const q = (D.exch.by || {})[x.s], on = q || (x.xl > 0 && D.exch.friday);
-  const txt = q ? (q.done ? t.ex_done : "📱 " + t.ex_open) : x.xt ? "🔁 " + t.ex_ct.replace("{l}", x.xl).replace("{t}", x.xt) + (x.xl ? (D.exch.friday ? " · " + t.ex_get : " · " + exDays(t)) : "") : "🔁 " + t.ex_none;
+  const txt = q ? (q.done ? t.ex_done : "📱 " + t.ex_open) : x.xe ? "🔁 " + t.ex_exp : x.xt ? "🔁 " + t.ex_ct.replace("{l}", x.xl).replace("{t}", x.xt) + (x.xl ? (x.xu ? " · " + t.ex_till.replace("{d}", x.xu.slice(0, 5)) : "") + (D.exch.friday ? " · " + t.ex_get : " · " + exDays(t)) : "") : "🔁 " + t.ex_none;
   return `<br><button class="tag xbtn ${on ? "xon" : "xoff"}" data-xs="${x.s}" data-xl="${x.xl}">${txt}${on ? " ›" : ""}</button>`;
 }
 function renderEx(t) {

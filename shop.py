@@ -1621,6 +1621,11 @@ def daily() -> None:
     except Exception:  # noqa: BLE001
         logging.exception("ERP: замороженные бонусы")
     try:
+        import exchanges
+        exchanges.reminders()  # срок обменов по договору (30 дней) — напомнить клиенту за 3 дня
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: напоминания об обменах")
+    try:
         import erp_clients
         erp_clients.debt_reminders()
     except Exception:  # noqa: BLE001
