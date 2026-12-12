@@ -8398,6 +8398,8 @@ function spendSheet(done) {
 function sellPay() {
   $("sh-title").textContent = "Оплата";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { cart.step = "details"; shopSell(); };
+  const nsSingle = !cart.mixed && cart.single && (shopS.pay_types.find(t => t.id === cart.single) || {}).kind === "nasiya";
+  if (snum(cart.spend) && (nsSingle || cartNasiya() || !shopS.me.perms.includes("points"))) cart.spend = 0;  // рассрочка / нет доступа — без баллов
   const types = shopS.pay_types.filter(t => t.active), need = Math.max(0, cartToPay() - snum(cart.spend));
   if (!cart.mixed) { cart.pays = cart.single ? {[cart.single]: need} : {}; }
   const paid = Object.values(cart.pays).reduce((a, v) => a + snum(v), 0), left = need - paid;
@@ -8406,7 +8408,8 @@ function sellPay() {
       ${snum(cart.spend) ? `<div class="hint" style="font-size:13px">ещё ${sm(cart.spend)} баллами</div>` : ""}</div>
     <div class="card row-btn" style="cursor:default"><span class="rt"><b>Смешанная оплата</b></span>
       <label class="sw"><input type="checkbox" id="sp-mixed" ${cart.mixed ? "checked" : ""}><span></span></label></div>
-    <div class="pay-tiles">${cart.client && cart.client.points ? `<button class="card pay-tile ${snum(cart.spend) ? "on" : ""}" id="sp-pts"><span class="pi">🎁</span><b>Оплатить баллами</b>
+    ${cartNasiya() ? `<div class="hint" style="font-size:12.5px;margin:0 4px 8px">❄︎ Рассрочка: баллы (2%) не начисляются, оплата баллами недоступна — только замороженный бонус.</div>` : ""}
+    <div class="pay-tiles">${cart.client && cart.client.points && shopS.me.perms.includes("points") && !cartNasiya() ? `<button class="card pay-tile ${snum(cart.spend) ? "on" : ""}" id="sp-pts"><span class="pi">🎁</span><b>Оплатить баллами</b>
       <div class="hint" style="font-size:11px">${snum(cart.spend) ? "−" + sm(cart.spend) + " из " + sm(cart.client.points) : "доступно " + sm(cart.client.points)}</div></button>` : ""}${types.map(t => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">
       <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
@@ -8462,7 +8465,7 @@ function cartBody() {
     discount_mode: cart.discount_mode, discount_value: snum(cart.discount_value), seller_id: +cart.seller_id || null,
     point_id: +cart.point_id || shopPoint || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
-    loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
+    loyalty_on: cart.loyalty_on && !cartNasiya(), loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
     bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", exch_n: cartNasiya() ? cart.exch_n || 0 : 0, bonus_got: cartNasiya() && !!cart.bonus_got, debt_due: cartKind("debt") ? cart.debt_due || "" : "", date: cart.sale_date || "", time: cart.sale_date ? cart.sale_time || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
     promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
