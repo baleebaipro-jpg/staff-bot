@@ -644,7 +644,7 @@ def api_client_debts(uid, data):
     if not as_client(uid):
         return jsonify(ok=False, items=[])
     trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None
-    return jsonify(ok=True, items=trial["debts"] if trial else erp.debts(uid))
+    return jsonify(ok=True, items=trial["debts"] if trial else erp.debts(uid) if core.client_billz() else [])
 
 
 @app.post("/api/client_purchases")
@@ -656,6 +656,8 @@ def api_client_purchases(uid, data):
     trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None
     if trial:
         return jsonify(ok=True, items=trial["items"])
+    if not core.client_billz():
+        return jsonify(ok=True, items=[])
     return jsonify(ok=True, **erp.client_purchases(uid))
 
 
@@ -748,7 +750,7 @@ def api_me(uid, data):
             billz = {"linked": True, "purchases": trial["purchases"], "balance": trial["points"], "debt": trial["debt"],
                      "synced": core.now().strftime(core.FMT), "erp_trial": True}
         else:
-            billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() else {}
+            billz = erp.sync_client(uid, force=bool(data.get("fresh"))) if erp.enabled() and core.client_billz() else {}
         cl = core.get_client(uid) or {}
         tier = trial["tier"] if trial and trial["tier"] in core.CLIENT_TIERS else core.tier_of(cl)
         birth = cl.get("birth_date")
@@ -758,7 +760,7 @@ def api_me(uid, data):
                          "ava_v": ava_version(uid), "lang": i18n.lang_of(cl.get("lang")),
                          "registered": cl.get("step") == "done",
                          "birth": f"{birth[8:10]}.{birth[5:7]}" if birth else None,
-                         "billz": dict(billz, enabled=bool(billz) or erp.enabled()),
+                         "billz": dict(billz, enabled=bool(billz) or (erp.enabled() and core.client_billz())),
                          "erp": ({"points": trial["points"], "frozen": trial["frozen"], "frozen_until": trial["frozen_until"]}
                                  if trial else shop.client_wallet_for_bot(uid)),
                          # «📢 Канал» — личная ссылка-заявка (как кнопка в боте клиентов)
@@ -925,7 +927,8 @@ def api_client_channel(uid, data):
     except Exception:  # noqa: BLE001 — не смогли проверить, продолжаем
         pass
     trial = _erp_trial(uid)  # XUPING Bonus «пробно из ERP» — покупки из RADI ERP
-    stats = {"purchases": trial["purchases"]} if trial else erp.sync_client(uid, True) if erp.enabled() else {}
+    stats = ({"purchases": trial["purchases"]} if trial else erp.sync_client(uid, True) if erp.enabled() and core.client_billz()
+             else {"purchases": core.erp_purchases(uid)})
     if float((stats or {}).get("purchases") or 0) < getattr(config, "CLIENT_CHANNEL_MIN_PURCHASES", 1):
         return jsonify(ok=False, status="no_purchase", msg=i18n.t(lang, "channel_no_purchase"))
     link = core.channel_link_get(uid, chat)

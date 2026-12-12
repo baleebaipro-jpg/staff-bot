@@ -2978,6 +2978,46 @@ def erp_trial_client(phone: str):
     return dict(r) if r else None
 
 
+def client_billz() -> bool:
+    """Ходит ли бот клиентов (XUPING Bonus) в BILLZ. config.CLIENT_BILLZ=False — нет: вход, регистрация, кабинет и
+    «спасибо за покупку» — без BILLZ (данные — из RADI ERP). Сотрудников / продажи из чата / копию продаж это не касается."""
+    return bool(getattr(config, "CLIENT_BILLZ", True))
+
+
+def erp_client(phone: str):
+    """Клиент RADI ERP по номеру (любой, не скрытый) — {id, name, birth} или None. Для входа в XUPING Bonus без BILLZ."""
+    import re
+    tail = re.sub(r"\D", "", str(phone or ""))[-9:]
+    if len(tail) < 9:
+        return None
+    try:
+        with db() as c:
+            r = c.execute("SELECT id, name, birth FROM shop_clients WHERE COALESCE(hidden, 0)=0 "
+                          "AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?) ORDER BY id LIMIT 1",
+                          ("%" + tail, "%" + tail)).fetchone()
+    except Exception:  # noqa: BLE001 — старая база без ERP
+        return None
+    return dict(r) if r else None
+
+
+def erp_purchases(uid: int) -> float:
+    """Сумма покупок клиента бота в RADI ERP (компания XUPING), возвраты — минусом. Для «📢 Канал» без BILLZ."""
+    cl = get_client(uid) or {}
+    e = erp_client(cl.get("phone"))
+    try:
+        with db() as c:
+            cid = e["id"] if e else (c.execute("SELECT id FROM shop_clients WHERE bot_uid=?", (uid,)).fetchone() or [None])[0]
+            if not cid:
+                return 0.0
+            import erp_testbot
+            r = c.execute("SELECT SUM(CASE WHEN status='return' THEN -1 ELSE 1 END * (amount - COALESCE(discount, 0))) "
+                          "FROM shop_sales WHERE client_id=? AND status IN ('ok', 'return') AND company_id=?",
+                          (cid, erp_testbot.XUPING_CO)).fetchone()
+    except Exception:  # noqa: BLE001
+        return 0.0
+    return float(r[0] or 0) if r else 0.0
+
+
 def client_allowed(uid: int) -> bool:
     """Можно ли этому человеку пользоваться клиентским ботом (закрытый вход)."""
     if not getattr(config, "CLIENT_INVITE_ONLY", False):
@@ -2987,12 +3027,15 @@ def client_allowed(uid: int) -> bool:
     cl = get_client(uid)
     if not cl:
         return False
-    if getattr(config, "CLIENT_ACCESS", "invite") != "billz":
+    access = getattr(config, "CLIENT_ACCESS", "invite")
+    if access not in ("billz", "erp"):
         return True
     if cl.get("billz_id") or uid in (flag_json("client_invited") or []):
-        return True  # клиент BILLZ или пущен по секретной ссылке /invite
+        return True  # уже пущенный клиент BILLZ или пущен по секретной ссылке /invite
     import re
     tail = re.sub(r"\D", "", str(cl.get("phone") or ""))[-9:]
+    if access == "erp":  # вход — только если номер есть в RADI ERP (BILLZ не спрашиваем)
+        return len(tail) == 9 and bool(erp_client(tail))
     if len(tail) == 9:
         with db() as c:
             r = c.execute("SELECT id FROM billz_clients WHERE phone_tail=? LIMIT 1", (tail,)).fetchone()
@@ -3011,7 +3054,7 @@ def mark_invited(uid: int) -> None:
 
 
 def blocked_clients_count() -> int:
-    """Сколько клиентов в боте сейчас без доступа (номера нет в BILLZ и не по ссылке)."""
+    """Сколько клиентов в боте сейчас без доступа (номера нет в базе — BILLZ или RADI ERP — и не по ссылке)."""
     with db() as c:
         ids = [r[0] for r in c.execute("SELECT user_id FROM clients")]
     return sum(1 for u in ids if not client_allowed(u))

@@ -140,7 +140,8 @@ CLIENT_CHANNEL_ID = -1001214388881  # Xuping (Bronza) OPTOM
 CLIENT_INVITE_ONLY = True
 # Кто может войти впервые: "billz" — только те, чей номер есть в базе клиентов BILLZ (бот просит номер и проверяет);
 # секретная ссылка /invite тоже пускает. "invite" — только по ссылке.
-CLIENT_ACCESS = "billz"
+CLIENT_ACCESS = "erp"  # вход в XUPING Bonus — номер есть в RADI ERP ("billz" — в BILLZ, как было раньше)
+CLIENT_BILLZ = False   # бот клиентов не ходит в BILLZ (всё из RADI ERP); True — как было раньше
 # «🥈 Стать Silver» — клиентам Bronza в мини-приложении и в боте: ссылка на бот подписки (пусто — блока нет)
 SILVER_UPGRADE_URL = "https://t.me/xupinguzbekistan_bot"
 SILVER_UPGRADE_SOON = True  # True — кнопка видна, но не работает: «Tez orada ⏳» (False — ведёт в бот подписки)
