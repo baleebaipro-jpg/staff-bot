@@ -1302,6 +1302,8 @@ def api_shop_clients(uid, data):
     if a == "repay":
         ok, msg = ec.repay(uid, data)
         return jsonify(ok=ok, msg=msg)
+    if a == "debt_card":
+        return jsonify(ec.debt_card(uid, int(data.get("sale_id") or 0)))
     if a == "due":
         ok, msg = ec.set_due(uid, int(data.get("sale_id") or 0), data.get("due") or "")
         return jsonify(ok=ok, msg=msg)
@@ -3801,6 +3803,13 @@ PAGE = r"""<!doctype html>
   .set-list .row-btn .rt span { color: var(--hint); font-weight: 500; }
   .set-back { border: 0; background: none; color: var(--ea, #a78bfa); font-weight: 700; font-size: 15px; padding: 4px 4px 12px; cursor: pointer; }
   .db-top { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .dd-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .dd-tiles > div { background: rgba(118,118,128,.1); border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .dd-tiles span { font-size: 13.5px; font-weight: 600; opacity: .75; } .dd-tiles b { font-size: 16px; }
+  .dd-empty { margin-top: 16px; border: 1.5px dashed var(--line); border-radius: 18px; padding: 70px 16px; text-align: center; display: flex; flex-direction: column; gap: 8px; }
+  .dd-empty b { font-size: 20px; } .dd-empty span { opacity: .6; font-size: 14px; }
+  .dd-kv { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: .5px solid var(--line); } .dd-kv:first-child { border-top: 0; }
+  .dd-kv span { opacity: .65; } .dd-kv b { text-align: right; }
   .db-fl { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 12px; }
   .db-fl button { border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 99px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
   .db-fl button.on { background: rgba(var(--ebr, 124,58,237),.12); border-color: var(--ea, #7c3aed); color: var(--ea, #7c3aed); }
@@ -9704,8 +9713,45 @@ function debtRow(d) {
 }
 function bindDebtRows(after) {
   document.querySelectorAll("[data-debt]").forEach(b => b.onclick = () => {
+    if (isDesk()) return debtDrawer(+b.dataset.debt, after);
     if (+b.dataset.left < 0.5) return toast("Этот долг уже погашен");
     debtActions({sale_id: +b.dataset.debt, left: +b.dataset.left, title: b.dataset.dn}, after); });
+}
+let debtDkTab = "hist";
+async function debtDrawer(sid, after) {  // окно долга справа (как в BILLZ): история погашений / детали долга, «Изменить» / «Погасить»
+  const el = dkPanel("dk-drawer", `<div class="empty">Загрузка…</div>`, "dk-drawer");
+  let d; try { d = await cpost({action: "debt_card", sale_id: sid}); } catch (e) { el.remove(); return toast(e.message); }
+  if (!document.body.contains(el)) return;
+  if (!d.ok) { el.remove(); return toast(d.msg); }
+  const title = d.name || d.phone || "Клиент", reload = () => { after && after(); debtDrawer(sid, after); };
+  const kv = (k, v) => v ? `<div class="dd-kv"><span>${k}</span><b>${v}</b></div>` : "";
+  const draw = () => { el.querySelector(".dk-in").innerHTML = `<div class="dk-dh"><div style="flex:1;min-width:0"><b style="font-size:26px">${esc(title)}</b>
+      <div class="hint" style="font-size:19px;font-weight:700">${sm(d.amount)} UZS до ${esc(d.due)}</div></div><button class="sh-icon" data-x>✕</button></div>
+    <div class="seg" style="margin:16px 0"><button data-ddt="hist" class="${debtDkTab === "hist" ? "on" : ""}">История погашений</button><button data-ddt="info" class="${debtDkTab === "info" ? "on" : ""}">Детали долга</button></div>
+    ${debtDkTab === "hist" ? `<div class="dd-tiles"><div><span>Сумма долга</span><b style="color:var(--ea, #7c3aed)">${sm(d.amount)} UZS</b></div>
+        <div><span>Сумма погашения</span><b style="color:var(--green)">${sm(d.paid)} UZS</b></div>
+        <div><span>Остаток долга</span><b style="color:${d.left > 0.5 ? "var(--red)" : "var(--green)"}">${sm(d.left)} UZS</b></div></div>
+      ${d.history.length ? `<table class="dk-tbl" style="margin-top:14px"><thead><tr><th>Дата</th><th class="r">Сумма</th><th>Чем</th><th>Принял</th></tr></thead><tbody>
+        ${d.history.map(h => `<tr style="cursor:default"><td style="white-space:nowrap">${h.date} <span class="hint">${h.time}</span>${h.note ? `<div class="hint" style="font-size:12px">📝 ${esc(h.note)}</div>` : ""}</td>
+          <td class="r" style="color:var(--green);font-weight:700">+${sm(h.amount)}</td><td>${esc(h.type)}</td><td>${esc(h.by)}</td></tr>`).join("")}</tbody></table>`
+        : `<div class="dd-empty"><b>История пуста</b><span>Клиент пока не погашал свой долг</span></div>`}`
+    : `<div class="card" style="padding:4px 16px">${kv("Клиент", esc(title))}${kv("Телефон", esc(d.phone || ""))}${kv("Чек", "№" + d.sale_id)}
+        ${kv("Дата продажи", d.date + (d.created_time ? " " + d.created_time : ""))}${kv("Сумма покупки", sm(d.sale_amount) + " UZS")}
+        ${kv("В долг", sm(d.amount) + " UZS")}${kv("Срок оплаты", esc(d.due) + (d.state === "overdue" ? ' <span style="color:var(--red)">· просрочен</span>' : ""))}
+        ${kv("Магазин", esc(d.point || ""))}${kv("Продавец", esc(d.seller))}${kv("Кассир", esc(d.cashier))}${kv("Комментарий", esc(d.note))}</div>`}
+    <div class="dk-btns">${d.can_edit ? `<button class="btn btn-soft" id="dd-edit">✏️ Изменить</button>` : ""}
+      ${d.can_pay && d.left > 0.5 ? `<button class="btn btn-main" id="dd-pay">💵 Погасить</button>` : d.left <= 0.5 ? `<button class="btn btn-soft" disabled>✅ Погашен</button>` : ""}</div>`;
+    el.querySelectorAll("[data-x]").forEach(b => b.onclick = () => el.remove());
+    el.querySelectorAll("[data-ddt]").forEach(b => b.onclick = () => { debtDkTab = b.dataset.ddt; draw(); });
+    if ($("dd-pay")) $("dd-pay").onclick = () => repaySheet({sale_id: d.sale_id, left: d.left, title}, reload);
+    if ($("dd-edit")) $("dd-edit").onclick = () => {
+      invSheet(`<h3>✏️ Срок оплаты долга</h3><div class="hint" style="margin:-6px 0 10px">${esc(title)} · №${d.sale_id}. Сумму долга меняет владелец в самой продаже.</div>
+        <div class="f-lbl">Клиент оплатит до</div><input type="date" id="dd-due" value="${esc(d.due_iso || "")}">${sheetBtns("Сохранить")}`);
+      $("is-cancel").onclick = invSheetClose;
+      $("is-ok").onclick = () => cpost({action: "due", sale_id: d.sale_id, due: $("dd-due").value}).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); reload(); } }).catch(e => toast(e.message));
+    };
+  };
+  draw();
 }
 function debtActions(d, after) {
   const canPay = shopS.me.perms.includes("debts");
