@@ -3188,9 +3188,9 @@ PAGE = r"""<!doctype html>
   .ds-t { flex: 1; } .ds-ch { color: var(--hint); font-size: 20px; line-height: 1; transition: transform .2s; }
   .ds-g.open .ds-ch { transform: rotate(90deg); } .ds-h.here .ds-t { color: var(--ea, #c4b5fd); }
   .ds-items { display: none; padding: 2px 0 6px; } .ds-g.open .ds-items { display: block; }
-  #erp-side .ds-items button[data-dk] { display: block; width: 100%; text-align: left; background: none; border: 0; color: rgba(var(--wr, 255,255,255),.82); font: inherit;
+  #erp-side .ds-items button[data-dk], #erp-side .ds-items button[data-xscan] { display: block; width: 100%; text-align: left; background: none; border: 0; color: rgba(var(--wr, 255,255,255),.82); font: inherit;
     font-size: 15px; padding: 9px 12px 9px 46px; border-radius: 10px; cursor: pointer; }
-  #erp-side button[data-dk]:hover { background: rgba(var(--wr, 255,255,255),.06); }
+  #erp-side button[data-dk]:hover, #erp-side button[data-xscan]:hover { background: rgba(var(--wr, 255,255,255),.06); }
   #erp-side button[data-dk].on { background: rgba(var(--ebr, 139,92,246),.32); color: var(--on-t, #fff); font-weight: 600; }
   .ds-me { display: flex; gap: 10px; align-items: center; padding: 14px 8px 4px; border-top: .5px solid rgba(var(--wr, 255,255,255),.08); cursor: pointer; }
   .ds-me b { display: block; font-size: 13.5px; } .ds-me span { font-size: 12px; color: var(--hint); }
@@ -3344,6 +3344,16 @@ PAGE = r"""<!doctype html>
   .nc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .nc-phone { display: flex; align-items: stretch; background: var(--card2); border-radius: 14px; overflow: hidden; flex: 1; }
   .nc-cc { display: flex; align-items: center; padding: 0 12px; font-weight: 600; white-space: nowrap; border-right: 1px solid var(--line); }
+  .nc-phone { position: relative; overflow: visible !important; }
+  .ph-fl { width: 21px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 6px; box-shadow: 0 0 0 .5px rgba(0,0,0,.25); flex: none; }
+  .nc-ccb { background: none; border: 0; border-right: 1px solid var(--line); color: inherit; font: inherit; font-weight: 600; font-size: 15px; cursor: pointer; gap: 2px; }
+  .nc-ccb .ph-fl { margin-right: 6px; } .nc-ar { opacity: .5; font-size: 12px; margin-left: 4px; }
+  .nc-ccm { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; min-width: 250px; background: var(--card, #fff); border-radius: 14px; padding: 6px;
+    box-shadow: 0 12px 36px rgba(0,0,0,.25); border: .5px solid var(--line); }
+  .nc-ccm button { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: 0; color: inherit; font: inherit; font-size: 15px;
+    padding: 11px 12px; border-radius: 10px; cursor: pointer; text-align: left; } .nc-ccm button .ph-fl { margin: 0; }
+  .nc-ccm button span { flex: 1; } .nc-ccm button b { opacity: .6; font-weight: 600; }
+  .nc-ccm button:hover, .nc-ccm button.on { background: rgba(var(--ebr, 139,92,246),.14); }
   select.nc-cc { width: auto !important; margin: 0 !important; border: 0 !important; border-right: 1px solid var(--line) !important; border-radius: 0 !important;
     background: none !important; color: inherit; font: inherit; font-weight: 600; font-size: 15px; padding: 0 8px 0 12px !important; cursor: pointer; flex: none; }
   .nc-phone input { border: 0 !important; background: none !important; box-shadow: none !important; font-size: 16px; }
@@ -3885,6 +3895,8 @@ PAGE = r"""<!doctype html>
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
   .cl-srch input { flex: 1; min-width: 0; }
+  .cl-srch .cl-newb { flex: none; width: auto; margin: 0; padding: 0 20px; height: 48px; white-space: nowrap; }
+  @media (max-width: 760px) { .cl-srch { flex-wrap: wrap; } .cl-srch .cl-newb { flex-basis: 100%; height: 46px; } }
   .cl-fbtn { position: relative; flex: none; width: 46px; height: 46px; border-radius: 14px; border: 0; display: grid; place-items: center;
     background: var(--card2, rgba(127,127,140,.12)); color: var(--text); }
   .cl-fbtn.on { background: var(--blue, #7c3aed); color: #fff; }
@@ -7850,7 +7862,7 @@ function erpSide() {
       ${grp("cart", "Товары", [it("catalog", "Каталог")])}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`), p.includes("delete") && it("deleted", "Удалённые")])}
-      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">🔁 Обмен по QR</button>`])}
+      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">Обмен по QR</button>`])}
       ${grp("chart", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
       ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы"), own && it("bximport", "Перенос из BILLZ")])}
     </div>
@@ -9068,9 +9080,10 @@ async function shopClients(more) {
   const my = ++cliSeq;
   const fl = cliFList();
   if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
-      <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button></div>
+      <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button>
+      ${can ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}</div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
-    <div id="cl-list"><div class="card empty">Загрузка…</div></div>${can ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="cl-new">＋ Новый клиент</button></div>` : ""}`;
+    <div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
   cliFacets = {managers: r.managers || [], companies: r.companies || [], shops: r.shops || []};
@@ -9159,7 +9172,15 @@ const PH_CC = [["uz", "🇺🇿", "998", 9, "Узбекистан"], ["kz", "�
 const phCC = p => { const d = String(p || "").replace(/\D/g, "");  // +7 6xx / 7xx — Казахстан, остальные +7 — Россия
   if (d.length === 11 && d[0] === "7") return /^7[67]/.test(d) ? "kz" : "ru";
   const x = PH_CC.find(c => c[2].length === 3 && d.length === 12 && d.startsWith(c[2])); return x ? x[0] : "uz"; };
-const phFlag = p => { const k = phCC(p); return k === "uz" ? "" : (PH_CC.find(c => c[0] === k) || [])[1] + " "; };
+/* флаги — картинками (на Windows флаги-эмодзи не показываются) */
+const PH_SVG = {
+  uz: '<rect width="30" height="20" fill="#fff"/><rect width="30" height="6.4" fill="#0099b5"/><rect y="13.6" width="30" height="6.4" fill="#1eb53a"/><rect y="6.1" width="30" height=".6" fill="#ce1126"/><rect y="13.3" width="30" height=".6" fill="#ce1126"/><circle cx="5.5" cy="3.2" r="2.2" fill="#fff"/><circle cx="6.4" cy="3.2" r="2" fill="#0099b5"/>',
+  kz: '<rect width="30" height="20" fill="#00afca"/><circle cx="15" cy="9" r="3.6" fill="#fec50c"/><path d="M9 14.5q6 3 12 0" stroke="#fec50c" stroke-width="1.2" fill="none"/><rect x="2" y="2" width="1.3" height="16" fill="#fec50c" opacity=".85"/>',
+  kg: '<rect width="30" height="20" fill="#e8112d"/><circle cx="15" cy="10" r="5.2" fill="#ffef00"/><circle cx="15" cy="10" r="2.9" fill="#e8112d"/><circle cx="15" cy="10" r="2.1" fill="#ffef00"/>',
+  tj: '<rect width="30" height="20" fill="#fff"/><rect width="30" height="5.7" fill="#cc0000"/><rect y="14.3" width="30" height="5.7" fill="#006600"/><path d="M12.5 11.2h5l-.6-2.4-1.9 1-1.9-1z" fill="#f8c300"/><circle cx="15" cy="7.4" r=".7" fill="#f8c300"/>',
+  ru: '<rect width="30" height="20" fill="#fff"/><rect y="6.67" width="30" height="6.67" fill="#0039a6"/><rect y="13.33" width="30" height="6.67" fill="#d52b1e"/>'};
+const phFlagImg = k => `<svg class="ph-fl" viewBox="0 0 30 20" width="21" height="14">${PH_SVG[k] || ""}</svg>`;
+const phFlag = p => { const k = phCC(p); return k === "uz" ? "" : phFlagImg(k); };
 function clientEdit(c, opt, f) {
   c = c || {id: null}; opt = opt || {}; cfOpen = true;
   const CC = k => PH_CC.find(x => x[0] === k) || PH_CC[0];
@@ -9178,7 +9199,7 @@ function clientEdit(c, opt, f) {
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹";
   const back = () => { cfOpen = false; if (opt.sale) { cart.step = "client"; sellClient(); } else renderShop(); window.scrollTo(0, 0); };
   head.onclick = back;
-  const ph = (id, v, k) => `<div class="nc-phone"><select class="nc-cc" id="${id}-cc" title="Страна">${PH_CC.map(x => `<option value="${x[0]}" ${x[0] === k ? "selected" : ""}>${x[1]} +${x[2]}</option>`).join("")}</select>
+  const ph = (id, v, k) => `<div class="nc-phone"><button type="button" class="nc-cc nc-ccb" id="${id}-cc" title="Страна">${phFlagImg(k)} +${CC(k)[2]} <span class="nc-ar">▾</span></button>
     <input id="${id}" inputmode="tel" value="${esc(fmt(v, k))}" placeholder="${CC(k)[3] === 10 ? "XXX XXX XX XX" : "(XX) XXX XX XX"}"></div>`;
   $("shop-body").innerHTML = `
     <div class="nc-cap">Основные</div>
@@ -9202,7 +9223,12 @@ function clientEdit(c, opt, f) {
     phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note") ? $("nc-note").value : f.note});
   ["nc-phone", "nc-phone2"].forEach(id => { const el = $(id), ck = id === "nc-phone" ? "cc" : "cc2"; if (!el) return;
     el.oninput = () => { const d = el.value.replace(/\D/g, "").slice(0, 12); el.value = fmt(d, f[ck]); };
-    $(id + "-cc").onchange = e => { read(); f[ck] = e.target.value; clientEdit(c, opt, f); setTimeout(() => $(id) && $(id).focus(), 50); }; });
+    $(id + "-cc").onclick = e => { e.preventDefault(); read(); const old = document.querySelector(".nc-ccm"); if (old) { old.remove(); return; }
+      const m = document.createElement("div"); m.className = "nc-ccm";
+      m.innerHTML = PH_CC.map(x => `<button type="button" data-ccp="${x[0]}" class="${x[0] === f[ck] ? "on" : ""}">${phFlagImg(x[0])}<span>${x[4]}</span><b>+${x[2]}</b></button>`).join("");
+      $(id + "-cc").parentNode.appendChild(m);
+      m.querySelectorAll("[data-ccp]").forEach(b => b.onclick = ev => { ev.preventDefault(); f[ck] = b.dataset.ccp; clientEdit(c, opt, f); setTimeout(() => $(id) && $(id).focus(), 50); });
+      setTimeout(() => document.addEventListener("click", function cl(ev) { if (!ev.target.closest(".nc-ccm, .nc-ccb")) { m.remove(); } document.removeEventListener("click", cl); }), 0); }; });
   if ($("nc-more")) $("nc-more").onclick = () => { read(); f.more = true; clientEdit(c, opt, f); setTimeout(() => $("nc-phone2").focus(), 50); };
   if ($("nc-rm")) $("nc-rm").onclick = () => { read(); f.more = false; f.phone2 = ""; clientEdit(c, opt, f); };
   document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { f.gender = f.gender === b.dataset.g ? "" : b.dataset.g;
