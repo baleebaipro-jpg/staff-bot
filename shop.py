@@ -471,7 +471,8 @@ def save_pay_type(tid, title, icon, kind, active=True):
                       (title, icon, kind, int(bool(active)), int(tid)))
         else:
             n = c.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM shop_pay_types").fetchone()[0]
-            c.execute("INSERT INTO shop_pay_types(title, icon, kind, sort) VALUES(?, ?, ?, ?)", (title, icon, kind, n))
+            c.execute("INSERT INTO shop_pay_types(title, icon, kind, sort, active) VALUES(?, ?, ?, ?, ?)",
+                      (title, icon, kind, n, int(bool(active))))
     return True, f"Тип оплаты «{title}» сохранён"
 
 
