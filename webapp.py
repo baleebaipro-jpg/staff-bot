@@ -3823,6 +3823,8 @@ PAGE = r"""<!doctype html>
   .cl-bd { display: inline-block; font-size: 11px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 99px; letter-spacing: .02em;
     vertical-align: 2px; white-space: nowrap; background: rgba(127,127,140,.14); color: var(--hint); }
   td .cl-bd { margin-left: 4px; }
+  .sd-tier { margin-right: 12px; font-size: 12px; padding: 6px 10px; vertical-align: 1px; } .sd-tier.can { cursor: pointer; }
+  .sd-tier.can:hover { filter: brightness(.95); box-shadow: 0 0 0 1.5px currentColor inset; }
   .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
   .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
   .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
@@ -8312,7 +8314,8 @@ function sellDetails() {
     <div class="card" style="text-align:center;padding:14px"><div class="hint" style="font-size:13px">Сумма покупки</div>
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
-    ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${phFlag(c.phone)}${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "", !!c)}
+    ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${phFlag(c.phone)}${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "",
+      c ? (c.tier_erp ? `<span class="cl-bd t-${c.tier_erp.key} sd-tier${shopS.me.role === "owner" ? " can" : ""}" id="sd-tier" title="${shopS.me.role === "owner" ? "Сменить статус" : "Статус клиента"}">${c.tier_erp.emoji} ${esc(c.tier_erp.title)}${shopS.me.role === "owner" ? " ▾" : ""}</span>` : "") + "Изменить ›" : "", !!c)}
     ${c && c.debt ? `<div class="card" id="sd-debt" style="border:1px solid rgba(255,69,58,.55);background:rgba(255,69,58,.12)">
       <div style="display:flex;gap:12px;align-items:flex-start"><span style="font-size:24px">⚠️</span><div style="flex:1">
       <b style="color:var(--red)">У клиента долг ${sm(c.debt.left)} UZS</b>
@@ -8332,6 +8335,9 @@ function sellDetails() {
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
     <div class="bottom-bar"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
   $("sd-client").onclick = clientSheet;
+  if ($("sd-tier")) $("sd-tier").onclick = e => { e.stopPropagation(); const k = cart.client;  // статус клиента: владелец меняет прямо здесь
+    if (shopS.me.role !== "owner" || !k || !k.id) return;
+    tierSheet({id: k.id, tier: k.tier_erp, tiers: k.tiers || []}, t => { k.tier_erp = (k.tiers || []).find(x => x.key === t) || k.tier_erp; shopSell(); }); };
   if ($("sd-repay")) $("sd-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt.left, title: c.name || c.phone}, async () => {
     try { const k = await api("/api/shop/client", {phone: c.phone}); cart.client = k; } catch (e) {}
     if (cart.step === "details") sellDetails(); });
@@ -9173,14 +9179,14 @@ function wheelDate(cur, cb) {
 let cfOpen = false;
 function clientForm(c) { clientEdit(c, {}); }
 const TIER_E = {bronza: "🥉", silver: "🥈", gold: "🥇"};
-function tierSheet(c) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
+function tierSheet(c, after) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
   invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
     ${c.tiers.map(t => `<button class="card row-btn" data-tr="${t.key}" style="padding:14px 16px !important">
       <span class="rt"><b style="font-size:15px">${t.emoji} ${esc(t.title)}</b></span>${t.key === c.tier.key ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
     <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
   $("is-cancel").onclick = invSheetClose;
   document.querySelectorAll("[data-tr]").forEach(b => b.onclick = () => { invSheetClose(); if (b.dataset.tr === c.tier.key) return;
-    cpost({action: "tier", id: c.id, tier: b.dataset.tr}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); });
+    cpost({action: "tier", id: c.id, tier: b.dataset.tr}).then(r => { toast(r.msg); if (r.ok) (after ? after(b.dataset.tr) : shopClient()); }).catch(e => toast(e.message)); });
 }
 function managerSheet(cur, onPick) {
   const list = (shopS.staff || []).filter(x => x.role && x.role !== "none");

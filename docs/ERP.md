@@ -764,3 +764,8 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 - Группы из BILLZ (`bx_cards.group_names`) раскладываются сами (`cf_apply`, только в пустые поля): `NN-NN` → Чей клиент,
   NASIYA → Тип оплаты, level / levek → удаляются. Остальные — владелец относит в Настройках («📥 Группы из BILLZ — куда отнести?»,
   flag `client_cf_map`), и они встают всем клиентам сразу.
+
+## Статус клиента в «Новой продаже» (декабрь 2026)
+
+- В строке «Клиент» — метка Bronza / Silver / Gold (`shop.find_client` → `tier_erp`, `tiers`; как в карточке клиента).
+  Владелец нажимает на метку → выбор статуса (`tierSheet(c, after)`, действие `tier`); остальные — только видят.
