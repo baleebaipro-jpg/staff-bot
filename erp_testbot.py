@@ -10,6 +10,7 @@
 import asyncio
 import html
 import logging
+import re
 import os
 import threading
 import time
@@ -221,6 +222,7 @@ def xp_send(cid: int, make) -> bool:
         text = make(lang)
         if not text:
             return False
+        text = re.sub(r"</?(b|i|code)>", "", text)  # outbox шлёт простым текстом — без значков <b>
         c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (uid, text))
     return True
 
