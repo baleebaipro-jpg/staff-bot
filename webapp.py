@@ -1293,7 +1293,7 @@ def api_shop_clients(uid, data):
         # решение владельца: статус меняется только по подписке на каналы Silver / Gold (subs.py), вручную в ERP — нет
         return jsonify(ok=False, msg="Статус меняется сам — по подписке на каналы Silver / Gold.")
     if a == "debt_stats":
-        return jsonify(ec.debt_stats(uid))
+        return jsonify(ec.debt_stats(uid, data.get("f") or None, data.get("q") or ""))
     if a == "debts":
         return jsonify(ec.debts(uid, data.get("filter") or "all", data.get("q") or "", data.get("offset") or 0, data.get("limit") or 300,
                                 data.get("f") or None))
@@ -9790,7 +9790,7 @@ async function shopDebts() {
   }
   const desk = isDesk(), canPay = shopS.me.perms.includes("debts");
   const [r, stt] = await Promise.all([cpost({action: "debts", filter: debtFlt, q: debtQ, offset: debtPage * debtPer, limit: debtPer, f: debtF}),
-    desk ? cpost({action: "debt_stats"}).catch(() => null) : null]).catch(e => { toast(e.message); return []; });
+    desk ? cpost({action: "debt_stats", f: debtF, q: debtQ}).catch(() => null) : null]).catch(e => { toast(e.message); return []; });
   if (!r || shopSub !== "debts" || debtTab !== "debts") return;
   const pages = Math.max(1, Math.ceil(r.n / debtPer));
   if (debtPage >= pages && debtPage) { debtPage = pages - 1; return shopDebts(); }
@@ -9853,7 +9853,7 @@ async function shopDebts() {
 /* --- статистика долгов (как в BILLZ): суммы и количество; нажатие на строку — список с этим фильтром --- */
 async function shopDebtStats() {
   $("shop-body").innerHTML = `<div class="card empty">Считаю…</div>`;
-  let r; try { r = await cpost({action: "debt_stats"}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  let r; try { r = await cpost({action: "debt_stats", f: debtF, q: debtQ}); } catch (e) { $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (shopSub !== "debt-stats") return;
   const n = (v, one, few, many) => { const a = Math.abs(v) % 100, b = a % 10; return `${v} ${a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many}`; };
   const row = (t, v, f, color) => `<${f ? "button" : "div"} class="dst-r" ${f ? `data-dsf="${f}"` : ""}><span>${t}</span><b style="${color ? "color:" + color : ""}">${v}</b></${f ? "button" : "div"}>`;

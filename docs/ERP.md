@@ -791,3 +791,4 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 📅 Срок (оплата в ближайшие 7 дней / без срока), 💰 Сумма долга от–до; «✕ Сбросить». JS `debtF`, `debtFChips`, `debtFPick`;
 сервер `erp_clients.debts(..., f)` → `_debt_f_ok` (`/api/shop/clients` action `debts`, поле `f`). Работают вместе с «Все / Просроченные / …» и поиском.
 Новая продажа на компьютере (две колонки): «Отложить / Перейти к оплате» тоже закреплены внизу (`.sell2 #sell-r > .bottom-bar.dk-stick`).
+Цифры справа (статистика долгов) считаются по тем же фильтрам и поиску: `debt_stats(uid, f, q)` → `_debt_narrow` (общий с `debts`).
