@@ -122,7 +122,7 @@ def debt_reminders() -> None:
                                             + ("" if core.flag_json("billz_debt_remind") else " AND billz_order IS NULL"))]  # долги из BILLZ — без напоминаний, пока владелец не включит
         paid = _paid_map(c)
         cls = {r["id"]: dict(r) for r in c.execute("SELECT id, name, phone FROM shop_clients")}
-    groups, late = {}, []
+    groups, xgroups, late = {}, {}, []
     for s in sales:
         d = _debt_row(s, paid, {})
         if d["state"] == "paid":
@@ -133,6 +133,8 @@ def debt_reminders() -> None:
             continue
         if days in REMIND_DAYS and s.get("company_id") == erp_testbot.radi_co():  # тестовый бот — только долги RADI
             groups.setdefault((s["client_id"], days), []).append(d)
+        elif days in REMIND_DAYS and s.get("company_id") == erp_testbot.XUPING_CO:  # долги XUPING — в XUPING Bonus
+            xgroups.setdefault((s["client_id"], days), []).append(d)
         if days in (-1, -5):
             late.append((s, d, -days))
     msgs = []
@@ -140,6 +142,13 @@ def debt_reminders() -> None:
         msgs += erp_testbot.debt_remind_texts(cid, rows, days)
     if msgs:
         erp_testbot._send_bg(msgs)
+    T = erp_testbot.T
+    for (cid, days), rows in xgroups.items():
+        try:
+            erp_testbot.xp_send(cid, lambda lang, rows=rows, days=days: T[lang]["rem"][days] + "\n\n" + "\n".join(
+                T[lang]["rem_row"].format(id=r["sale_id"], date=r["date"], left=erp_testbot._money(r["left"], lang), due=r["due"]) for r in rows))
+        except Exception:  # noqa: BLE001
+            logging.exception("XUPING Bonus: напоминание о долге")
     if late:
         lines = []
         with core.db() as c:

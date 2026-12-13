@@ -191,6 +191,40 @@ def mark_new(cid: int, co: int) -> None:
             c.execute("UPDATE shop_clients SET erp_trial=2 WHERE id=? AND COALESCE(erp_trial, 0)=0", (cid,))
 
 
+def xp_bot_uid(cid: int):
+    """Клиент ERP в настоящем XUPING Bonus (без пробного режима): привязка bot_uid или номер. None — в боте нет."""
+    import shop
+    with core.db() as c:
+        r = c.execute("SELECT phone, phone2, bot_uid FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        if not r:
+            return None
+        if r["bot_uid"] and c.execute("SELECT 1 FROM clients WHERE user_id=?", (r["bot_uid"],)).fetchone():
+            return r["bot_uid"]
+        for p in (r["phone"], r["phone2"]):
+            t = shop._tail(p)
+            if len(t) >= 9:
+                x = c.execute("SELECT user_id FROM clients WHERE phone LIKE ? ORDER BY user_id LIMIT 1", ("%" + t,)).fetchone()
+                if x:
+                    return x[0]
+    return None
+
+
+def xp_send(cid: int, make) -> bool:
+    """Сообщение клиенту компании XUPING в бот XUPING Bonus (outbox, via=client). make(lang) → текст (uz / ru)."""
+    uid = xp_bot_uid(cid)
+    if not uid:
+        return False
+    with core.db() as c:
+        r = c.execute("SELECT lang FROM clients WHERE user_id=?", (uid,)).fetchone()
+        lang = (r["lang"] if r else "") or "uz"
+        lang = lang if lang in T else ("ru" if lang == "en" else "uz")
+        text = make(lang)
+        if not text:
+            return False
+        c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (uid, text))
+    return True
+
+
 def trial_bot_uid(cid: int, manual_only: bool = False):
     """Кому в XUPING Bonus писать по клиенту ERP с пробным режимом: привязка bot_uid или номер из бота. None — пробно выключено.
     manual_only — только включённым вручную (erp_trial=1): «спасибо за покупку» из ERP."""
@@ -293,9 +327,9 @@ def open_debts(cid: int, co: int = None) -> list:
     return [d for d in (erp_clients._debt_row(r, paid, {}) for r in rows) if d["state"] != "paid"]
 
 
-def debt_block(cid: int, lang: str) -> str:
+def debt_block(cid: int, lang: str, co: int = None) -> str:
     """«Общий долг» и по каждой покупке: сколько осталось (из скольких), срок."""
-    t, ds = T[lang], open_debts(cid)
+    t, ds = T[lang], open_debts(cid, co)
     if not ds:
         return ""
     lines = [t["debt_all"].format(sum=_money(sum(d["left"] for d in ds), lang))]
@@ -443,7 +477,14 @@ def repay_texts(cid: int, amount: float) -> list:
 
 
 def notify_repay(cid: int, amount: float, co: int = None) -> None:
-    """Из erp_clients.repay: клиенту в тестовый бот — оплата принята, остаток долга (только долг компании RADI)."""
+    """Из erp_clients.repay: клиенту — оплата принята, остаток долга. Долг XUPING — в XUPING Bonus; RADI — в тестовый бот."""
+    if co == XUPING_CO:
+        t = lambda lang: T[lang]["pay_ok"].format(sum=_money(amount, lang)) + "\n\n" + (debt_block(cid, lang, XUPING_CO) or T[lang]["pay_done"])
+        try:
+            xp_send(cid, t)
+        except Exception:  # noqa: BLE001 — погашение уже сохранено
+            logging.exception("XUPING Bonus: сообщение о погашении")
+        return
     if co is not None and co != radi_co():
         return
     try:
