@@ -541,6 +541,12 @@ def find_client(phone: str) -> dict:
         import erp_clients
         ln = erp_clients.last_note(r["id"])  # последняя заметка — кассир видит при продаже
         res["last_note"] = {"text": ln["text"], "date": ln["date"], "by": ln["by"]} if ln else None
+        try:  # статус Bronza / Silver / Gold — как в карточке клиента (кассир видит в новой продаже, владелец меняет)
+            with core.db() as c:
+                res["tier_erp"] = erp_clients.tier_info(erp_clients._tier_of(r, *erp_clients._tier_maps(c)))
+            res["tiers"] = [erp_clients.tier_info(k) for k in config.CLIENT_TIERS]
+        except Exception:  # noqa: BLE001
+            logging.exception("ERP: статус клиента")
     else:
         res["points"], res["frozen"], res["frozen_until"] = 0, 0, None
     return res
