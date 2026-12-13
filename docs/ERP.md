@@ -769,3 +769,5 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 
 - В строке «Клиент» — метка Bronza / Silver / Gold (`shop.find_client` → `tier_erp`, `tiers`; как в карточке клиента).
   Владелец нажимает на метку → выбор статуса (`tierSheet(c, after)`, действие `tier`); остальные — только видят.
+- (позже) Решение владельца: статус в ERP вручную **не меняется** — только по подписке на каналы Silver / Gold (`subs.py`).
+  В новой продаже и в карточке клиента — только показ; действие `tier` в `/api/shop/clients` отвечает отказом.
