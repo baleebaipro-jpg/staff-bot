@@ -50,6 +50,15 @@ if (!gotLock) {
 
     Menu.setApplicationMenu(null); // без меню File/Edit/View — чистое окно
 
+    // Правая кнопка мыши: «Копировать» выделенный текст, в полях — «Вырезать / Вставить».
+    win.webContents.on("context-menu", (e, p) => {
+      const items = [];
+      if (p.isEditable) items.push({ label: "Вырезать", role: "cut", enabled: p.editFlags.canCut });
+      if (p.selectionText && p.selectionText.trim() || p.isEditable) items.push({ label: "Копировать", role: "copy", enabled: p.editFlags.canCopy });
+      if (p.isEditable) items.push({ label: "Вставить", role: "paste", enabled: p.editFlags.canPaste }, { type: "separator" }, { label: "Выделить всё", role: "selectAll" });
+      if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+    });
+
     // Переходы на чужой хост (t.me и т.п.) — наружу, внутри кабинета не открываем.
     win.webContents.on("will-navigate", (e, url) => {
       if (!isOurHost(url)) { e.preventDefault(); openExternal(url); }

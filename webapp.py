@@ -3117,9 +3117,12 @@ PAGE = r"""<!doctype html>
   html.app body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   html.app input, html.app textarea { -webkit-user-select: text; user-select: text; }
   /* на компьютере в ERP текст выделяется и копируется мышкой (имя, телефон, договор, заметки, таблицы); кнопки и меню — нет */
-  html.app body.erp-desk { -webkit-user-select: text; user-select: text; }
-  html.app body.erp-desk button, html.app body.erp-desk .seg, html.app body.erp-desk #erp-side, html.app body.erp-desk .ds-g { -webkit-user-select: none; user-select: none; }
-  html.app body.erp-desk .tbl td, html.app body.erp-desk .tbl th, html.app body.erp-desk .sale, html.app body.erp-desk .tx, html.app body.erp-desk .ch-det { -webkit-user-select: text; user-select: text; }
+  /* RADI ERP (компьютер, Windows, телефон): выделенный текст копируется (Ctrl+C, правая кнопка, долгое нажатие); кнопки и меню — нет */
+  html.app body.erp-ui { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  html.app body.erp-ui button, html.app body.erp-ui .seg, html.app body.erp-ui #erp-side, html.app body.erp-ui .ds-g, html.app body.erp-ui .tabbar,
+  html.app body.erp-ui .pay-tile, html.app body.erp-ui .chips { -webkit-user-select: none; user-select: none; }
+  html.app body.erp-ui button .rt span, html.app body.erp-ui .tbl td, html.app body.erp-ui .tbl th, html.app body.erp-ui .sale, html.app body.erp-ui .tx,
+  html.app body.erp-ui .ch-det { -webkit-user-select: text; user-select: text; }
   .app-only { display: none; }
   html.app .app-only { display: block; }
   /* нижнее меню */
@@ -4805,8 +4808,9 @@ if (IS_APP) {
   document.documentElement.classList.add("app");
   window.appBack = () => radiBack() || (APP === "team" ? (xfGo("/?app=erp", true), true) : false);  // RADI Team из ERP: «назад» — в кассу
   if (appOutdated()) setTimeout(appUpdatePrompt, 1500);  // кнопка «Назад» Android: true — обработали, false — свернуть приложение
-  document.addEventListener("contextmenu", e => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
-  document.addEventListener("copy", e => { if (!/INPUT|TEXTAREA/.test((e.target || {}).tagName || "")) e.preventDefault(); });
+  const erpCopy = () => ERP_APP || document.body.classList.contains("erp-ui");  // в RADI ERP копировать можно
+  document.addEventListener("contextmenu", e => { if (!erpCopy() && !/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
+  document.addEventListener("copy", e => { if (!erpCopy() && !/INPUT|TEXTAREA/.test((e.target || {}).tagName || "")) e.preventDefault(); });
 }
 tg.ready(); tg.expand();
 try { tg.setHeaderColor("#0d0e1c"); tg.setBackgroundColor("#0d0e1c"); } catch (e) {}
