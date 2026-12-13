@@ -799,3 +799,11 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 погашений: дата, сумма, чем, кто принял) и «Детали долга» (клиент, телефон, чек, дата продажи, сумма покупки, в долг, срок, магазин,
 продавец, кассир, комментарий). Внизу «✏️ Изменить» (срок оплаты; сумму долга владелец меняет в самой продаже) и «💵 Погасить».
 Сервер: `erp_clients.debt_card(uid, sale_id)` — `/api/shop/clients` action `debt_card`. Телефон — как раньше (лист `debtActions`).
+
+## Долги XUPING — сообщения клиенту в XUPING Bonus
+
+Погашение (частичное / полное) долга компании XUPING → клиенту в **XUPING Bonus** (`outbox`, via=client): «✅ Оплата принята: …» +
+общий остаток по покупкам или «🎉 Долг полностью погашен!» (`erp_testbot.notify_repay` → `xp_send`). Напоминания о сроке
+(за 3 дня, за 1 день, в день срока, через 5 дней) по долгам XUPING — туда же (`erp_clients.debt_reminders`, `xgroups`).
+Кому: `erp_testbot.xp_bot_uid` — `shop_clients.bot_uid` или номер из бота (без пробного режима); язык — `clients.lang` (uz / ru).
+Долги RADI — как раньше, в тестовый бот. Долги из BILLZ без напоминаний, пока не включён flag `billz_debt_remind`.
