@@ -1565,6 +1565,15 @@ def api_shop_settings(uid, data):
         ok, msg = True, "💱 Курсы сохранены"
     elif act == "point":
         ok, msg = shop.save_point(data.get("id"), data.get("title"), data.get("address"), data.get("active", True))
+    elif act == "pay_types":  # Настройки → «💳 Типы оплаты»: все строки одной кнопкой «Сохранить»
+        items = [x for x in (data.get("items") or []) if isinstance(x, dict)]
+        bad = [x for x in items if not str(x.get("title") or "").strip()]
+        if bad:
+            ok, msg = False, "У каждого типа оплаты должно быть название."
+        else:
+            for x in items:
+                shop.save_pay_type(x.get("id"), x.get("title"), x.get("icon"), x.get("kind"), x.get("active", True))
+            ok, msg = True, f"✅ Типы оплаты сохранены ({len(items)})"
     elif act == "pay_type":
         ok, msg = shop.save_pay_type(data.get("id"), data.get("title"), data.get("icon"), data.get("kind"), data.get("active", True))
     elif act == "company":
@@ -3918,6 +3927,10 @@ PAGE = r"""<!doctype html>
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
   .cl-srch input { flex: 1; min-width: 0; }
+  .pt-row { display: grid; grid-template-columns: 52px 1fr minmax(200px, 300px) auto; gap: 8px; align-items: center; padding: 6px 0; border-top: .5px solid var(--line); }
+  .pt-row:first-child { border-top: 0; } .pt-row input, .pt-row select { margin: 0 !important; } .pt-row .pt-ic { text-align: center; padding: 0 !important; height: 44px; border-radius: 12px; }
+  .pt-row.off .pt-tt, .pt-row.off .pt-ic, .pt-row.off .pt-k { opacity: .5; }
+  @media (max-width: 760px) { .pt-row { grid-template-columns: 46px 1fr auto; } .pt-row .pt-k { grid-column: 1 / -1; grid-row: 2; } }
   .cfu { padding: 10px 0; border-top: .5px solid var(--line); } .cfu:first-of-type { border-top: 0; }
   .cfu-b { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .cfu-b .btn { width: auto; margin: 0; }
   .cf-vals { display: flex; flex-wrap: wrap; gap: 6px; } .cf-v { display: inline-flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px; border-radius: 10px;
@@ -7603,6 +7616,7 @@ function erpRestoreView() {
   if (shopSub === "client" && !shopCid) shopSub = null;
 }
 function renderShop() {
+  if (shopSub !== "set" || setSec !== "money") ptGuard = null;
   erpSaveView();
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
   const scr = document.body.dataset.stab + ":" + (shopSub === "client" ? shopCid : "") + ":" + (shopTab === "sell" ? cart.step : "") + ":" + (shopTab === "catalog" && catEdit ? catEdit.id : "") + ":" + (shopSub === "set" ? setSec || "" : "") + ":" + (shopTab === "list" && !isDesk() ? shopOpenTx || "" : "");
@@ -7628,9 +7642,9 @@ function renderShop() {
   if (shopTab === "catalog") return catEdit ? catEditPage() : shopCatalog();
   return shopMenu();
 }
-document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => {
+document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => leaveOk(() => {
   shopTab = b.dataset.snav; shopSub = null; setSec = null; cfOpen = false; if (!isDesk()) shopOpenTx = null; catEdit = null; if (cart.step === "client") cart.step = "details"; shopGo();
-});
+}));
 function sourceSwitch(id) {
   if (!shopS.owner_view || !shopS.billz_on) return "";
   return `<div class="seg" id="${id}" style="margin-bottom:10px"><button data-src="erp" class="${shopS.source === "erp" ? "on" : ""}">🧾 Наш учёт</button>
@@ -8928,7 +8942,10 @@ function shopMenu() {
 }
 function backToMenu() { const h = $("sh-head-btn"); h.style.visibility = "visible"; h.textContent = "‹"; h.onclick = menuBack; }
 /* «Назад» внутри меню: раздел настроек → список настроек; компания → откуда пришли; статистика долгов → долги; клиент → список */
-function menuBack() {
+let ptGuard = null;  // Настройки → «💳 Типы оплаты»: есть несохранённое — спросить при уходе
+function leaveOk(go) { const g = ptGuard; if (!g) return go(); g(go); }
+function menuBack() { leaveOk(menuBackGo); }
+function menuBackGo() {
   if (shopSub === "set" && setSec) setSec = null;
   else if (shopSub === "company" && shopSubPrev === "set") { shopSub = "set"; shopSubPrev = null; }
   else { const back = {company: "companies", "debt-stats": "debts"}[shopSub];
@@ -10154,6 +10171,7 @@ function tagSettings(back) {
 function shopSettings() {
   const S = shopS, st = S.settings, me = S.me, P = me.perms, own = me.role === "owner", set = P.includes("settings");
   const coT = ((S.companies || []).find(x => x.id === S.company) || {}).title || "";
+  ptGuard = null;
   if (setSec && !SET_SECS[setSec]) setSec = null;
   if (setSec !== "tags") tagEd = null;
   if (setSec && !["profile", "ui"].includes(setSec) && !set) setSec = null;
@@ -10200,12 +10218,10 @@ function shopSettings() {
       <div class="two"><div><div class="f-lbl" style="margin-top:0">1 USD =</div><input id="fx-usd" inputmode="decimal" value="${(S.fx || {}).USD || ""}"></div>
         <div><div class="f-lbl" style="margin-top:0">1 CNY =</div><input id="fx-cny" inputmode="decimal" value="${(S.fx || {}).CNY || ""}"></div></div>
       <button class="btn btn-main" style="width:100%;margin-top:10px" id="fx-save">Сохранить курсы</button></div>
-    <div class="card"><h3>💳 Типы оплаты</h3>
-      ${S.pay_types.map(t => `<div class="st-row"><div style="display:grid;grid-template-columns:56px 1fr;gap:6px"><input data-ticon="${t.id}" value="${esc(t.icon)}" style="margin:0;text-align:center"><input data-ttitle="${t.id}" value="${esc(t.title)}" style="margin:0"></div>
-        <select data-tkind="${t.id}" style="margin:6px 0 0">${opt(Object.entries(S.pay_kinds), t.kind)}</select>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" data-tact="${t.id}" ${t.active ? "checked" : ""}>включён</label>
-        <button class="btn btn-soft btn-sm" data-tsave="${t.id}">Сохранить</button></div></div>`).join("")}
-      <div style="display:grid;grid-template-columns:56px 1fr auto;gap:6px;margin-top:8px"><input id="nt-icon" value="💳" style="margin:0;text-align:center"><input id="nt-title" placeholder="Новый тип оплаты" style="margin:0"><button class="btn btn-main" id="nt-add">＋</button></div></div>`;
+    <div class="card"><h3>💳 Типы оплаты</h3><div class="hint" style="font-size:12.5px;margin:-4px 0 10px">Название · вид · включён. Удалять нельзя (на них старые продажи) — ненужный просто выключите.</div>
+      <div id="pt-list"></div>
+      <button class="btn btn-soft" style="width:100%;margin-top:10px" id="pt-add">＋ Добавить тип оплаты</button></div>
+    <div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="pt-save">Сохранить</button></div>`;
   if (setSec === "loyalty") h = `<div class="card"><h3>🎁 Баллы лояльности</h3>
       <div class="two"><div><div class="f-lbl" style="margin-top:0">% по умолчанию</div><input id="ss-pct" inputmode="decimal" value="${st.loyalty_pct}"></div>
         <div><div class="f-lbl" style="margin-top:0">Оплата баллами до, %</div><input id="ss-lim" inputmode="decimal" value="${st.spend_limit_pct}"></div></div>
@@ -10232,13 +10248,35 @@ function shopSettings() {
   if ($("fx-save")) $("fx-save").onclick = () => post({action: "fx", USD: $("fx-usd").value, CNY: $("fx-cny").value});
   if ($("ss-save")) $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
     loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked});
-  document.querySelectorAll("[data-tsave]").forEach(b => b.onclick = () => { const i = b.dataset.tsave;
-    post({action: "pay_type", id: +i, title: document.querySelector(`[data-ttitle="${i}"]`).value, icon: document.querySelector(`[data-ticon="${i}"]`).value,
-      kind: document.querySelector(`[data-tkind="${i}"]`).value, active: document.querySelector(`[data-tact="${i}"]`).checked}); });
+  if ($("pt-list")) {  // «💳 Типы оплаты»: одна таблица, «＋ Добавить», одна кнопка «Сохранить»
+    const KIND = {normal: "Обычная", nasiya: "❄︎ Рассрочка (замороженный бонус)", debt: "📝 В долг"};
+    const pt = S.pay_types.map(t => ({id: t.id, icon: t.icon || "💳", title: t.title, kind: t.kind, active: !!t.active}));
+    const orig = JSON.stringify(pt); let dirty = false;
+    const read = () => document.querySelectorAll("[data-pti]").forEach(r => { const x = pt[+r.dataset.pti];
+      x.icon = r.querySelector(".pt-ic").value.trim() || "💳"; x.title = r.querySelector(".pt-tt").value; x.kind = r.querySelector(".pt-k").value; x.active = r.querySelector(".pt-a").checked; });
+    const draw = () => { $("pt-list").innerHTML = pt.map((t, i) => `<div class="pt-row${t.active ? "" : " off"}" data-pti="${i}">
+        <input class="pt-ic" value="${esc(t.icon)}" maxlength="8"><input class="pt-tt" value="${esc(t.title)}" placeholder="Название, например Click" maxlength="40">
+        <select class="pt-k">${Object.entries(KIND).map(([k, n]) => `<option value="${k}" ${k === t.kind ? "selected" : ""}>${n}</option>`).join("")}</select>
+        <label class="sw" title="включён"><input type="checkbox" class="pt-a" ${t.active ? "checked" : ""}><span></span></label></div>`).join("");
+      $("pt-list").querySelectorAll("input, select").forEach(el => el.oninput = el.onchange = () => { read(); dirty = JSON.stringify(pt) !== orig;
+        el.closest(".pt-row").classList.toggle("off", !el.closest(".pt-row").querySelector(".pt-a").checked); }); };
+    draw();
+    $("pt-add").onclick = () => { read(); pt.push({id: null, icon: "💳", title: "", kind: "normal", active: true}); dirty = true; draw();
+      const l = [...document.querySelectorAll(".pt-tt")].pop(); if (l) l.focus(); };
+    const save = () => { read();
+      const list = pt.filter(t => t.id || t.title.trim());
+      if (list.some(t => !t.title.trim())) return Promise.resolve(toast("У каждого типа оплаты должно быть название"));
+      $("pt-save").disabled = true;
+      return api("/api/shop/settings", {action: "pay_types", items: list}).then(r => { $("pt-save").disabled = false; toast(r.msg); if (r.ok) { dirty = false; loadShop(); } })
+        .catch(e => { $("pt-save").disabled = false; toast(e.message); }); };
+    $("pt-save").onclick = save;
+    ptGuard = go => { if (!dirty) { ptGuard = null; return go(); }
+      tg.showConfirm("Сохранить изменения в типах оплаты?", ok => { if (!ok) { ptGuard = null; return go(); }
+        save().then(() => { if (!dirty) { ptGuard = null; go(); } }); }); };
+  }
   const promoPost = body => api("/api/shop/promo", body).then(r => { toast(r.msg); if (r.ok) loadShop(); }).catch(e => toast(e.message));
   if ($("np-add")) $("np-add").onclick = () => promoPost({code: $("np-code").value, value: $("np-val").value, mode: $("np-mode").value, max_uses: $("np-max").value, until: $("np-until").value});
   document.querySelectorAll("[data-prdel]").forEach(b => b.onclick = () => tg.showConfirm("Удалить промокод?", ok => ok && promoPost({id: +b.dataset.prdel, delete: true})));
-  if ($("nt-add")) $("nt-add").onclick = () => post({action: "pay_type", title: $("nt-title").value, icon: $("nt-icon").value, kind: "normal"});
 }
 const SOON = "💰 Раздел «Инвестиции» скоро появится ⏳";
 $("go-shop").onclick = () => { show("shop"); loadShop(); };
