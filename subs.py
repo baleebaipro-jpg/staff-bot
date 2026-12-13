@@ -98,7 +98,8 @@ async def _in_channel(bot, chat_id, uid) -> bool:
         m = await bot.get_chat_member(chat_id, uid)
     except TelegramError:
         return False
-    return m.status in ("member", "administrator", "creator") or (m.status == "restricted" and getattr(m, "is_member", False))
+    # админы канала (руководитель, сотрудники, бот подписки) — не подписчики: статус им не даём
+    return m.status == "member" or (m.status == "restricted" and getattr(m, "is_member", False))
 
 
 async def recompute(bot, uid: int, why: str) -> str:
@@ -124,8 +125,11 @@ async def on_update(update: Update, context) -> None:
         user = cm.new_chat_member.user
         if user.is_bot:
             return
-        was = cm.old_chat_member.status in ("member", "administrator", "creator", "restricted")
-        now = cm.new_chat_member.status in ("member", "administrator", "creator", "restricted")
+        admin = ("administrator", "creator")
+        if cm.new_chat_member.status in admin or cm.old_chat_member.status in admin:
+            return  # админы канала — не подписчики
+        was = cm.old_chat_member.status in ("member", "restricted")
+        now = cm.new_chat_member.status in ("member", "restricted")
         if was == now:
             return
         tier = _tier_of_chat(chat.id)
@@ -139,6 +143,8 @@ async def sync_loop(bot) -> None:
     """Один раз по каждому каналу: кто уже в нём сидит — повысить статус (не понижаем).
     Telegram не отдаёт список подписчиков канала, поэтому проверяем всех клиентов XUPING Bonus по одному."""
     await asyncio.sleep(30)
+    if core.flag_once("subs_admin_fix_v1"):
+        await _undo_admins(bot)
     while True:
         try:
             done = core.flag_json("sub_synced") or {}
@@ -161,6 +167,41 @@ async def sync_loop(bot) -> None:
         except Exception:  # noqa: BLE001
             logging.exception("Подписка: подгонка")
         await asyncio.sleep(600)  # новый канал (например, Gold найден позже) — подгоним в следующий круг
+
+
+async def _undo_admins(bot) -> None:
+    """Один раз: первая подгонка считала админов канала подписчиками — вернуть им статус без сообщения."""
+    with core.db() as c:
+        rows = c.execute("SELECT id, uid, tier, why FROM subs_log WHERE why LIKE 'уже в канале%'").fetchall()
+    ch = channels()
+    for r in rows:
+        chat_id = ch.get(r["tier"])
+        try:
+            m = await bot.get_chat_member(chat_id, r["uid"]) if chat_id else None
+        except TelegramError:
+            m = None
+        if not m or m.status not in ("administrator", "creator"):
+            continue
+        tier = "bronza"
+        for t in ("gold", "silver"):
+            if t in ch and await _in_channel(bot, ch[t], r["uid"]):
+                tier = t
+                break
+        cl = core.get_client(r["uid"]) or {}
+        tail = re.sub(r"\D", "", str(cl.get("phone") or ""))[-9:]
+        with core.db() as c:  # тихо, без сообщения клиенту
+            c.execute("UPDATE clients SET tier=? WHERE user_id=?", (tier, r["uid"]))
+            if cl.get("billz_id"):
+                c.execute("UPDATE store_tiers SET tier=? WHERE billz_id=?", (tier, cl["billz_id"]))
+            c.execute("INSERT INTO subs_log(uid, tier, why, at) VALUES(?, ?, ?, ?)",
+                      (r["uid"], tier, "админ канала — возврат", core.now().strftime(core.FMT)))
+            try:
+                c.execute("UPDATE shop_clients SET tier=?, tier_at=?, tier_sync=1 WHERE bot_uid=? OR "
+                          "(? <> '' AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?))",
+                          (tier, core.now().strftime(core.FMT), r["uid"], tail, "%" + tail, "%" + tail))
+            except Exception:  # noqa: BLE001
+                pass
+        logging.info("Подписка: %s — админ канала, статус возвращён: %s", r["uid"], tier)
 
 
 def status_text() -> str:

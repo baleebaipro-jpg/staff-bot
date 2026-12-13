@@ -2840,8 +2840,9 @@ def set_client_tier(uid: int, tier: str):
         if bid:  # статус привязан и к клиенту магазина — не потеряется, если клиент выйдет и войдёт снова
             c.execute("INSERT OR REPLACE INTO store_tiers(billz_id, tier, set_at) VALUES(?, ?, ?)",
                       (bid, tier, now().strftime(FMT)))
-        if (r["tier"] or "bronza") != tier:
-            notify(c, uid, i18n.t(r["lang"], "tier_changed", tier=tier_title(tier)))
+        if (r["tier"] or "bronza") != tier:  # сообщение — всегда в бот клиентов XUPING Bonus (и сотруднику-клиенту)
+            c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')",
+                      (uid, i18n.t(r["lang"], "tier_changed", tier=tier_title(tier))))
     return True, f"{r['first_name'] or uid}: {tier_title(tier)}"
 
 

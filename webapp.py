@@ -2090,6 +2090,8 @@ def api_client_manager(uid, data):
 @app.post("/api/set_tier")
 @need_user(admin=True)
 def api_set_tier(uid, data):
+    if getattr(config, "TIER_BY_SUBS_ONLY", True):  # статус — только по подписке на каналы (subs.py)
+        return jsonify(ok=False, msg="Статус меняется только по подписке (каналы Silver / Gold)."), 403
     if data.get("store_id"):  # клиент из базы магазина (ещё не в боте)
         ok, msg = core.set_store_tier(str(data["store_id"]), str(data.get("tier", "")))
     else:
@@ -7178,9 +7180,8 @@ async function loadClients(more = false) {
     if (c.last_tx) meta.push("🛍 " + c.last_tx.split("-").reverse().join("."));
     if (c.imported) meta.push("📥 из прежнего бота");
     else if (c.bot_id) meta.push((c.lang || "—").toUpperCase() + " · с " + c.since);
-    const opts = Object.entries(tiers).map(([k, t]) => `<option value="${k}" ${k === c.tier ? "selected" : ""}>${t}</option>`).join("");
-    const right = c.bot_id ? `<select data-tier="${c.bot_id}">${opts}</select>`
-      : `<select data-stier="${esc(c.store_id)}">${opts}</select>`;
+    // статус — только по подписке на каналы (subs.py): здесь только показ
+    const right = `<span class="badge" style="white-space:nowrap">${esc(tiers[c.tier] || tiers.bronza || "")}</span>`;
     const bonus = c.balance ? `<span style="color:var(--green);font-weight:700">🎁 ${money(c.balance)}</span>` : "";
     return `<div class="cl-row" data-cc="${c.bot_id ? "b:" + c.bot_id : "s:" + esc(c.store_id || "")}" style="cursor:pointer"><div style="font-size:20px">${TIER_EMOJI[c.tier] || (c.bot_id ? "🤖" : "👤")}</div>
       <div style="flex:1;min-width:0"><b>${esc(c.name)}</b>${c.bot_id ? ` <span class="chip active" style="font-size:10.5px;padding:2px 7px">в боте</span>` : ""}
@@ -7193,10 +7194,6 @@ async function loadClients(more = false) {
     if (e.target.closest("select")) return;
     const [k, v] = r.dataset.cc.split(":"); ccKey = k === "b" ? {bot_id: +v} : {store_id: v}; show("ccard"); loadCard();
   });
-  document.querySelectorAll("#cl-list [data-tier]").forEach(s => s.onchange = () =>
-    action("/api/set_tier", {user_id: +s.dataset.tier, tier: s.value}).then(() => loadClients()));
-  document.querySelectorAll("#cl-list [data-stier]").forEach(s => s.onchange = () =>
-    action("/api/set_tier", {store_id: s.dataset.stier, tier: s.value}).then(() => loadClients()));
 }
 let bzLoaded = 0;
 let impName = "";
@@ -7262,7 +7259,8 @@ function renderCard() {
         <div class="hint" style="font-size:13.5px">${c.phone ? `<a href="tel:${esc(c.phone)}" style="color:var(--ea, #b9a2ff)">${esc(c.phone)}</a>` : "номер не указан"}${c.birth ? " · 🎂 " + dt(c.birth) : ""}</div>
         <div style="margin-top:6px">${c.in_bot ? '<span class="badge">🤖 в боте</span>' : ""}${c.lang ? `<span class="badge">${c.lang.toUpperCase()}</span>` : ""}${c.since ? `<span class="badge">с ${dt(c.since)}</span>` : ""}
           ${(k.group_names || []).map(g => `<span class="badge">👥 ${esc(g)}</span>`).join("")}${(k.tag_names || []).map(g => `<span class="badge">🏷 ${esc(g)}</span>`).join("")}</div></div></div>
-      <select id="cc-tier" style="margin:12px 0 0">${Object.entries(tiers).map(([t, n]) => `<option value="${t}" ${t === c.tier ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <div id="cc-tier" style="margin:12px 0 0;padding:11px 14px;border-radius:12px;background:var(--card2);font-weight:700">${esc(tiers[c.tier] || c.tier)}
+        <div class="hint" style="font-size:12px;font-weight:400;margin-top:2px">Статус — только по подписке (каналы Silver / Gold)</div></div>
       <div class="hint" style="font-size:12.5px;margin:10px 0 4px">👤 Личный менеджер — клиент видит его в боте (Silver и Gold)</div>
       <select id="cc-manager"><option value="0">— не назначен —</option>${(c.managers || []).map(e => `<option value="${e.id}" ${e.id === c.manager ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></div>
     ${c.card_error ? `<div class="card hint" style="font-size:13px">⚠️ BILLZ: ${esc(c.card_error)}</div>` : ""}
@@ -7294,7 +7292,6 @@ function renderCard() {
         <div class="pmeta">${x.pays.map(p => `<span>${p.icon} ${esc(p.name)} ${m(p.sum)}</span>`).join("")}</div></div>`).join("")
       : `<div class="empty">Покупок не найдено</div>`}
       ${c.erp_sales.length ? `<div class="hint" style="font-size:12.5px;margin-top:8px">🧾 В нашем учёте: ${c.erp_sales.map(x => `№${x.id} ${dt(x.date)} — ${m(x.amount)}`).join(" · ")}</div>` : ""}</div>`;
-  $("cc-tier").onchange = e => action("/api/set_tier", c.bot_id ? {user_id: c.bot_id, tier: e.target.value} : {store_id: c.store_id, tier: e.target.value});
   $("cc-manager").onchange = e => action("/api/client_manager", {user_id: c.bot_id || 0, store_id: c.store_id || "", manager: +e.target.value});
   $("cc-note-save").onclick = () => api("/api/client_card", {action: "note", phone: c.phone, name: c.name, note: $("cc-note").value})
     .then(r => toast(r.msg)).catch(e => toast(e.message));
