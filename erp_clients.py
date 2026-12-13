@@ -1027,15 +1027,38 @@ def _debt_row(s, paid, pts, cl=None) -> dict:
     due = s.get("debt_due") or (s["created_at"][:10] if s.get("created_at") else "")
     today = core.now().strftime("%Y-%m-%d")
     state = "paid" if left < 0.5 else "overdue" if due and due < today else "partial" if p > 0.5 else "open"
-    d = {"sale_id": s["id"], "client_id": s["client_id"], "amount": amt, "paid": round(p, 2), "left": left, "due": _dmy(due),
+    d = {"has_due": bool(s.get("debt_due")), "point_id": s.get("point_id"), "sale_id": s["id"], "client_id": s["client_id"], "amount": amt, "paid": round(p, 2), "left": left, "due": _dmy(due),
          "due_iso": due, "state": state, "date": _dmy(s["created_at"]), "created": s.get("created_at") or "", "point": pts.get(s["point_id"], "")}
     if cl is not None:
         d["name"], d["phone"] = cl["name"] or "", cl["phone"] or ""
     return d
 
 
-def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int = 300) -> dict:
-    """flt: all — все непогашенные и погашенные, overdue — просроченные, open — не погашенные, partial — частично, paid — погашенные."""
+def _debt_f_ok(r, cl, f, today, soon) -> bool:
+    """Доп. фильтры «Долги клиентов»: магазин, поля клиента (чей клиент, город, тип магазина), срок, сумма долга от–до."""
+    if f.get("point") and str(r.get("point_id") or "") != str(f["point"]):
+        return False
+    for k in ("owner", "city", "shop"):
+        v = f.get(k)
+        cv = cl.get("cf_" + k) or ""
+        if v and (cv if v == "-" else cv != v):
+            return False
+    due = f.get("due")
+    if due == "nodue" and r["has_due"]:
+        return False
+    if due == "soon" and not (r["state"] != "paid" and r["has_due"] and today <= r["due_iso"] <= soon):
+        return False
+    try:
+        lo, hi = float(f.get("min") or 0), float(f.get("max") or 0)
+    except (TypeError, ValueError):
+        lo = hi = 0
+    v = r["amount"] if r["state"] == "paid" else r["left"]
+    return not (lo and v < lo) and not (hi and v > hi)
+
+
+def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int = 300, f: dict = None) -> dict:
+    """flt: all — все непогашенные и погашенные, overdue — просроченные, open — не погашенные, partial — частично, paid — погашенные.
+    f — доп. фильтры: point, owner / city / shop ("-" — не указано), due (soon — оплата в ближайшие 7 дней, nodue — без срока), min / max."""
     q = str(q or "").strip().lower()
     with core.db() as c:
         sales = _visible_sales(c, uid, "status='ok' AND debt_amount>0")
@@ -1053,6 +1076,11 @@ def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int =
         rows = [r for r in rows if r["state"] == "paid"]
     if q:
         rows = [r for r in rows if q in f"{r['name']} {r['phone']} {r['point']} {r['sale_id']}".lower()]
+    f = {k: v for k, v in (f or {}).items() if v not in (None, "", 0)} if isinstance(f, dict) else {}
+    if f:
+        today = core.now().strftime("%Y-%m-%d")
+        soon = (core.now() + timedelta(days=7)).strftime("%Y-%m-%d")
+        rows = [r for r in rows if _debt_f_ok(r, cls.get(r["client_id"]) or {}, f, today, soon)]
     rows.sort(key=lambda r: (r["created"], r["sale_id"]), reverse=True)  # как в BILLZ: сверху самые новые по дате выдачи
     open_rows = [r for r in rows if r["state"] != "paid"]
     offset, limit = max(0, int(offset or 0)), max(1, min(500, int(limit or 300)))
