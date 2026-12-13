@@ -3256,6 +3256,9 @@ PAGE = r"""<!doctype html>
   .dk-pq button:hover { background: rgba(var(--ebr, 139,92,246),.6); }
   .dk-tbl .cat-add { width: 34px; height: 34px; font-size: 18px; border-radius: 10px; }
   body.erp-desk .bottom-bar { position: static; background: none; margin-top: 12px; }
+  /* компьютер: «Отложить / Оплатить», «Сохранить» — всегда видны внизу, листать не нужно */
+  body.erp-desk #shop-body > .bottom-bar.dk-stick { position: sticky; bottom: 0; z-index: 6; margin-top: 4px; padding: 14px 0 16px;
+    background: linear-gradient(to top, var(--bg) 78%, transparent) !important; }
   body.erp-desk .toast { left: auto !important; right: 28px !important; width: auto; max-width: 440px; }
   body.erp-desk[data-stab="clients"] #sh-head-btn, body.erp-desk[data-stab="debts"] #sh-head-btn, body.erp-desk[data-stab="drafts"] #sh-head-btn, body.erp-desk[data-stab="rep-svod"] #sh-head-btn, body.erp-desk[data-stab="rep-clients"] #sh-head-btn, body.erp-desk[data-stab="rep-items"] #sh-head-btn, body.erp-desk[data-stab="rep-sellers"] #sh-head-btn, body.erp-desk[data-stab="bonus"] #sh-head-btn, body.erp-desk[data-stab="set"] #sh-head-btn, body.erp-desk[data-stab="slides"] #sh-head-btn, body.erp-desk[data-stab="companies"] #sh-head-btn { visibility: hidden !important; }
   /* панель товара справа и окно печати */
@@ -8346,7 +8349,7 @@ function sellDetails() {
     <div class="card row-btn" style="cursor:default"><span class="ri">🔁</span><span class="rt"><b>Обмен разрешён</b><span style="color:var(--hint);font-weight:500">1 раз в течение месяца</span></span>
       <label class="sw"><input type="checkbox" id="sd-exch" ${cart.exchange ? "checked" : ""}><span></span></label></div>
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
-    <div class="bottom-bar"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
+    <div class="bottom-bar dk-stick"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
   $("sd-client").onclick = clientSheet;
   if ($("sd-repay")) $("sd-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt.left, title: c.name || c.phone}, async () => {
     try { const k = await api("/api/shop/client", {phone: c.phone}); cart.client = k; } catch (e) {}
@@ -8486,7 +8489,7 @@ function sellPay() {
       <div class="two" style="margin-top:10px"><input id="sp-date" type="date" max="${todayISO()}" value="${esc(cart.sale_date || todayISO())}" style="margin:0">
       <input id="sp-time" type="time" value="${esc(cart.sale_time || "")}" style="margin:0" ${cart.sale_date && cart.sale_date !== todayISO() ? "" : "disabled"}></div></div>` : ""}
     <div class="to-pay" style="color:${Math.abs(left) < 0.5 && need ? "var(--green)" : "var(--red)"}">${Math.abs(left) < 0.5 ? (need ? "✅ Всё оплачено" : "Оплата баллами") : left > 0 ? "К оплате: " + sm(left) + " UZS" : "Лишние: " + sm(-left) + " UZS"}</div>
-    <div class="bottom-bar"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить</button></div>`;
+    <div class="bottom-bar dk-stick"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить</button></div>`;
   $("sp-mixed").onchange = e => { cart.mixed = e.target.checked; if (cart.mixed && cart.single) cart.pays = {[cart.single]: need}; if (!cart.mixed) cart.pays = {}; sellPay(); };
   document.querySelectorAll("[data-tile]").forEach(b => b.onclick = e => {
     if (e.target.tagName === "INPUT") return;
@@ -10221,7 +10224,7 @@ function shopSettings() {
     <div class="card"><h3>💳 Типы оплаты</h3><div class="hint" style="font-size:12.5px;margin:-4px 0 10px">Название · вид · включён. Удалять нельзя (на них старые продажи) — ненужный просто выключите.</div>
       <div id="pt-list"></div>
       <button class="btn btn-soft" style="width:100%;margin-top:10px" id="pt-add">＋ Добавить тип оплаты</button></div>
-    <div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-main" id="pt-save">Сохранить</button></div>`;
+    <div class="bottom-bar dk-stick" style="grid-template-columns:1fr"><button class="btn btn-main" id="pt-save">Сохранить</button></div>`;
   if (setSec === "loyalty") h = `<div class="card"><h3>🎁 Баллы лояльности</h3>
       <div class="two"><div><div class="f-lbl" style="margin-top:0">% по умолчанию</div><input id="ss-pct" inputmode="decimal" value="${st.loyalty_pct}"></div>
         <div><div class="f-lbl" style="margin-top:0">Оплата баллами до, %</div><input id="ss-lim" inputmode="decimal" value="${st.spend_limit_pct}"></div></div>
