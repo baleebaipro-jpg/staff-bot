@@ -1290,8 +1290,8 @@ def api_shop_clients(uid, data):
         ok, msg = ec.set_trial(uid, int(data.get("id") or 0), bool(data.get("on")))
         return jsonify(ok=ok, msg=msg)
     if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
-        ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
-        return jsonify(ok=ok, msg=msg)
+        # решение владельца: статус меняется только по подписке на каналы Silver / Gold (subs.py), вручную в ERP — нет
+        return jsonify(ok=False, msg="Статус меняется сам — по подписке на каналы Silver / Gold.")
     if a == "debt_stats":
         return jsonify(ec.debt_stats(uid))
     if a == "debts":
@@ -8337,9 +8337,6 @@ function sellDetails() {
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
     <div class="bottom-bar"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
   $("sd-client").onclick = clientSheet;
-  document.querySelectorAll("[data-sdtier]").forEach(el => el.onclick = e => { e.stopPropagation(); const k = cart.client;  // статус клиента: владелец меняет прямо здесь
-    if (shopS.me.role !== "owner" || !k || !k.id) return;
-    tierSheet({id: k.id, tier: k.tier_erp, tiers: k.tiers || []}, t => { k.tier_erp = (k.tiers || []).find(x => x.key === t) || k.tier_erp; shopSell(); }); });
   if ($("sd-repay")) $("sd-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt.left, title: c.name || c.phone}, async () => {
     try { const k = await api("/api/shop/client", {phone: c.phone}); cart.client = k; } catch (e) {}
     if (cart.step === "details") sellDetails(); });
@@ -9181,7 +9178,7 @@ function wheelDate(cur, cb) {
 let cfOpen = false;
 function clientForm(c) { clientEdit(c, {}); }
 const TIER_E = {bronza: "🥉", silver: "🥈", gold: "🥇"};
-const sdTier = (c, w) => !c || !c.tier_erp ? "" : `<span class="cl-bd t-${c.tier_erp.key} sd-tier sd-${w}${shopS.me.role === "owner" ? " can" : ""}" data-sdtier="1" title="${shopS.me.role === "owner" ? "Сменить статус" : "Статус клиента"}">${c.tier_erp.emoji} ${esc(c.tier_erp.title)}${shopS.me.role === "owner" ? " ▾" : ""}</span>`;
+const sdTier = (c, w) => !c || !c.tier_erp ? "" : `<span class="cl-bd t-${c.tier_erp.key} sd-tier sd-${w}" title="Статус клиента — по подписке на каналы">${c.tier_erp.emoji} ${esc(c.tier_erp.title)}</span>`;
 function tierSheet(c, after) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
   invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
     ${c.tiers.map(t => `<button class="card row-btn" data-tr="${t.key}" style="padding:14px 16px !important">
@@ -9324,7 +9321,7 @@ async function shopClient() {
   let body = "";
   if (cliTab === "dash") body = `<div class="cc-two">
       <div class="card cc-box"><b>Статус и менеджер</b><div class="cc-pills">
-        <button class="cc-pill tier-${c.tier.key}" id="cc-tier" ${owner ? "" : "disabled"}>${c.tier.emoji} ${esc(c.tier.title)}</button>
+        <button class="cc-pill tier-${c.tier.key}" id="cc-tier" disabled title="Статус меняется сам — по подписке на каналы Silver / Gold">${c.tier.emoji} ${esc(c.tier.title)}</button>
         <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div></div>
       <div class="card cc-box"><b>Метки</b><div class="cc-pills">${(c.tags || []).map(t => `<span class="cc-pill off">${esc(t)}</span>`).join("") || '<span class="hint">нет</span>'}</div></div></div>
     <div class="cc-grid">
@@ -9437,7 +9434,6 @@ async function shopClient() {
     shopClient().then(() => { const el = [...document.querySelectorAll("[data-ch]")].find(x => x.dataset.ch === k); if (el) el.scrollIntoView({block: "center", behavior: "smooth"}); }); });
   document.querySelectorAll("[data-cnd]").forEach(b => b.onclick = () => tg.showConfirm("Удалить заметку?", ok => ok &&
     cpost({action: "note_del", nid: +b.dataset.cnd}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message))));
-  if ($("cc-tier") && owner) $("cc-tier").onclick = () => tierSheet(c);
   if ($("cc-mgr") && owner) $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
     cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
       .then(r => { toast(r.ok ? "Менеджер сохранён" : r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)));
