@@ -73,6 +73,11 @@
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
 - **Статусы:** `config.CLIENT_TIERS` (bronza / silver / gold); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
   `core.set_store_tier` (по BILLZ id, таблица `store_tiers`). Сейчас статус ставит руководитель вручную (кабинет → Клиенты).
+- **Подписка через каналы** (`subs.py`): бот подписки (@xupinguzbekistan_bot, другой сервер) выдаёт ссылку в канал и удаляет
+  по окончании. XUPING Bonus — админ каналов `config.SUB_CHANNELS` (Silver «XUPING (Silver Tarif)»; Gold «XP (Gold Plan)» — находится
+  по названию «gold», flag `sub_channels`). Вход / выход (`subs.on_update`, group −99) → статус Gold → Silver → Bronza везде:
+  `core.set_client_tier` + `shop_clients.tier`. До регистрации — `subs_pending`, ставится в `client_menu`. Подгонка тех, кто уже
+  в канале, — `subs.sync_loop` (один раз на канал, только повышение). `/subs` в боте сотрудников — состояние.
 - **«🥈 Стать Silver»:** `config.SILVER_UPGRADE_URL`, `SILVER_UPGRADE_SOON=True` (кнопка видна, «Tez orada ⏳»);
   `_silver_offer_for`, `silver_offer`; мини-приложение — блок `#cl-silver`. Подписка Silver / Gold — задание `docs/SUBSCRIPTION.md`.
 - **Закрытый канал:** `config.CLIENT_CHANNEL_ID`; `channel_link` — личная одноразовая ссылка-заявка (24 ч, только с покупкой),
