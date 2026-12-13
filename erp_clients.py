@@ -19,6 +19,10 @@ DEBT_DAYS = 30  # срок долга по умолчанию
 
 def init() -> None:
     with core.db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}
+        for k, _t, _i in CF_KEYS:  # 4 поля клиента: город, тип магазина, чей клиент, тип оплаты
+            if "cf_" + k not in cols:
+                c.execute(f"ALTER TABLE shop_clients ADD COLUMN cf_{k} TEXT")
         c.execute("CREATE TABLE IF NOT EXISTS shop_debt_pays(id INTEGER PRIMARY KEY, sale_id INTEGER, client_id INTEGER, "
                   "amount REAL, pay_type_id INTEGER, by_uid INTEGER, note TEXT, created_at TEXT)")
         if "debt_due" not in {r[1] for r in c.execute("PRAGMA table_info(shop_sales)")}:
@@ -340,6 +344,123 @@ def _hit(q: str, r: dict, extra: str, tbot, tstore) -> bool:
 
 _BX_INFO = {"key": None, "map": {}}
 
+# ---------- 4 поля клиента (раньше — «Группы» в BILLZ): город, тип магазина, чей клиент, тип оплаты ----------
+CF_KEYS = [("city", "Город", "🏙"), ("shop", "Тип магазина", "🏪"), ("owner", "Чей клиент", "👤"), ("pay", "Тип оплаты", "💳")]
+CF_DEFAULT = {"city": [], "shop": [], "owner": ["33-70", "43-00", "71-18", "71-13"], "pay": ["NASIYA"]}
+_CF_APPLIED = {"key": None}
+
+
+def cf_opts() -> dict:
+    """Списки значений для выбора (Настройки → «Поля клиента»)."""
+    v = core.flag_json("client_cf_opts")
+    v = v if isinstance(v, dict) else {}
+    return {k: [str(x) for x in (v.get(k) if isinstance(v.get(k), list) else CF_DEFAULT[k])] for k, _t, _i in CF_KEYS}
+
+
+def cf_map() -> dict:
+    """Группа BILLZ → поле (city / shop / owner / pay) или skip (удалить)."""
+    v = core.flag_json("client_cf_map")
+    return v if isinstance(v, dict) else {}
+
+
+def cf_classify(g: str, m: dict = None):
+    g = str(g or "").strip()
+    m = cf_map() if m is None else m
+    if g in m:
+        return m[g]
+    if re.fullmatch(r"\d{2}\s*-\s*\d{2}", g):
+        return "owner"
+    if "nasiya" in g.lower():
+        return "pay"
+    if re.match(r"(level|levek|левел)\b", g.lower()):
+        return "skip"
+    return None
+
+
+def _bx_groups_all(c) -> dict:
+    """billz_id → все группы клиента из копии BILLZ."""
+    out = {}
+    try:
+        for bid, data in c.execute("SELECT id, data FROM bx_cards"):
+            try:
+                x = json.loads(data or "{}")
+            except ValueError:
+                continue
+            gn = x.get("group_names") or [g.get("name") for g in (x.get("groups") or []) if isinstance(g, dict) and g.get("name")]
+            out[bid] = [str(g).strip() for g in (gn or []) if g and str(g).strip()]
+    except Exception:  # noqa: BLE001 — переноса из BILLZ не было
+        return {}
+    return out
+
+
+def cf_apply(force: bool = False) -> int:
+    """Группы BILLZ → в пустые поля клиента (что уже выбрано — не трогаем). Новые значения — в списки выбора."""
+    with core.db() as c:
+        try:
+            key = (c.execute("SELECT COUNT(*), MAX(at) FROM bx_cards").fetchone()[:], json.dumps(cf_map(), sort_keys=True))
+        except Exception:  # noqa: BLE001
+            return 0
+        if not force and _CF_APPLIED["key"] == key:
+            return 0
+        groups, m, opts, n = _bx_groups_all(c), cf_map(), cf_opts(), 0
+        add = {k: [] for k, _t, _i in CF_KEYS}
+        for r in c.execute("SELECT id, billz_id, cf_city, cf_shop, cf_owner, cf_pay FROM shop_clients WHERE billz_id IS NOT NULL AND billz_id<>''").fetchall():
+            upd = {}
+            for g in groups.get(r["billz_id"]) or []:
+                k = cf_classify(g, m)
+                if k in add and not r["cf_" + k] and k not in upd:
+                    upd[k] = g
+                    if g not in opts[k] and g not in add[k]:
+                        add[k].append(g)
+            if upd:
+                c.execute("UPDATE shop_clients SET " + ", ".join(f"cf_{k}=?" for k in upd) + " WHERE id=?", (*upd.values(), r["id"]))
+                n += 1
+    if any(add.values()):
+        core.flag_json("client_cf_opts", {k: opts[k] + add[k] for k in opts})
+    _CF_APPLIED["key"] = key
+    return n
+
+
+def cf_unsorted() -> list:
+    """Группы BILLZ, которые программа сама не разложила (город или тип магазина — решает владелец): [(группа, клиентов)]."""
+    with core.db() as c:
+        groups, m = _bx_groups_all(c), cf_map()
+        ids = {r[0] for r in c.execute("SELECT billz_id FROM shop_clients WHERE billz_id IS NOT NULL")}
+    cnt = {}
+    for bid, gl in groups.items():
+        if bid in ids:
+            for g in gl:
+                if cf_classify(g, m) is None:
+                    cnt[g] = cnt.get(g, 0) + 1
+    return sorted(cnt.items(), key=lambda x: -x[1])
+
+
+def cf_settings(uid: int, d: dict):
+    """Настройки → «Поля клиента» (только владелец): списки значений и куда отнести группы BILLZ."""
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Только владелец."
+    keys = [k for k, _t, _i in CF_KEYS]
+    if d.get("group") is not None:
+        g, k = str(d.get("group") or "").strip(), d.get("to")
+        if not g or k not in keys + ["skip"]:
+            return False, "Проверьте данные."
+        m = cf_map()
+        m[g] = k
+        core.flag_json("client_cf_map", m)
+        n = cf_apply(force=True)
+        return True, f"✅ «{g}» → {dict((a, b) for a, b, _ in CF_KEYS).get(k, 'удалено')}" + (f" · клиентов: {n}" if n else "")
+    if d.get("key") in keys:
+        vals = []
+        for v in d.get("values") or []:
+            v = re.sub(r"\s+", " ", str(v or "")).strip()[:40]
+            if v and v not in vals:
+                vals.append(v)
+        o = cf_opts()
+        o[d["key"]] = vals[:100]
+        core.flag_json("client_cf_opts", o)
+        return True, "✅ Сохранено"
+    return False, "Проверьте данные."
+
 
 def _bx_info(c) -> dict:
     """Из скачанной копии BILLZ: дата регистрации, группа (level 1…), теги, магазин — по billz_id. Кэш, пока копия та же."""
@@ -423,6 +544,10 @@ def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
             return False
     if f.get("shop") and (x.get("shop") or "") != f["shop"]:
         return False
+    for k, _t, _i in CF_KEYS:  # 4 поля клиента; «-» — не заполнено
+        v = f.get("cf_" + k)
+        if v and ((r.get("cf_" + k) or "") != v if v != "-" else r.get("cf_" + k)):
+            return False
     for key, val in (("reg", (x.get("reg") or "")[:10]), ("last", (a["last"] or "")[:10])):  # периоды «с … по …» (ГГГГ-ММ-ДД)
         lo, hi = str(f.get(key + "_from") or ""), str(f.get(key + "_to") or "")
         if (lo or hi) and not val:
@@ -459,6 +584,12 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             a["sum"] += s["amount"] - (s["discount"] or 0)
             a["last"] = max(a["last"], s["created_at"])
             a["debt"] += max(0, (s["debt_amount"] or 0) - (paid.get(s["id"]) or 0))
+        rows = None
+    try:
+        cf_apply()
+    except Exception:  # noqa: BLE001
+        logging.exception("ERP: поля клиента из групп BILLZ")
+    with core.db() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC")]
         bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
         tbot, tstore = _tier_maps(c)
@@ -510,6 +641,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
                     "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": shop_n,
+                    "cf": {k: r.get("cf_" + k) or "" for k, _t, _i in CF_KEYS},
                     "_reg": reg, "_id": r["id"]})
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     for o in out:
@@ -664,6 +796,7 @@ def client(uid: int, cid: int):
             "all_notes": _merge_notes(nl, sale_notes),
             "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
+            "cf": {k: (r["cf_" + k] if "cf_" + k in r.keys() else "") or "" for k, _t, _i in CF_KEYS},
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
             "frozen_list": _frozen_list(fb),
             "inst": [{"id": x["id"], "date": _dmy(x["created_at"]), "contract": x["contract"] or "", "amount": x["amount"] or 0,
@@ -815,6 +948,16 @@ def delete_client(uid: int, cid: int):
     return True, "🗑 Клиент удалён"
 
 
+def _cf_save(c, cid: int, d: dict) -> None:
+    cf = d.get("cf")
+    if not isinstance(cf, dict):
+        return
+    for k, _t, _i in CF_KEYS:
+        if k in cf:
+            v = re.sub(r"\s+", " ", str(cf.get(k) or "")).strip()[:40]
+            c.execute(f"UPDATE shop_clients SET cf_{k}=? WHERE id=?", (v or None, cid))
+
+
 def save_client(uid: int, d: dict):
     """Новый клиент или правка (имя, номер, заметка). Правит тот, кто вводит продажи, или владелец."""
     me = shop.staff_row(uid)
@@ -859,12 +1002,14 @@ def save_client(uid: int, d: dict):
                 return False, "Этот номер уже у другого клиента.", None
             c.execute("UPDATE shop_clients SET name=?, phone=?, birth=COALESCE(NULLIF(?, ''), birth), gender=?, phone2=? "
                       "WHERE id=?", (name or None, phone, birth, gender or None, phone2 or None, cid))  # заметки — во вкладке «Заметки»
+            _cf_save(c, cid, d)
             return True, "✅ Клиент сохранён", cid
         if other:
             return False, "Клиент с этим номером уже есть.", other["id"]
         cid = shop._client_id(c, phone, name)
         c.execute("UPDATE shop_clients SET note=?, birth=?, gender=?, phone2=? WHERE id=?",
                   (note, birth, gender or None, phone2 or None, cid))
+        _cf_save(c, cid, d)
         if note:  # заметка при создании — первая в списке заметок
             c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'erp', ?)",
                       (cid, note, uid, core.now().strftime(core.FMT)))
