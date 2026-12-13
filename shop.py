@@ -32,6 +32,7 @@ PERMS = {
     "products": "Изменять товары",
     "bonus_edit": "Менять бонусы клиентов",
     "backdate": "Пробивать продажи задним числом",
+    "points": "Оплата баллами",
 }
 ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
@@ -797,12 +798,17 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
         return False, "Неизвестный тип оплаты.", None
     if spent < 0 or any(a < 0 for _, a in pays) or loyalty_val < 0 or bonus_val < 0:
         return False, "Суммы не могут быть отрицательными.", None
+    nasiya = any(types[t]["kind"] == "nasiya" for t, _ in pays)
+    if spent and not can(uid, "points"):
+        return False, "Оплата баллами — только с доступом «Оплата баллами» (даёт владелец).", None
+    if spent and nasiya:
+        return False, "При рассрочке оплата баллами недоступна.", None
     if spent > total * st["spend_limit_pct"] / 100 + 0.5:
         return False, f"Баллами можно оплатить не больше {st['spend_limit_pct']:g}% покупки.", None
     if abs(sum(a for _, a in pays) + spent - total) > 0.5:
         fmt = lambda v: f"{v:,.0f}".replace(",", " ")
         return False, f"Оплата не сходится: к оплате {fmt(total)}, оплачено {fmt(sum(a for _, a in pays) + spent)} (вместе с баллами).", None
-    loyalty_on = bool(d.get("loyalty_on"))
+    loyalty_on = bool(d.get("loyalty_on")) and not nasiya  # рассрочка — баллы (2%) не начисляются, только замороженный бонус
     loyalty_mode = d.get("loyalty_mode") or "pct"  # pct / sum
     revenue = total - spent  # выручка для KPI — без скидки и без оплаченного баллами
     if loyalty_on:
@@ -815,7 +821,6 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
     bonus_mode = d.get("bonus_mode") or "sum"
     bonus_amount = round(total * bonus_val / 100, 2) if bonus_mode == "pct" else bonus_val
     # замороженный бонус — только при оплате рассрочкой (тип оплаты «❄︎ Рассрочка»: Uzum Nasiya, Variant, Iman, Anor Bank)
-    nasiya = any(types[t]["kind"] == "nasiya" for t, _ in pays)
     if frozen_val < 0 or (frozen_val and not nasiya):
         return False, "Замороженный бонус — только при оплате рассрочкой (Uzum Nasiya, Variant, Iman, Anor Bank).", None
     freeze = frozen_val > 0

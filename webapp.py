@@ -3341,6 +3341,8 @@ PAGE = r"""<!doctype html>
   .nc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .nc-phone { display: flex; align-items: stretch; background: var(--card2); border-radius: 14px; overflow: hidden; flex: 1; }
   .nc-cc { display: flex; align-items: center; padding: 0 12px; font-weight: 600; white-space: nowrap; border-right: 1px solid var(--line); }
+  select.nc-cc { width: auto !important; margin: 0 !important; border: 0 !important; border-right: 1px solid var(--line) !important; border-radius: 0 !important;
+    background: none !important; color: inherit; font: inherit; font-weight: 600; font-size: 15px; padding: 0 8px 0 12px !important; cursor: pointer; flex: none; }
   .nc-phone input { border: 0 !important; background: none !important; box-shadow: none !important; font-size: 16px; }
   .nc-two { display: flex; gap: 8px; }
   .nc-x { background: var(--card2); color: var(--hint); border-radius: 14px; width: 48px; flex: none; }
@@ -8271,7 +8273,7 @@ function sellDetails() {
     <div class="card" style="text-align:center;padding:14px"><div class="hint" style="font-size:13px">Сумма покупки</div>
       <div style="font-size:30px;font-weight:800">${sm(cartTotal())} <small class="hint" style="font-size:16px">UZS</small></div>
       ${disc ? `<div style="color:var(--green);font-weight:700">скидка −${sm(disc)} → к оплате ${sm(toPay)}</div>` : ""}</div>
-    ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "", !!c)}
+    ${row("sd-client", "👤", "Клиент", c ? `${esc(c.name || "Новый клиент")} · ${phFlag(c.phone)}${esc(c.phone)}${c.points ? " · 🎁 " + sm(c.points) : ""}` : "", c ? "Изменить ›" : "", !!c)}
     ${c && c.debt ? `<div class="card" id="sd-debt" style="border:1px solid rgba(255,69,58,.55);background:rgba(255,69,58,.12)">
       <div style="display:flex;gap:12px;align-items:flex-start"><span style="font-size:24px">⚠️</span><div style="flex:1">
       <b style="color:var(--red)">У клиента долг ${sm(c.debt.left)} UZS</b>
@@ -8358,7 +8360,7 @@ function sellClient() {
     $("cs-cap").textContent = q ? (items.length ? "Найдено" : "") : "Недавние клиенты";
     $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
         <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
-        <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${esc(x.phone)}</span></span>
+        <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
         ${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<span class="cs-chev">›</span></button>`).join("")
       : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
     document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
@@ -8398,6 +8400,8 @@ function spendSheet(done) {
 function sellPay() {
   $("sh-title").textContent = "Оплата";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹"; head.onclick = () => { cart.step = "details"; shopSell(); };
+  const nsSingle = !cart.mixed && cart.single && (shopS.pay_types.find(t => t.id === cart.single) || {}).kind === "nasiya";
+  if (snum(cart.spend) && (nsSingle || cartNasiya() || !shopS.me.perms.includes("points"))) cart.spend = 0;  // рассрочка / нет доступа — без баллов
   const types = shopS.pay_types.filter(t => t.active), need = Math.max(0, cartToPay() - snum(cart.spend));
   if (!cart.mixed) { cart.pays = cart.single ? {[cart.single]: need} : {}; }
   const paid = Object.values(cart.pays).reduce((a, v) => a + snum(v), 0), left = need - paid;
@@ -8406,7 +8410,8 @@ function sellPay() {
       ${snum(cart.spend) ? `<div class="hint" style="font-size:13px">ещё ${sm(cart.spend)} баллами</div>` : ""}</div>
     <div class="card row-btn" style="cursor:default"><span class="rt"><b>Смешанная оплата</b></span>
       <label class="sw"><input type="checkbox" id="sp-mixed" ${cart.mixed ? "checked" : ""}><span></span></label></div>
-    <div class="pay-tiles">${cart.client && cart.client.points ? `<button class="card pay-tile ${snum(cart.spend) ? "on" : ""}" id="sp-pts"><span class="pi">🎁</span><b>Оплатить баллами</b>
+    ${cartNasiya() ? `<div class="hint" style="font-size:12.5px;margin:0 4px 8px">❄︎ Рассрочка: баллы (2%) не начисляются, оплата баллами недоступна — только замороженный бонус.</div>` : ""}
+    <div class="pay-tiles">${cart.client && cart.client.points && shopS.me.perms.includes("points") && !cartNasiya() ? `<button class="card pay-tile ${snum(cart.spend) ? "on" : ""}" id="sp-pts"><span class="pi">🎁</span><b>Оплатить баллами</b>
       <div class="hint" style="font-size:11px">${snum(cart.spend) ? "−" + sm(cart.spend) + " из " + sm(cart.client.points) : "доступно " + sm(cart.client.points)}</div></button>` : ""}${types.map(t => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">
       <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
@@ -8462,7 +8467,7 @@ function cartBody() {
     discount_mode: cart.discount_mode, discount_value: snum(cart.discount_value), seller_id: +cart.seller_id || null,
     point_id: +cart.point_id || shopPoint || null, points_spent: snum(cart.spend),
     payments: Object.entries(cart.pays).filter(([, v]) => snum(v)).map(([k, v]) => ({type_id: +k, amount: snum(v)})),
-    loyalty_on: cart.loyalty_on, loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
+    loyalty_on: cart.loyalty_on && !cartNasiya(), loyalty_mode: cart.loyalty_mode, loyalty_value: snum(cart.loyalty_value),
     bonus_mode: cart.bonus_mode, bonus_value: snum(cart.bonus_value), frozen_bonus: cartNasiya() ? snum(cart.frozen_bonus) : 0, contract: cartNasiya() ? cart.contract || "" : "", exch_n: cartNasiya() ? cart.exch_n || 0 : 0, bonus_got: cartNasiya() && !!cart.bonus_got, debt_due: cartKind("debt") ? cart.debt_due || "" : "", date: cart.sale_date || "", time: cart.sale_date ? cart.sale_time || "" : "", exchange: cart.exchange, note: cart.note, draft_id: cart.draft_id,
     promo: cart.promo ? cart.promo.code : "",
     items: (cart.items || []).map(x => ({id: x.id, name: x.name, sku: x.sku, barcode: x.barcode, price: x.price, qty: x.qty}))};
@@ -9071,14 +9076,14 @@ async function shopClients(more) {
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
   const pills = x => (x.points ? `<span class="pill cl-pt">Баллы ${sm(x.points)}</span>` : "") + (x.debt ? `<span class="pill cl-dt">Долг ${sm(x.debt)}</span>` : "");
   const tags = l => (l || []).map(t => `<span class="tag">${esc(t)}</span>`).join("") || "—";
-  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td class="nw"><b>${esc(x.name || "Без имени")}</b>${cliBadges(x)}</td><td class="nw">${esc(x.phone)}</td>
+  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td class="nw"><b>${esc(x.name || "Без имени")}</b>${cliBadges(x)}</td><td class="nw">${phFlag(x.phone)}${esc(x.phone)}</td>
       <td>${tags(x.groups)}</td><td>${tags(x.tags)}</td><td class="nw">${x.gender || "—"}</td>
       <td class="num">${x.count ? sm(x.total) + " UZS" : "—"}</td><td class="nw">${x.last || "—"}</td><td class="nw">${x.birth || "—"}</td><td class="nw">${x.reg || "—"}</td>
       <td class="nw">${esc(x.shop || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.points ? sm(x.points) : "—"}</td>
       <td class="num${x.debt ? " red" : ""}">${x.debt ? sm(x.debt) : "—"}</td><td class="nw">${esc(x.manager || "—")}</td></tr>`).join("")
     : r.items.map(x => `<div class="card cl-card" data-cid="${x.id}"><div class="inv-top"><b style="font-size:16px">${esc(x.name || "Без имени")}</b><span class="tx-a">›</span></div>
       <div class="cl-bds">${cliBadges(x)}</div>
-      <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${esc(x.phone)}</span>
+      <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13.5px">${phFlag(x.phone)}${esc(x.phone)}</span>
         <span class="hint" style="font-size:12.5px">${x.count ? `${x.count} пок. · ${sm(x.total)}` : "без покупок"}</span></div>
       ${x.manager && !cliMine ? `<div class="hint" style="font-size:12.5px;margin-top:3px">Менеджер: ${esc(x.manager)}</div>` : ""}
       ${x.points || x.debt ? `<div class="cl-pills">${pills(x)}</div>` : ""}</div>`).join("");
@@ -9144,28 +9149,39 @@ function managerSheet(cur, onPick) {
   $("is-cancel").onclick = invSheetClose;
   document.querySelectorAll("[data-mg]").forEach(b => b.onclick = () => { invSheetClose(); onPick(+b.dataset.mg); });
 }
+/* страна номера клиента: Узбекистан (по умолчанию), Казахстан, Киргизия, Таджикистан, Россия */
+const PH_CC = [["uz", "🇺🇿", "998", 9, "Узбекистан"], ["kz", "🇰🇿", "7", 10, "Казахстан"], ["kg", "🇰🇬", "996", 9, "Киргизия"],
+  ["tj", "🇹🇯", "992", 9, "Таджикистан"], ["ru", "🇷🇺", "7", 10, "Россия"]];
+const phCC = p => { const d = String(p || "").replace(/\D/g, "");  // +7 6xx / 7xx — Казахстан, остальные +7 — Россия
+  if (d.length === 11 && d[0] === "7") return /^7[67]/.test(d) ? "kz" : "ru";
+  const x = PH_CC.find(c => c[2].length === 3 && d.length === 12 && d.startsWith(c[2])); return x ? x[0] : "uz"; };
+const phFlag = p => { const k = phCC(p); return k === "uz" ? "" : (PH_CC.find(c => c[0] === k) || [])[1] + " "; };
 function clientEdit(c, opt, f) {
   c = c || {id: null}; opt = opt || {}; cfOpen = true;
-  const loc = p => { const d = String(p || "").replace(/\D/g, ""); return d.length === 12 && d.startsWith("998") ? d.slice(3) : d; };
+  const CC = k => PH_CC.find(x => x[0] === k) || PH_CC[0];
+  const loc = p => { const d = String(p || "").replace(/\D/g, ""), k = CC(phCC(d));
+    return d.length === k[2].length + k[3] && d.startsWith(k[2]) ? d.slice(k[2].length) : d; };
   if (!f) { const nm = (c.name || "").trim(), i = nm.indexOf(" ");
     f = {first: i > 0 ? nm.slice(0, i) : nm, last: i > 0 ? nm.slice(i + 1).trim() : "", phone: loc(c.phone), phone2: loc(c.phone2),
+      cc: phCC(c.phone), cc2: phCC(c.phone2),
       more: !!c.phone2, birth: c.birth || "", gender: c.gender || "", note: c.note || "", manager_id: c.manager_id || 0}; }
-  const fmt = d => { d = String(d || "").replace(/\D/g, ""); if (d.length > 9) return "+" + d;
-    return [d.slice(0, 2), d.slice(2, 5), d.slice(5, 7), d.slice(7, 9)].filter(Boolean).join(" "); };
-  const full = d => { d = String(d || "").replace(/\D/g, ""); return d.length === 9 ? "+998" + d : d ? "+" + d : ""; };
+  const fmt = (d, k) => { d = String(d || "").replace(/\D/g, ""); const n = CC(k)[3]; if (d.length > n) return "+" + d;
+    return (n === 10 ? [d.slice(0, 3), d.slice(3, 6), d.slice(6, 8), d.slice(8, 10)] : [d.slice(0, 2), d.slice(2, 5), d.slice(5, 7), d.slice(7, 9)]).filter(Boolean).join(" "); };
+  const full = (d, k) => { d = String(d || "").replace(/\D/g, ""); const x = CC(k); return d.length === x[3] ? "+" + x[2] + d : d ? "+" + d : ""; };
   const isNew = !c.id;
   window.scrollTo(0, 0);
   $("sh-title").textContent = isNew ? "Новый клиент" : "Данные клиента";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = "‹";
   const back = () => { cfOpen = false; if (opt.sale) { cart.step = "client"; sellClient(); } else renderShop(); window.scrollTo(0, 0); };
   head.onclick = back;
-  const ph = (id, v) => `<div class="nc-phone"><span class="nc-cc">🇺🇿 +998</span><input id="${id}" inputmode="tel" value="${esc(fmt(v))}" placeholder="(XX) XXX XX XX"></div>`;
+  const ph = (id, v, k) => `<div class="nc-phone"><select class="nc-cc" id="${id}-cc" title="Страна">${PH_CC.map(x => `<option value="${x[0]}" ${x[0] === k ? "selected" : ""}>${x[1]} +${x[2]}</option>`).join("")}</select>
+    <input id="${id}" inputmode="tel" value="${esc(fmt(v, k))}" placeholder="${CC(k)[3] === 10 ? "XXX XXX XX XX" : "(XX) XXX XX XX"}"></div>`;
   $("shop-body").innerHTML = `
     <div class="nc-cap">Основные</div>
     <div class="card nc-sec">
       <div class="nc-grid"><input id="nc-first" maxlength="40" value="${esc(f.first)}" placeholder="Имя"><input id="nc-last" maxlength="40" value="${esc(f.last)}" placeholder="Фамилия"></div>
-      ${ph("nc-phone", f.phone)}
-      ${f.more ? `<div class="nc-two">${ph("nc-phone2", f.phone2)}<button class="nc-x" id="nc-rm" aria-label="Убрать">✕</button></div>`
+      ${ph("nc-phone", f.phone, f.cc)}
+      ${f.more ? `<div class="nc-two">${ph("nc-phone2", f.phone2, f.cc2)}<button class="nc-x" id="nc-rm" aria-label="Убрать">✕</button></div>`
         : `<button class="nc-more" id="nc-more"><span>＋</span>Добавить ещё один номер</button>`}
     </div>
     <div class="nc-cap">Дополнительно</div>
@@ -9180,7 +9196,9 @@ function clientEdit(c, opt, f) {
     <div class="bottom-bar"><button class="btn btn-soft" id="nc-cancel">Отменить</button><button class="btn btn-main" id="nc-save">Сохранить</button></div>`;
   const read = () => Object.assign(f, {first: $("nc-first").value.trim(), last: $("nc-last").value.trim(), phone: $("nc-phone").value.replace(/\D/g, ""),
     phone2: $("nc-phone2") ? $("nc-phone2").value.replace(/\D/g, "") : f.phone2, note: $("nc-note") ? $("nc-note").value : f.note});
-  ["nc-phone", "nc-phone2"].forEach(id => { const el = $(id); if (el) el.oninput = () => { const d = el.value.replace(/\D/g, "").slice(0, 12); el.value = fmt(d); }; });
+  ["nc-phone", "nc-phone2"].forEach(id => { const el = $(id), ck = id === "nc-phone" ? "cc" : "cc2"; if (!el) return;
+    el.oninput = () => { const d = el.value.replace(/\D/g, "").slice(0, 12); el.value = fmt(d, f[ck]); };
+    $(id + "-cc").onchange = e => { read(); f[ck] = e.target.value; clientEdit(c, opt, f); setTimeout(() => $(id) && $(id).focus(), 50); }; });
   if ($("nc-more")) $("nc-more").onclick = () => { read(); f.more = true; clientEdit(c, opt, f); setTimeout(() => $("nc-phone2").focus(), 50); };
   if ($("nc-rm")) $("nc-rm").onclick = () => { read(); f.more = false; f.phone2 = ""; clientEdit(c, opt, f); };
   document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { f.gender = f.gender === b.dataset.g ? "" : b.dataset.g;
@@ -9191,17 +9209,18 @@ function clientEdit(c, opt, f) {
   $("nc-save").onclick = async () => {
     read();
     if (!f.first) return toast("Введите имя");
-    if (f.phone.length < 9) return toast("Введите номер полностью");
-    if (f.more && f.phone2 && f.phone2.length < 9) return toast("Второй номер введите полностью");
+    const okLen = (d, k) => d.length === CC(k)[3] || (d.length > CC(k)[3] && d.length <= 12);
+    if (!okLen(f.phone, f.cc)) return toast(`Введите номер полностью (${CC(f.cc)[4]}: ${CC(f.cc)[3]} цифр после +${CC(f.cc)[2]})`);
+    if (f.more && f.phone2 && !okLen(f.phone2, f.cc2)) return toast("Второй номер введите полностью");
     if (!f.birth && (isNew || !c.birth)) return toast("Выберите день рождения");
     const btn = $("nc-save"); btn.disabled = true;
-    let r; try { r = await cpost({action: "save", id: c.id || null, name: [f.first, f.last].filter(Boolean).join(" "), phone: full(f.phone),
-      phone2: f.more ? full(f.phone2) : "", birth: f.birth, gender: f.gender, note: f.note,
+    let r; try { r = await cpost({action: "save", id: c.id || null, name: [f.first, f.last].filter(Boolean).join(" "), phone: full(f.phone, f.cc),
+      phone2: f.more ? full(f.phone2, f.cc2) : "", birth: f.birth, gender: f.gender, note: f.note,
       ...(shopS.me.role === "owner" && f.manager_id ? {manager_id: f.manager_id} : {})}); } catch (e) { btn.disabled = false; return toast(e.message); }
     btn.disabled = false; toast(r.msg);
     if (!r.ok && !(r.id && isNew)) return;  // ошибка; «уже есть» — просто откроем этого клиента
     cfOpen = false; csRecent = null;
-    if (opt.sale) { let k; try { k = await api("/api/shop/client", {phone: full(f.phone)}); } catch (e) { return toast(e.message); }
+    if (opt.sale) { let k; try { k = await api("/api/shop/client", {phone: full(f.phone, f.cc)}); } catch (e) { return toast(e.message); }
       cart.client = k; if (snum(cart.spend) > k.points) cart.spend = 0; cart.step = "details"; shopSell(); window.scrollTo(0, 0); return; }
     if (c.id) renderShop(); else openClient(r.id);
   };
@@ -9243,7 +9262,7 @@ async function shopClient() {
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
       ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", esc(c.phone))}${c.phone2 ? kv("Второй номер", esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
   if (cliTab === "hist") {
     const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
     const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
@@ -9323,7 +9342,7 @@ async function shopClient() {
   const canEdit = P.includes("sell") || P.includes("settings");
   $("sh-title").textContent = "Карточка клиента";
   $("shop-body").innerHTML = `<div class="cc-head"><div class="cl-ava">${esc((c.name || "?").trim().slice(0, 1).toUpperCase())}</div>
-      <div class="cc-hn"><b>${esc(c.name || "Без имени")}</b><span>${esc(c.phone)} · добавлен ${esc(c.added || c.since || "—")}${c.hidden ? " · скрыт" : ""}</span></div>
+      <div class="cc-hn"><b>${esc(c.name || "Без имени")}</b><span>${phFlag(c.phone)}${esc(c.phone)} · добавлен ${esc(c.added || c.since || "—")}${c.hidden ? " · скрыт" : ""}</span></div>
       <div class="cc-hb">${owner ? `<button class="btn btn-soft cc-red" id="cc-del">Удалить</button>` : ""}
         ${c.debt && P.includes("debts") ? `<button class="btn btn-soft" id="cc-repay">Погасить долг · ${sm(c.debt)}</button>` : ""}
         ${canEdit ? `<button class="btn btn-main" id="cc-edit">Редактировать</button>` : ""}</div></div>
