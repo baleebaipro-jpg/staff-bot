@@ -1186,6 +1186,29 @@ def repay(uid: int, d: dict):
                   f"✅ Принято {amount:,.0f}. Осталось {left_after:,.0f}".replace(",", " "))
 
 
+def debt_card(uid: int, sale_id: int) -> dict:
+    """Окно долга (как в BILLZ): сумма / погашено / остаток, история погашений, детали долга."""
+    with core.db() as c:
+        rows = _visible_sales(c, uid, "id=? AND debt_amount>0", (int(sale_id),))
+        if not rows:
+            return {"ok": False, "msg": "Долг не найден."}
+        s = rows[0]
+        cl = dict(c.execute("SELECT * FROM shop_clients WHERE id=?", (s["client_id"],)).fetchone() or {}) if s["client_id"] else {}
+        pt = c.execute("SELECT title FROM shop_points WHERE id=?", (s["point_id"],)).fetchone() if s.get("point_id") else None
+        pays = [dict(r) for r in c.execute(
+            "SELECT d.*, t.title, t.icon FROM shop_debt_pays d LEFT JOIN shop_pay_types t ON t.id=d.pay_type_id "
+            "WHERE d.sale_id=? ORDER BY d.created_at DESC, d.id DESC", (int(sale_id),))]
+        paid = _paid_map(c)
+    r = _debt_row(s, paid, {s.get("point_id"): pt[0] if pt else ""}, {"name": cl.get("name") or "", "phone": cl.get("phone") or ""})
+    hist = [{"amount": p["amount"], "date": _dmy(p["created_at"]), "time": (p["created_at"] or "")[11:16],
+             "type": f"{p['icon'] or ''} {p['title'] or ''}".strip() or ("🔁 BILLZ" if "BILLZ" in (p["note"] or "") else "—"),
+             "by": core.name(p["by_uid"]) if p["by_uid"] else "", "note": p["note"] or ""} for p in pays]
+    r.update(ok=True, history=hist, sale_amount=s.get("amount") or 0, created_time=(s.get("created_at") or "")[11:16],
+             seller=core.name(s["seller_id"]) if s.get("seller_id") else "", cashier=core.name(s["cashier_id"]) if s.get("cashier_id") else "",
+             note=s.get("note") or "", can_pay=shop.can(uid, "debts"), can_edit=_owner_view(uid) or shop.can(uid, "debts"))
+    return r
+
+
 def set_due(uid: int, sale_id: int, due: str):
     if not _owner_view(uid) and not shop.can(uid, "debts"):
         return False, "Нет права."
