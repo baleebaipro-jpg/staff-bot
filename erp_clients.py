@@ -1056,6 +1056,18 @@ def _debt_f_ok(r, cl, f, today, soon) -> bool:
     return not (lo and v < lo) and not (hi and v > hi)
 
 
+def _debt_narrow(rows, cls, q="", f=None):
+    """Поиск + доп. фильтры «Долгов» (одинаково для списка и цифр справа)."""
+    if q:
+        rows = [r for r in rows if q in f"{r['name']} {r['phone']} {r['point']} {r['sale_id']}".lower()]
+    f = {k: v for k, v in (f or {}).items() if v not in (None, "", 0)} if isinstance(f, dict) else {}
+    if f:
+        today = core.now().strftime("%Y-%m-%d")
+        soon = (core.now() + timedelta(days=7)).strftime("%Y-%m-%d")
+        rows = [r for r in rows if _debt_f_ok(r, cls.get(r["client_id"]) or {}, f, today, soon)]
+    return rows
+
+
 def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int = 300, f: dict = None) -> dict:
     """flt: all — все непогашенные и погашенные, overdue — просроченные, open — не погашенные, partial — частично, paid — погашенные.
     f — доп. фильтры: point, owner / city / shop ("-" — не указано), due (soon — оплата в ближайшие 7 дней, nodue — без срока), min / max."""
@@ -1074,13 +1086,7 @@ def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int =
         rows = [r for r in rows if r["state"] != "paid" and r["paid"] > 0.5]
     elif flt == "paid":
         rows = [r for r in rows if r["state"] == "paid"]
-    if q:
-        rows = [r for r in rows if q in f"{r['name']} {r['phone']} {r['point']} {r['sale_id']}".lower()]
-    f = {k: v for k, v in (f or {}).items() if v not in (None, "", 0)} if isinstance(f, dict) else {}
-    if f:
-        today = core.now().strftime("%Y-%m-%d")
-        soon = (core.now() + timedelta(days=7)).strftime("%Y-%m-%d")
-        rows = [r for r in rows if _debt_f_ok(r, cls.get(r["client_id"]) or {}, f, today, soon)]
+    rows = _debt_narrow(rows, cls, q, f)
     rows.sort(key=lambda r: (r["created"], r["sale_id"]), reverse=True)  # как в BILLZ: сверху самые новые по дате выдачи
     open_rows = [r for r in rows if r["state"] != "paid"]
     offset, limit = max(0, int(offset or 0)), max(1, min(500, int(limit or 300)))
@@ -1088,12 +1094,18 @@ def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int =
             "overdue": round(sum(r["left"] for r in open_rows if r["state"] == "overdue"), 2)}
 
 
-def debt_stats(uid: int) -> dict:
-    """Статистика долгов (как в BILLZ): всего выдано в долг, погашено, осталось; должники; погашенные / непогашенные / просроченные."""
+def debt_stats(uid: int, f: dict = None, q: str = "") -> dict:
+    """Статистика долгов (как в BILLZ): всего выдано в долг, погашено, осталось; должники; погашенные / непогашенные / просроченные.
+    f / q — те же фильтры и поиск, что в списке «Долгов»: цифры считаются по выбранному."""
+    q = str(q or "").strip().lower()
     with core.db() as c:
         sales = _visible_sales(c, uid, "status='ok' AND debt_amount>0")
         paid = _paid_map(c)
-    rows = [_debt_row(s, paid, {}) for s in sales]
+        pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")} if (f or q) else {}
+        cls = {r["id"]: dict(r) for r in c.execute("SELECT * FROM shop_clients")} if (f or q) else {}
+    rows = [_debt_row(s, paid, pts, cls.get(s["client_id"], {"name": "", "phone": ""}) if (f or q) else None) for s in sales]
+    if f or q:
+        rows = _debt_narrow(rows, cls, q, f)
     total = round(sum(r["amount"] for r in rows), 2)
     repaid = round(sum(r["paid"] for r in rows), 2)
     open_rows = [r for r in rows if r["state"] != "paid"]
