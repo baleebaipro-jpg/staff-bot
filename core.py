@@ -510,6 +510,8 @@ def init_db():
     followup.init()
     import managers
     managers.init()
+    import subs  # подписка Silver / Gold через закрытые каналы
+    subs.init()
     import projects as _projects  # 🔁 повторяющиеся задачи в проектах
     _projects.init()
     migrate_roles()  # должности v2

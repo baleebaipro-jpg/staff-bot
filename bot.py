@@ -44,6 +44,7 @@ import posts
 import projects
 import relay
 import showcase
+import subs
 import staff_text as st
 
 AVATAR_DIR = getattr(config, "AVATAR_DIR", "/home/abdullohbe/avatars")
@@ -185,6 +186,13 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
     raise ApplicationHandlerStop
 
 
+async def subs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/subs — руководителю: как работает подписка через каналы (каналы, подгонка, последние смены статуса)."""
+    m = update.effective_message
+    if m and core.is_admin(update.effective_user.id):
+        await m.reply_text(subs.status_text())
+
+
 async def invite_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/invite — руководителю: ссылка входа в клиентский бот; /invite new — новая ссылка (старая перестанет работать)."""
     m = update.effective_message
@@ -308,6 +316,7 @@ async def client_menu(update: Update, greet: bool = False) -> None:
     """Главная точка для клиента: ведёт по шагам регистрации или показывает меню."""
     u = update.effective_user
     core.save_client(u.id, first_name=u.first_name or "", username=u.username or "")
+    subs.apply_pending(u.id)  # статус из канала подписки, полученный до регистрации
     cl = core.get_client(u.id)
     lang = cl.get("lang")
     if not lang:  # шаг 1 — язык
@@ -2067,6 +2076,7 @@ def build_client_app() -> Application:
     capp = Application.builder().token(config.CLIENT_BOT_TOKEN).concurrent_updates(True).build()
     capp.bot_data["role"] = "client"
     capp.add_handler(TypeHandler(Update, bizwatch.on_update), group=-100)  # бизнес-чаты — бот молчит
+    capp.add_handler(TypeHandler(Update, subs.on_update), group=-99)  # подписка: вход / выход из каналов Silver / Gold
     capp.add_handler(TypeHandler(Update, client_invite_gate), group=-3)  # закрытый вход: только по ссылке с кодом
     capp.add_handler(TypeHandler(Update, remember_client), group=-2)
     capp.add_handler(TypeHandler(Update, gate), group=-1)
@@ -2102,6 +2112,7 @@ async def _run_both(app: Application, capp: Application) -> None:
             await set_menu_button(capp)
             await capp.start()
             await capp.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+            asyncio.create_task(subs.sync_loop(capp.bot))  # подписка: подогнать тех, кто уже в каналах
         await start_biz_bot()
         await rename_penalty_chats(app.bot)
         outbox = asyncio.create_task(outbox_loop(app, capp))
@@ -2149,6 +2160,7 @@ def main() -> None:
     app.add_handler(CommandHandler(["savdo", "savdo_tovar", "erp_savdo"], savdo_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("invite", invite_cmd))
+    app.add_handler(CommandHandler("subs", subs_cmd))
     app.add_handler(CommandHandler("grouplink", grouplink_cmd))
     app.add_handler(CommandHandler("groupadmin", groupadmin_cmd))
     app.add_handler(TypeHandler(Update, note_chat), group=-49)  # запоминать группы, где есть бот
