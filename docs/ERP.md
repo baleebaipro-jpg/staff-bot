@@ -779,3 +779,8 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 сохраняет все строки сразу (`/api/shop/settings` action `pay_types`, items `[{id, title, icon, kind, active}]` →
 `shop.save_pay_type` для каждой; пустые новые строки пропускаются). Ушли с несохранёнными изменениями — вопрос
 «Сохранить изменения в типах оплаты?» (`ptGuard` / `leaveOk`: «Назад» и меню слева). Удалять нельзя — только выключить.
+
+## Компьютер: кнопки внизу всегда видны
+
+Класс `.bottom-bar.dk-stick` (CSS `body.erp-desk #shop-body > .bottom-bar.dk-stick`, sticky bottom 0): «Отложить / Перейти к оплате»,
+«Отложить / Оплатить» в новой продаже и «Сохранить» в «💳 Типы оплаты» — закреплены внизу, листать до них не нужно.
