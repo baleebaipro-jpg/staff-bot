@@ -3562,9 +3562,15 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .rk-net u { text-decoration: none; background: #f59e0b; color: #fff; border-radius: 99px; padding: 1px 8px; font-size: 11.5px; }
   .rk-net i { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: none; } .rk-net.off i { background: #ef4444; }
   .rk-net.off { background: rgba(239,68,68,.12); color: #dc2626; }
-  body.erp-ui .ds-logo + .rk-net { display: inline-flex; }
+  /* онлайн / офлайн — кольцо вокруг кружка профиля (как сторис): зелёное / красное, плавно; точка — продажи ждут отправки */
+  body.rk-app .ds-ava, body.rk-app .sh-ava { position: relative; outline: 2.5px solid #22c55e; outline-offset: 2px; transition: outline-color 1.2s ease; }
+  body.rk-app.rk-off .ds-ava, body.rk-app.rk-off .sh-ava { outline-color: #ef4444; }
+  body.rk-app .sh-ava { overflow: visible !important; }
+  body.rk-app .ds-ava::after, body.rk-app .sh-ava::after { content: ""; position: absolute; right: -4px; top: -4px; width: 12px; height: 12px; border-radius: 50%;
+    background: #f59e0b; box-shadow: 0 0 0 2px var(--bg, #fff); opacity: 0; transform: scale(.4); transition: opacity .8s ease, transform .8s ease; }
+  body.rk-app.rk-pend .ds-ava::after, body.rk-app.rk-pend .sh-ava::after { opacity: 1; transform: none; }
   .rk-ban { position: fixed; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; margin: 0; box-shadow: 0 6px 20px rgba(0,0,0,.15); background: #fff; }
-  body.rk-off:not(.erp-desk) .rk-ban { display: inline-flex; }
+
   .ds-logo .ds-rk { width: 34px; height: 34px; border-radius: 9px; flex: none; }
   body.erp-ui .ds-logo b { letter-spacing: .06em !important; font-weight: 700 !important; font-size: 17px !important; }
   .ds-theme { display: flex; gap: 2px; margin: 10px 8px 4px; padding: 3px; border-radius: 12px; background: var(--card2); }
@@ -5241,23 +5247,24 @@ function rkPrint(it) {
 function rkSetOff(v) {
   if (RK.off === v) return;
   RK.off = v; rkBadge();
-  if (v) { if (!RK.forced) toast("🔴 Нет интернета — работаю офлайн, с базой на устройстве"); rkPing(); }
+  if (v) rkPing();  // без всплывающих сообщений — только кольцо вокруг профиля
 }
 function rkPing() {
   clearTimeout(RK.ping); if (!RK.off) return;
   RK.ping = setTimeout(() => fetch("/health", {cache: "no-store"}).then(r => { if (!r.ok) throw 0;
-    RK.off = false; rkBadge(); if (!RK.forced) { toast("🟢 Интернет есть — онлайн"); rkSync().then(() => { if (typeof loadShop === "function" && shopS) loadShop(true); rkPackRefresh(); }); } })
+    RK.off = false; rkBadge(); if (!RK.forced) { rkSync().then(() => { if (typeof loadShop === "function" && shopS) loadShop(true); rkPackRefresh(); }); } })
     .catch(() => rkPing()), 10000);
 }
 const rkTime = t => { if (!t) return "—"; const d = new Date(t); return d.toLocaleDateString("ru-RU", {day: "2-digit", month: "2-digit"}) + " " + d.toTimeString().slice(0, 5); };
 function rkBadge() {
   if (!ERP_APP) return;
   const off = RK.forced || RK.off;
-  document.body.classList.toggle("rk-off", off);
-  let ban = $("rk-ban");
-  if (!ban && document.body) { ban = document.createElement("button"); ban.id = "rk-ban"; ban.className = "rk-net rk-ban"; ban.onclick = rkSheet; document.body.appendChild(ban); }
+  if (!document.body) return;
+  document.body.classList.add("rk-app"); document.body.classList.toggle("rk-off", off);
   const at = RK.pack ? rkTime(RK.pack.saved) : "";
-  rkQ.get().then(q => { const n = q.filter(x => !x.sent).length; document.querySelectorAll(".rk-net").forEach(b => { let s = b.querySelector("u");
+  rkQ.get().then(q => { const n = q.filter(x => !x.sent).length; document.body.classList.toggle("rk-pend", n > 0);
+    document.querySelectorAll(".ds-ava, .sh-ava").forEach(a => a.title = (off ? "Офлайн" : "Онлайн") + (n ? ` · ждут отправки: ${n}` : ""));
+    document.querySelectorAll(".rk-net").forEach(b => { let s = b.querySelector("u");
     if (!n) { if (s) s.remove(); return; } if (!s) { s = document.createElement("u"); b.appendChild(s); } s.textContent = `ждут отправки: ${n}`; }); });
   document.querySelectorAll(".rk-net").forEach(b => { b.classList.toggle("off", off);
     b.innerHTML = `<i></i>${off ? "Офлайн" + (at ? " · база " + at : "") : RK.loading ? "Онлайн · сохраняю базу…" : "Онлайн"}`; });
@@ -8230,7 +8237,7 @@ function erpSide() {
     return `<div class="ds-g ${on ? "open" : ""}"><button class="ds-h ${here ? "here" : ""}" data-dg="${t}"><span class="ds-i">${ERP_ICONS[ic]}</span><span class="ds-t">${t}</span><span class="ds-ch">›</span></button>
       <div class="ds-items"><div class="ds-in">${items.join("")}</div></div></div>`; };
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
-  el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div><button class="rk-net" data-rknet></button>
+  el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div>
     <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
       ${grp("cart", "Товары", [it("catalog", "Каталог")])}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
