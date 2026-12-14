@@ -179,6 +179,7 @@ T = {
         "ru": "👤 Личный менеджер — для клиентов Silver и Gold.\nВаш статус: {tier}. Как только вы перейдёте на Silver, у вас появится личный менеджер ✨",
         "en": "👤 A personal manager is available for Silver and Gold clients.\nYour status: {tier}. Once you reach Silver, you'll get your own personal manager ✨",
     },
+    "close_btn": {"uz": "Yopish", "ru": "Закрыть", "en": "Close"},
     "post_mgr_btn": {
         "uz": "✍️ Menejerga yozish",
         "ru": "✍️ Написать менеджеру",

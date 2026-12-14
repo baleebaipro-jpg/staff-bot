@@ -1082,8 +1082,28 @@ async function openChannel() {
   haptic();
   try {
     const r = await (await post("/api/client_channel", {})).json();
-    if (r.link) { if (r.msg) toast(r.msg); setTimeout(() => open(r.link), 500); } else toast(r.msg || "—");
+    if (r.link) { if (r.msg) toast(r.msg); setTimeout(() => open(r.link), 500); }
+    else if (r.status === "no_purchase") chNoBuy(r);  // заметное окно + «Написать менеджеру» (XUPING Bonus)
+    else toast(r.msg || "—");
   } catch (e) { toast("⚠️"); }
+}
+function chNoBuy(r) {
+  const [head, ...rest] = String(r.msg || "").replace(/^📢\s*/, "").split(". ");
+  const w = document.createElement("div");
+  w.style.cssText = "position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.6);display:flex;align-items:flex-end;justify-content:center";
+  w.innerHTML = `<div style="width:100%;max-width:520px;background:#1b1530;color:#fff;border-radius:22px 22px 0 0;padding:22px 18px calc(18px + env(safe-area-inset-bottom));text-align:center;font-family:inherit">
+    <div style="font-size:54px;line-height:1">📢</div>
+    <div style="font-size:19px;font-weight:800;margin:12px 0 6px">${esc(head)}${rest.length ? "." : ""}</div>
+    <div style="font-size:15px;line-height:1.45;opacity:.85">${esc(rest.join(". "))}</div>
+    ${r.mgr && r.mgr.url ? `<button id="ch-mgr" style="width:100%;margin-top:18px;padding:15px;border:0;border-radius:14px;font:700 16px inherit;color:#fff;background:linear-gradient(135deg,#a07cff,#6d3df0)">${esc(r.mgr_btn || "✍️")}</button>
+      <div style="font-size:12.5px;opacity:.6;margin-top:6px">👤 ${esc(r.mgr.name)}</div>` : ""}
+    <button id="ch-close" style="width:100%;margin-top:10px;padding:13px;border:0;border-radius:14px;font:600 15px inherit;color:#fff;background:rgba(255,255,255,.1)">${esc(r.close || "OK")}</button></div>`;
+  document.body.appendChild(w);
+  const close = () => w.remove();
+  w.onclick = ev => { if (ev.target === w) close(); };
+  w.querySelector("#ch-close").onclick = close;
+  const m = w.querySelector("#ch-mgr");
+  if (m) m.onclick = () => { close(); open(r.mgr.url); };
 }
 // XUPING Bonus: вместо слайдов — «Стать Silver» (только Bronza), как в старом кабинете
 function silverUp(t) {

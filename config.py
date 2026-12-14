@@ -148,6 +148,7 @@ SILVER_UPGRADE_SOON = True  # True — кнопка видна, но не раб
 # Подписка Silver / Gold (бот подписки на другом сервере выдаёт ссылку в канал и удаляет, когда срок кончился):
 # XUPING Bonus — админ каналов; в канале → статус, удалили → статус ниже (subs.py). Gold — найдётся по названию «gold».
 SUB_CHANNELS = {"silver": -1004354596254, "gold": None}  # XUPING (Silver Tarif), XP (Gold Plan)
+CLIENT_DEFAULT_MANAGER = 6658459389  # Omina Sadikova — общий менеджер (окно «Канал» без покупок, если своего нет)
 CLIENT_CHANNEL_MIN_PURCHASES = 1  # с какой суммы покупок (сум) открывается канал
 CLIENT_CHANNEL_LINK_HOURS = 24
 
