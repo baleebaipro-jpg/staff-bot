@@ -1,7 +1,7 @@
 {
   "name": "radi-erp-desktop",
-  "version": "1.0.1",
-  "description": "RADI ERP — учёт продаж для Windows",
+  "version": "1.1.0",
+  "description": "R-Kassa — учёт продаж для Windows",
   "author": "RADI & CO",
   "license": "UNLICENSED",
   "private": true,
@@ -16,14 +16,14 @@
   },
   "build": {
     "appId": "uz.radi.erp.desktop",
-    "productName": "RADI ERP",
+    "productName": "R-Kassa",
     "copyright": "RADI & CO",
     "directories": { "output": "dist", "buildResources": "build" },
     "files": ["main.js", "preload.js", "build/icon.ico"],
     "win": {
       "target": [{ "target": "nsis", "arch": ["x64"] }],
       "icon": "build/icon.ico",
-      "artifactName": "RADI-ERP-Setup-${version}.${ext}"
+      "artifactName": "R-Kassa-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": true,
@@ -31,7 +31,7 @@
       "runAfterFinish": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "RADI ERP"
+      "shortcutName": "R-Kassa"
     }
   }
 }

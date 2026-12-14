@@ -807,3 +807,11 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 (за 3 дня, за 1 день, в день срока, через 5 дней) по долгам XUPING — туда же (`erp_clients.debt_reminders`, `xgroups`).
 Кому: `erp_testbot.xp_bot_uid` — `shop_clients.bot_uid` или номер из бота (без пробного режима); язык — `clients.lang` (uz / ru).
 Долги RADI — как раньше, в тестовый бот. Долги из BILLZ без напоминаний, пока не включён flag `billz_debt_remind`.
+
+## Название «R-Kassa» и новая иконка
+
+Приложение RADI ERP теперь называется **R-Kassa**: Windows (`productName`, ярлык, окно, установщик `R-Kassa-Setup-*.exe`, версия 1.1.0,
+сборка «Build R-Kassa (Windows)» → `R-Kassa-Windows`), Android (`app_name`, versionCode 5 / 1.4, тот же ключ подписи — ставится поверх),
+браузер с `?app=erp` (заголовок вкладки «R-Kassa», иконка `static/r-kassa-*.png`), меню слева на компьютере (иконка + «R-Kassa»).
+Иконка: белый фон, фиолетовый чек с белой буквой R (рисунок — SVG → PNG; Android `mipmap-*/ic_launcher*.png`, Windows `build/icon.ico`).
+Внутренние имена (пакет `uz.radi.erp`, `?app=erp`, `/app/radi-erp.apk`) не менялись — входы и ссылки работают как раньше.

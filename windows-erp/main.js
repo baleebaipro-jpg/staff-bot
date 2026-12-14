@@ -38,7 +38,7 @@ if (!gotLock) {
       minHeight: 600,
       backgroundColor: "#000000",
       autoHideMenuBar: true,
-      title: "RADI ERP",
+      title: "R-Kassa",
       icon: path.join(__dirname, "build", "icon.ico"),
       webPreferences: {
         preload: path.join(__dirname, "preload.js"),

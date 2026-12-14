@@ -401,7 +401,7 @@ def api_app_team_token():
     tok = (request.get_json(silent=True) or {}).get("appToken")
     uid = appauth.session_user(tok)
     if not uid or not appauth.session_platform(tok).startswith("erp"):
-        return jsonify(ok=False, msg="Войдите в RADI ERP заново"), 403
+        return jsonify(ok=False, msg="Войдите в R-Kassa заново"), 403
     if not (core.employee(uid) or core.is_admin(uid)):
         return jsonify(ok=False, msg="Вас нет в команде RADI Team"), 403
     with core.db() as c:  # одна такая сессия на человека — старые (прошлые нажатия) убираем
@@ -2321,6 +2321,9 @@ PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Личный кабинет</title>
+<script>/* R-Kassa (бывш. RADI ERP, ?app=erp): своё название вкладки / окна и иконка */
+if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
+  [["icon", "/static/r-kassa-192.png"], ["apple-touch-icon", "/static/r-kassa-180.png"]].forEach(([r, h]) => { const l = document.createElement("link"); l.rel = r; l.href = h; document.head.appendChild(l); }); }</script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   @font-face { font-family: "Inter ERP"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/static/fonts/inter-cyrillic-ext-opsz-normal.woff2) format("woff2-variations"), url(/static/fonts/inter-cyrillic-ext-opsz-normal.woff2) format("woff2"); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
@@ -3516,6 +3519,8 @@ PAGE = r"""<!doctype html>
   body.erp-ui .ds-i { color: var(--text) !important; } body.erp-ui .ds-h.here .ds-t { color: var(--text) !important; font-weight: 600; }
   body.erp-ui .ds-logo b { font-weight: 500; letter-spacing: .32em; font-size: 15px; }
   body.erp-ui .ds-logo span { border-radius: 50% !important; }
+  .ds-logo .ds-rk { width: 34px; height: 34px; border-radius: 9px; flex: none; }
+  body.erp-ui .ds-logo b { letter-spacing: .06em !important; font-weight: 700 !important; font-size: 17px !important; }
   .ds-theme { display: flex; gap: 2px; margin: 10px 8px 4px; padding: 3px; border-radius: 12px; background: var(--card2); }
   .ds-theme button { flex: 1; border: 0; background: none; color: var(--hint); font: inherit; font-size: 13px; padding: 7px 0; border-radius: 9px; cursor: pointer;
     display: flex; align-items: center; justify-content: center; gap: 6px; }
@@ -7914,7 +7919,7 @@ function erpSide() {
     return `<div class="ds-g ${on ? "open" : ""}"><button class="ds-h ${here ? "here" : ""}" data-dg="${t}"><span class="ds-i">${ERP_ICONS[ic]}</span><span class="ds-t">${t}</span><span class="ds-ch">›</span></button>
       <div class="ds-items"><div class="ds-in">${items.join("")}</div></div></div>`; };
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
-  el.innerHTML = `<div class="ds-logo"><span>R</span><b>RADI ERP</b></div>
+  el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div>
     <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
       ${grp("cart", "Товары", [it("catalog", "Каталог")])}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
@@ -8946,7 +8951,7 @@ function shopMenu() {
     + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
       <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
   $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>Оформление</b><div class="hint" style="font-size:12.5px;margin:4px 0 8px">День — светлая тема, ночь — тёмная.</div>${themeSwitch()}</div>`);
-  if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение RADI ERP (Android)</b>
+  if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение R-Kassa (Android)</b>
     <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Ссылка для сотрудников: скачать и установить. Вход — через бот сотрудников или по логину и паролю (Настройки → Сотрудники).</div>
     <button class="btn btn-soft" style="width:100%" id="mi-apk">Скопировать ссылку</button></div>`);
   if ($("mi-apk")) $("mi-apk").onclick = () => { const u = location.origin + "/app/radi-erp.apk";
@@ -9027,7 +9032,7 @@ async function shopCompanyPage() {
         <div><div class="f-lbl">KPI старшего, %</div><input id="se-spct" inputmode="decimal" value="${x.senior_pct || 0}"></div></div>
       <div class="f-lbl">Старший</div><select id="se-sen">${opt(d.staff.filter(y => y.id !== x.id).map(y => [y.id, y.name]), x.senior_id, "— без старшего —")}</select>
       <div class="f-lbl">Доступы</div><div class="perm-chk">${Object.entries(d.perm_titles).map(([k, t]) => `<label><input type="checkbox" data-sp value="${k}" ${(x.perms || []).includes(k) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
-      <div class="f-lbl">🔑 Вход в RADI ERP по логину и паролю${x.login ? " · сейчас: " + esc(x.login) : ""}</div>
+      <div class="f-lbl">🔑 Вход в R-Kassa по логину и паролю${x.login ? " · сейчас: " + esc(x.login) : ""}</div>
       <div class="two"><input id="se-login" value="${esc(x.login || "")}" placeholder="логин" autocapitalize="none" style="margin:0"><input id="se-pass" placeholder="${x.login ? "новый пароль" : "пароль (от 6)"}" autocomplete="off" style="margin:0"></div>
       ${sheetBtns("Сохранить")}
       ${x.role !== "none" ? `<button class="btn btn-soft" style="width:100%;margin-top:8px;color:var(--red)" id="se-del">Убрать из компании</button>` : ""}`);
