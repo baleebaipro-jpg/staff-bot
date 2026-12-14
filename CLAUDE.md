@@ -85,6 +85,8 @@
 - **Закрытый канал:** `config.CLIENT_CHANNEL_ID`; `channel_link` — личная одноразовая ссылка-заявка (24 ч, только с покупкой),
   `channel_join_request` — одобряет только владельца ссылки; «Открыть канал» — `core.channel_open_url`.
   Кнопка под постом: `t.me/<бот>?start=channel`.
+  Без покупок в кабинете — окно `chNoBuy` (и в `erp_testbot.py`) с «✍️ Menejerga yozish»: `managers.client_contact` — менеджер
+  из RADI ERP / кабинета, иначе общий `config.CLIENT_DEFAULT_MANAGER` (Omina Sadikova).
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).

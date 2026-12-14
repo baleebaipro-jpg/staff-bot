@@ -156,3 +156,28 @@ def client_text(client_uid: int, lang: str):
     else:
         who = f'<a href="tg://user?id={mid}">{name}</a>'
     return i18n.t(lang, "manager_info", name=who, tier=core.tier_title(tier)), m["url"]
+
+
+def client_contact(uid: int) -> dict:
+    """Кому написать клиенту XUPING Bonus (окно «📢 Канал» без покупок): его менеджер из RADI ERP или из кабинета,
+    иначе — общий менеджер config.CLIENT_DEFAULT_MANAGER (Omina Sadikova). {'name', 'url'} или {}."""
+    import re
+    cl = core.get_client(uid) or {}
+    tail = re.sub(r"\D", "", str(cl.get("phone") or ""))[-9:]
+    mid = None
+    try:
+        with core.db() as c:
+            r = c.execute("SELECT manager_id FROM shop_clients WHERE manager_id IS NOT NULL AND (bot_uid=? OR "
+                          "(? <> '' AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?))) ORDER BY id LIMIT 1",
+                          (uid, tail, "%" + tail, "%" + tail)).fetchone()
+            mid = r[0] if r else None
+    except Exception:  # noqa: BLE001 — база без ERP
+        pass
+    mid = mid or get(uid)
+    out = {}
+    for m in (mid, getattr(config, "CLIENT_DEFAULT_MANAGER", None)):
+        if m and (core.employee(m) or core.is_admin(m)):
+            ct = contact(m)
+            if ct["url"]:
+                return {"name": ct["name"], "url": ct["url"]}
+    return out

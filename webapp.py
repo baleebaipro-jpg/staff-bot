@@ -31,6 +31,7 @@ import tgnumbers
 import posts
 import projects
 import receipts
+import managers
 import showcase
 import staff_text as st
 
@@ -955,7 +956,8 @@ def api_client_channel(uid, data):
     stats = ({"purchases": trial["purchases"]} if trial else erp.sync_client(uid, True) if erp.enabled() and core.client_billz()
              else {"purchases": core.erp_purchases(uid)})
     if float((stats or {}).get("purchases") or 0) < getattr(config, "CLIENT_CHANNEL_MIN_PURCHASES", 1):
-        return jsonify(ok=False, status="no_purchase", msg=i18n.t(lang, "channel_no_purchase"))
+        return jsonify(ok=False, status="no_purchase", msg=i18n.t(lang, "channel_no_purchase"),
+                       mgr=managers.client_contact(uid), mgr_btn=i18n.t(lang, "post_mgr_btn"), close=i18n.t(lang, "close_btn"))
     link = core.channel_link_get(uid, chat)
     if not link:
         hours = getattr(config, "CLIENT_CHANNEL_LINK_HOURS", 24)
@@ -7362,10 +7364,25 @@ $("cl-channel").onclick = async () => {
     } else if (r.status === "link" && r.link) {
       toast(ct("channel_open"));
       setTimeout(() => { if (tg.openTelegramLink) tg.openTelegramLink(r.link); else location.href = r.link; }, 600);
-    } else toast(r.msg);
+    } else if (r.status === "no_purchase") chNoBuy(r);
+    else toast(r.msg);
   } catch (e) { toast(e.message); }
   b.disabled = false;
 };
+/* «📢 Канал» без покупок — заметное окно с кнопкой «Написать менеджеру» (свой менеджер или общий) */
+function chNoBuy(r) {
+  const [head, ...rest] = String(r.msg || "").replace(/^📢\s*/, "").split(". ");
+  invSheet(`<div style="text-align:center;padding:6px 4px 2px">
+    <div style="font-size:54px;line-height:1">📢</div>
+    <div style="font-size:19px;font-weight:800;margin:12px 0 6px">${esc(head)}${rest.length ? "." : ""}</div>
+    <div style="font-size:15px;line-height:1.45;opacity:.85">${esc(rest.join(". "))}</div>
+    ${r.mgr && r.mgr.url ? `<button class="btn btn-main" id="ch-mgr" style="width:100%;margin-top:18px;font-size:16px">${esc(r.mgr_btn || "✍️")}</button>
+      <div class="hint" style="font-size:12.5px;margin-top:6px">👤 ${esc(r.mgr.name)}</div>` : ""}
+    <button class="btn btn-soft" id="ch-close" style="width:100%;margin-top:10px">${esc(r.close || "OK")}</button></div>`);
+  $("ch-close").onclick = invSheetClose;
+  if ($("ch-mgr")) $("ch-mgr").onclick = () => { const u = r.mgr.url; invSheetClose();
+    if (u.startsWith("https://t.me/") && tg.openTelegramLink) tg.openTelegramLink(u); else if (tg.openLink) tg.openLink(u); else location.href = u; };
+}
 
 /* ---------- квитанции о доставке ---------- */
 let rcPicked = null, rcPhoto = null, rcFindT = null, rcStaff = false;  // rcStaff — раздел сотрудника (добавить квитанцию)
