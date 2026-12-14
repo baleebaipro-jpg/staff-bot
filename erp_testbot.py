@@ -105,16 +105,14 @@ def radi_co() -> int:
 
 
 def points(cid: int, co: int) -> float:
-    """Баллы клиента в одной компании (ручные изменения без продажи — у XUPING)."""
-    with core.db() as c:
-        return round(c.execute("SELECT COALESCE(SUM(l.amount), 0) FROM shop_loyalty l LEFT JOIN shop_sales s ON s.id=l.sale_id "
-                               "WHERE l.client_id=? AND COALESCE(s.company_id, ?)=?", (cid, XUPING_CO, co)).fetchone()[0], 2)
+    """Баллы клиента в одной компании (у каждой компании свои — shop_loyalty.company_id)."""
+    import shop
+    return shop.loyalty_balance(cid, co)
 
 
 def frozen(cid: int, co: int) -> list:
-    with core.db() as c:
-        return [dict(r) for r in c.execute("SELECT b.* FROM shop_bonus b JOIN shop_sales s ON s.id=b.sale_id WHERE b.client_id=? "
-                                           "AND b.status='frozen' AND s.company_id=? ORDER BY b.unfreeze_at", (cid, co))]
+    import shop
+    return shop.frozen_bonuses(cid, co)
 
 
 def trial_client(uid: int):
@@ -280,7 +278,7 @@ def bind(uid: int, phone: str, lang: str = "uz"):
         return None
     with core.db() as c:
         r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
-        if not r or not c.execute("SELECT 1 FROM shop_sales WHERE client_id=? AND company_id=?", (r["id"], radi_co())).fetchone():
+        if not r or not c.execute("SELECT 1 FROM shop_client_co WHERE client_id=? AND company_id=? AND hidden=0", (r["id"], radi_co())).fetchone():
             return None  # тестовый бот — только клиенты компании RADI
         c.execute("INSERT OR REPLACE INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?)",
                   (uid, r["id"], shop._phone(phone), lang, core.now().strftime(core.FMT)))
@@ -674,8 +672,8 @@ def me_data(uid: int, main: bool = False) -> dict:
             for r in c.execute("SELECT * FROM shop_sale_items WHERE sale_id IN (%s)" % ",".join(str(r["id"]) for r in rows[:50])):
                 items.setdefault(r["sale_id"], []).append({"name": r["name"], "qty": r["qty"], "price": r["price"]})
         paid = erp_clients._paid_map(c)
-        loy = [dict(r) for r in c.execute("SELECT l.* FROM shop_loyalty l LEFT JOIN shop_sales s ON s.id=l.sale_id WHERE l.client_id=? "
-                                          "AND COALESCE(s.company_id, ?)=? ORDER BY l.id DESC LIMIT 100", (cid, XUPING_CO, co))]
+        loy = [dict(r) for r in c.execute("SELECT l.* FROM shop_loyalty l WHERE l.client_id=? AND COALESCE(l.company_id, 1)=? "
+                                          "ORDER BY l.id DESC LIMIT 100", (cid, co))]
         pays = [dict(r) for r in c.execute("SELECT p.* FROM shop_debt_pays p JOIN shop_sales s ON s.id=p.sale_id WHERE p.client_id=? "
                                            "AND s.company_id=? ORDER BY p.id DESC", (cid, co))]
         inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
