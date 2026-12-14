@@ -2988,15 +2988,16 @@ def client_billz() -> bool:
 
 
 def erp_client(phone: str):
-    """Клиент RADI ERP по номеру (любой, не скрытый) — {id, name, birth} или None. Для входа в XUPING Bonus без BILLZ."""
+    """Клиент RADI ERP компании XUPING по номеру (не скрытый) — {id, name, birth} или None. Для входа в XUPING Bonus без BILLZ.
+    У каждой компании свои клиенты (docs/ERP.md, «Компании отдельно»): клиент только RADI в XUPING Bonus не входит."""
     import re
     tail = re.sub(r"\D", "", str(phone or ""))[-9:]
     if len(tail) < 9:
         return None
     try:
         with db() as c:
-            r = c.execute("SELECT id, name, birth FROM shop_clients WHERE COALESCE(hidden, 0)=0 "
-                          "AND (phone LIKE ? OR COALESCE(phone2, '') LIKE ?) ORDER BY id LIMIT 1",
+            r = c.execute("SELECT id, name, birth FROM shop_clients sc JOIN shop_client_co m ON m.client_id=sc.id "
+                          "AND m.company_id=1 AND m.hidden=0 WHERE (phone LIKE ? OR COALESCE(phone2, '') LIKE ?) ORDER BY id LIMIT 1",
                           ("%" + tail, "%" + tail)).fetchone()
     except Exception:  # noqa: BLE001 — старая база без ERP
         return None

@@ -61,7 +61,8 @@ def _migrate_notes() -> None:
 
 def notes(cid: int) -> list:
     with core.db() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM shop_client_notes WHERE client_id=? ORDER BY created_at DESC, id DESC", (int(cid),))]
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_client_notes WHERE client_id=? AND COALESCE(company_id, 1)=? "
+                                           "ORDER BY created_at DESC, id DESC", (int(cid), shop.company()))]  # у каждой компании свои заметки
     return [{"id": r["id"], "text": r["text"], "date": _dmy(r["created_at"]), "time": (r["created_at"] or "")[11:16],
              "by": core.name(r["by_uid"]) if r["by_uid"] else (r["by_name"] or ""), "by_uid": r["by_uid"], "billz": r["src"] == "billz"} for r in rows]
 
@@ -90,8 +91,8 @@ def add_note(uid: int, cid: int, text: str):
     with core.db() as c:
         if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (int(cid),)).fetchone():
             return False, "Клиент не найден."
-        c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'erp', ?)",
-                  (int(cid), text, uid, core.now().strftime(core.FMT)))
+        c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at, company_id) VALUES(?, ?, ?, 'erp', ?, ?)",
+                  (int(cid), text, uid, core.now().strftime(core.FMT), shop.company()))
     return True, "Заметка добавлена"
 
 
@@ -599,22 +600,23 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
     except Exception:  # noqa: BLE001
         logging.exception("ERP: поля клиента из групп BILLZ")
     with core.db() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC")]
-        bal = {r[0]: r[1] for r in c.execute("SELECT client_id, SUM(amount) FROM shop_loyalty GROUP BY client_id")}
+        mem = {r[0]: r[1] for r in c.execute("SELECT client_id, hidden FROM shop_client_co WHERE company_id=?", (shop.company(),))}
+        rows = [dict(r, hidden=mem[r["id"]]) for r in c.execute("SELECT * FROM shop_clients ORDER BY id DESC") if r["id"] in mem]
+        bal = shop.balances(c)
         tbot, tstore = _tier_maps(c)
         bx = _bx_info(c)
         pt_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_points")}
         first_pt = {}  # магазин первой покупки — «магазин регистрации» у клиентов, созданных в ERP
         for cid_, pid_ in c.execute("SELECT client_id, point_id FROM shop_sales WHERE status='ok' ORDER BY created_at DESC, id DESC"):
             first_pt[cid_] = pid_
-        cos_of = {}  # в каких компаниях клиент покупал (пометка XUPING / RADI)
-        for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok'"):
+        cos_of = {}  # в каких компаниях клиент покупал — только эта (у каждой компании свои клиенты)
+        for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok' AND company_id=?", (shop.company(),)):
             cos_of.setdefault(cid_, set()).add(co_ or 1)
         co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
         in_bot = _bot_tails(c)
         hay_extra = {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
-            for n in c.execute("SELECT client_id, text FROM shop_client_notes"):
+            for n in c.execute("SELECT client_id, text FROM shop_client_notes WHERE COALESCE(company_id, 1)=?", (shop.company(),)):
                 hay_extra[n[0]] = hay_extra.get(n[0], "") + " " + (n[1] or "")
             for s in sales:
                 hay_extra[s["client_id"]] = (hay_extra.get(s["client_id"], "") + f" #{s['id']} {s['id']} "
@@ -740,7 +742,8 @@ def add_installment(uid: int, cid: int, d: dict):
 def client(uid: int, cid: int):
     with core.db() as c:
         r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
-        if not r:
+        m = shop.member(c, int(cid)) if r else None
+        if not r or not m:  # клиента нет в этой компании — его карточка в другой компании
             return None
         mine = r["manager_id"] == uid if "manager_id" in r.keys() else False
         sales = ([dict(x) for x in c.execute("SELECT * FROM shop_sales WHERE company_id=? AND client_id=?", (shop.company(), int(cid)))]
@@ -750,9 +753,10 @@ def client(uid: int, cid: int):
         paid = _paid_map(c)
         pts = {p["id"]: p["title"] for p in c.execute("SELECT id, title FROM shop_points")}
         pays = [dict(x) for x in c.execute("SELECT d.*, t.title, t.icon FROM shop_debt_pays d LEFT JOIN shop_pay_types t "
-                                            "ON t.id=d.pay_type_id WHERE d.client_id=? ORDER BY d.id DESC", (int(cid),))]
+                                            "ON t.id=d.pay_type_id JOIN shop_sales s ON s.id=d.sale_id WHERE d.client_id=? AND s.company_id=? "
+                                            "ORDER BY d.id DESC", (int(cid), shop.company()))]
         bot = c.execute(f"SELECT user_id FROM clients WHERE phone LIKE ? AND {_BOT_REAL}", ("%" + shop._tail(r["phone"]),)).fetchone() \
-            if shop._tail(r["phone"]) else None
+            if shop._tail(r["phone"]) and shop.company() == 1 else None  # XUPING Bonus — клиенты XUPING
         tier = _tier_of(r, *_tier_maps(c))
         bx = _billz_history(c, r)
         sids = [s["id"] for s in sales]
@@ -771,6 +775,7 @@ def client(uid: int, cid: int):
             "b.unfreeze_at, b.status AS bst FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t "
             "ON t.id=sp.pay_type_id LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' "
             "ORDER BY s.created_at DESC, s.id DESC", (int(cid),)) if x["id"] in sset]
+    bx_co = shop.company() == shop.billz_company()
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
     sales.sort(key=lambda s: (s["created_at"] or "", s["id"]), reverse=True)
@@ -795,11 +800,11 @@ def client(uid: int, cid: int):
     hret = [h for h in hist if h["status"] == "return"]
     total = sum(h["amount"] for h in hok)
     top = max((h["amount"] for h in hok), default=0)
-    pct = r["loyalty_pct"] if "loyalty_pct" in r.keys() else None
-    tags = (["XUPING Bonus"] if bot else []) + (["BILLZ"] if ("billz_id" in r.keys() and r["billz_id"]) else []) \
-        + (["Скрыт"] if ("hidden" in r.keys() and r["hidden"]) else [])
+    pct = m["loyalty_pct"]
+    tags = (["XUPING Bonus"] if bot else []) + (["BILLZ"] if ("billz_id" in r.keys() and r["billz_id"] and bx_co) else []) \
+        + (["Скрыт"] if m["hidden"] else [])
     return {"top": round(top, 2), "loyalty_pct": pct, "pct_default": shop.settings()["loyalty_pct"], "tags": tags,
-            "added": _dmy(r["created_at"]), "hidden": bool("hidden" in r.keys() and r["hidden"]),
+            "added": _dmy(m["created_at"] or r["created_at"]), "hidden": bool(m["hidden"]),
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "all_notes": _merge_notes(nl, sale_notes),
@@ -840,8 +845,10 @@ LOY_KIND = {"earn": "Баллы за покупку", "spend": "Оплата б�
 def _blog(c, cid, kind, text, amount, uid):
     c.execute("CREATE TABLE IF NOT EXISTS shop_bonus_log(id INTEGER PRIMARY KEY, client_id INTEGER, kind TEXT, text TEXT, "
               "amount REAL, by_uid INTEGER, created_at TEXT)")
-    c.execute("INSERT INTO shop_bonus_log(client_id, kind, text, amount, by_uid, created_at) VALUES(?, ?, ?, ?, ?, ?)",
-              (cid, kind, text, amount, uid, core.now().strftime(core.FMT)))
+    if "company_id" not in {r[1] for r in c.execute("PRAGMA table_info(shop_bonus_log)")}:
+        c.execute("ALTER TABLE shop_bonus_log ADD COLUMN company_id INTEGER")
+    c.execute("INSERT INTO shop_bonus_log(client_id, kind, text, amount, by_uid, created_at, company_id) VALUES(?, ?, ?, ?, ?, ?, ?)",
+              (cid, kind, text, amount, uid, core.now().strftime(core.FMT), shop.company()))
 
 
 def _sum(v) -> str:
@@ -851,8 +858,11 @@ def _sum(v) -> str:
 def bonus_history(cid: int) -> list:
     """Все движения баллов клиента + ручные изменения замороженных бонусов и процента — новые сверху."""
     with core.db() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? ORDER BY id DESC LIMIT 300", (cid,))]
-        logs = [dict(r) for r in c.execute("SELECT * FROM shop_bonus_log WHERE client_id=? AND kind<>'points' ORDER BY id DESC LIMIT 100", (cid,))] \
+        co = shop.company()
+        rows = [dict(r) for r in c.execute("SELECT * FROM shop_loyalty WHERE client_id=? AND COALESCE(company_id, 1)=? ORDER BY id DESC LIMIT 300",
+                                           (cid, co))]
+        logs = [dict(r) for r in c.execute("SELECT * FROM shop_bonus_log WHERE client_id=? AND kind<>'points' AND COALESCE(company_id, 1)=? "
+                                           "ORDER BY id DESC LIMIT 100", (cid, co))] \
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='shop_bonus_log'").fetchone() else []
     out = [{"t": r["created_at"] or "", "date": _dmy(r["created_at"]), "time": (r["created_at"] or "")[11:16], "amount": r["amount"],
             "title": LOY_KIND.get(r["kind"], r["kind"] or ""), "kind": r["kind"], "sale_id": r["sale_id"], "note": r["note"] or "",
@@ -877,7 +887,8 @@ def set_points(uid: int, cid: int, mode: str, value, reason: str = ""):
     with core.db() as c:
         if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (int(cid),)).fetchone():
             return False, "Клиент не найден."
-        bal = round(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=?", (int(cid),)).fetchone()[0], 2)
+        bal = round(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=? AND COALESCE(company_id, 1)=?",
+                              (int(cid), shop.company())).fetchone()[0], 2)
         delta = round(v - bal, 2) if mode == "set" else v
         if mode == "set" and v < 0:
             return False, "Баланс не может быть меньше нуля."
@@ -886,8 +897,8 @@ def set_points(uid: int, cid: int, mode: str, value, reason: str = ""):
         if abs(delta) < 0.005:
             return False, "Баланс не изменился."
         note = f"было {_sum(bal)} → стало {_sum(bal + delta)}" + (f" · {reason}" if reason else "")
-        c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, by_uid, created_at) VALUES(?, ?, 'adjust', ?, ?, ?)",
-                  (int(cid), delta, note, uid, core.now().strftime(core.FMT)))
+        c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, by_uid, created_at, company_id) VALUES(?, ?, 'adjust', ?, ?, ?, ?)",
+                  (int(cid), delta, note, uid, core.now().strftime(core.FMT), shop.company()))
     return True, f"✅ Баланс: {_sum(bal + delta)}"
 
 
@@ -904,10 +915,10 @@ def set_pct(uid: int, cid: int, value):
         if not 0 <= v <= 100:
             return False, "Процент — от 0 до 100."
     with core.db() as c:
-        old = c.execute("SELECT loyalty_pct FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        old = c.execute("SELECT loyalty_pct FROM shop_client_co WHERE client_id=? AND company_id=?", (int(cid), shop.company())).fetchone()
         if not old:
             return False, "Клиент не найден."
-        c.execute("UPDATE shop_clients SET loyalty_pct=? WHERE id=?", (v, int(cid)))
+        c.execute("UPDATE shop_client_co SET loyalty_pct=? WHERE client_id=? AND company_id=?", (v, int(cid), shop.company()))
         d = shop.settings()["loyalty_pct"]
         f = lambda x: f"{x:g}%" if x is not None else f"как у всех ({d:g}%)"
         _blog(c, int(cid), "pct", f"Процент баллов: {f(old[0])} → {f(v)}", None, uid)
@@ -946,14 +957,19 @@ def delete_client(uid: int, cid: int):
         return False, "Удалять клиентов может только владелец."
     with core.db() as c:
         r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
-        if not r:
+        co = shop.company()
+        if not r or not shop.member(c, r["id"]):
             return False, "Клиент не найден."
-        if c.execute("SELECT 1 FROM shop_sales WHERE client_id=? LIMIT 1", (r["id"],)).fetchone():
-            c.execute("UPDATE shop_clients SET hidden=1 WHERE id=?", (r["id"],))
+        # удаляется только из этой компании: в другой компании у клиента своя карточка
+        if c.execute("SELECT 1 FROM shop_sales WHERE client_id=? AND company_id=? LIMIT 1", (r["id"], co)).fetchone():
+            c.execute("UPDATE shop_client_co SET hidden=1 WHERE client_id=? AND company_id=?", (r["id"], co))
             return True, "Клиент скрыт из списка (у него есть продажи). Купит снова — появится."
         for t in ("shop_client_notes", "shop_loyalty", "shop_bonus"):
-            c.execute(f"DELETE FROM {t} WHERE client_id=?", (r["id"],))
-        c.execute("DELETE FROM shop_clients WHERE id=?", (r["id"],))
+            c.execute(f"DELETE FROM {t} WHERE client_id=? AND COALESCE(company_id, 1)=?", (r["id"], co))
+        c.execute("DELETE FROM shop_client_co WHERE client_id=? AND company_id=?", (r["id"], co))
+        if not c.execute("SELECT 1 FROM shop_client_co WHERE client_id=?", (r["id"],)).fetchone() and \
+                not c.execute("SELECT 1 FROM shop_sales WHERE client_id=? LIMIT 1", (r["id"],)).fetchone():
+            c.execute("DELETE FROM shop_clients WHERE id=?", (r["id"],))  # больше ни в одной компании — удалить совсем
     return True, "🗑 Клиент удалён"
 
 
@@ -1005,7 +1021,7 @@ def save_client(uid: int, d: dict):
             cid = int(d["id"])
             if mgr is not None:
                 c.execute("UPDATE shop_clients SET manager_id=? WHERE id=?", (mgr or None, cid))
-            if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (cid,)).fetchone():
+            if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (cid,)).fetchone() or not shop.member(c, cid):
                 return False, "Клиент не найден.", None
             if other and other["id"] != cid:
                 return False, "Этот номер уже у другого клиента.", None
@@ -1013,15 +1029,21 @@ def save_client(uid: int, d: dict):
                       "WHERE id=?", (name or None, phone, birth, gender or None, phone2 or None, cid))  # заметки — во вкладке «Заметки»
             _cf_save(c, cid, d)
             return True, "✅ Клиент сохранён", cid
-        if other:
+        if other and shop.member(c, other["id"]):
             return False, "Клиент с этим номером уже есть.", other["id"]
-        cid = shop._client_id(c, phone, name)
-        c.execute("UPDATE shop_clients SET note=?, birth=?, gender=?, phone2=? WHERE id=?",
-                  (note, birth, gender or None, phone2 or None, cid))
+        if other:  # человек есть только в другой компании — здесь заводим ему свою карточку (имя, номер — общие)
+            cid = other["id"]
+            shop.add_member(c, cid)
+            c.execute("UPDATE shop_clients SET name=COALESCE(NULLIF(name, ''), ?), birth=COALESCE(birth, NULLIF(?, '')), "
+                      "gender=COALESCE(gender, ?), phone2=COALESCE(phone2, ?) WHERE id=?", (name or None, birth, gender or None, phone2 or None, cid))
+        else:
+            cid = shop._client_id(c, phone, name)
+            c.execute("UPDATE shop_clients SET note=?, birth=?, gender=?, phone2=? WHERE id=?",
+                      (note, birth, gender or None, phone2 or None, cid))
         _cf_save(c, cid, d)
         if note:  # заметка при создании — первая в списке заметок
-            c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at) VALUES(?, ?, ?, 'erp', ?)",
-                      (cid, note, uid, core.now().strftime(core.FMT)))
+            c.execute("INSERT INTO shop_client_notes(client_id, text, by_uid, src, created_at, company_id) VALUES(?, ?, ?, 'erp', ?, ?)",
+                      (cid, note, uid, core.now().strftime(core.FMT), shop.company()))
         if mgr is not None:
             c.execute("UPDATE shop_clients SET manager_id=? WHERE id=?", (mgr or None, cid))
     return True, "✅ Клиент добавлен", cid

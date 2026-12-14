@@ -299,8 +299,8 @@ def _card_notes(c, sid: int, card: dict) -> int:
         txt = str(n.get("value") or "").strip()[:1000]
         if txt and not c.execute("SELECT 1 FROM shop_client_notes WHERE client_id=? AND text=?", (sid, txt)).fetchone():
             at = str(n.get("created_at") or "")[:19].replace("T", " ")
-            c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at) VALUES(?, ?, 'BILLZ', 'billz', ?)",
-                      (sid, txt, at or now))
+            c.execute("INSERT INTO shop_client_notes(client_id, text, by_name, src, created_at, company_id) VALUES(?, ?, 'BILLZ', 'billz', ?, ?)",
+                      (sid, txt, at or now, shop.billz_company() or 1))
             added += 1
     return added
 
@@ -410,6 +410,7 @@ def _clients(c, cid: int) -> dict:
                             "VALUES(?, ?, ?, ?, ?, ?, 1, ?)", (phones[0], name or None, birth or None, gender or None, p2, r[0],
                                                                 str(x.get("created_at") or "")[:19].replace("T", " ") or now)).lastrowid
             old = ""
+        shop.add_member(c, sid, shop.billz_company() or 1)  # клиент BILLZ — клиент компании, к которой подключён BILLZ
         _card_notes(c, sid, card)  # заметки BILLZ — во вкладку «Заметки» клиента (с датой)
         add = [n for n in notes if n not in old]
         if add:
@@ -418,14 +419,15 @@ def _clients(c, cid: int) -> dict:
         # баллы в ERP = баланс BILLZ: то, что уже начислено в ERP (продажи из чата), не удваиваем.
         # Только ERP — не вычитаем (остаются после переноса): 'to_frozen' (бонус ушёл в замороженный — в BILLZ он в балансе),
         # 'dum' (хвост — BILLZ его не начисляет). 'billz_bonus' вычитается: это то, что начислил BILLZ (sale3.py).
-        bal -= float(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=? AND kind NOT IN ('import', 'to_frozen', 'dum')",
-                               (sid,)).fetchone()[0])
+        bco = shop.billz_company() or 1  # баллы BILLZ — баллы этой компании
+        bal -= float(c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE client_id=? AND kind NOT IN ('import', 'to_frozen', 'dum') "
+                               "AND COALESCE(company_id, 1)=?", (sid, bco)).fetchone()[0])
         imp = c.execute("SELECT id FROM shop_loyalty WHERE client_id=? AND kind='import'", (sid,)).fetchone()
         if imp:
             c.execute("UPDATE shop_loyalty SET amount=? WHERE id=?", (bal, imp["id"]))
         elif abs(bal) >= 1:
-            c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, created_at) VALUES(?, ?, 'import', ?, ?)",
-                      (sid, bal, "Перенос из BILLZ", now))
+            c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, created_at, company_id) VALUES(?, ?, 'import', ?, ?, ?)",
+                      (sid, bal, "Перенос из BILLZ", now, bco))
         out[r[0]] = sid
         if len(out) % 300 == 0:  # частями: база не занята надолго (касса, боты, кабинет пишут в неё же)
             c.commit()
