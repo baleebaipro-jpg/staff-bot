@@ -131,6 +131,31 @@ def katalog_page():
     return app.response_class(html, mimetype="text/html")
 
 
+@app.route("/sw-erp.js")
+def sw_erp():
+    """R-Kassa офлайн: service worker — страница программы хранится на устройстве (erp_offline.SW_JS)."""
+    import erp_offline
+    return app.response_class(erp_offline.SW_JS, mimetype="application/javascript",
+                              headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
+@app.post("/api/shop/offline_pack")
+@need_user(staff=True)
+def api_shop_offline_pack(uid, data):
+    """R-Kassa офлайн: копия базы (товары, клиенты, долги) — устройство хранит у себя."""
+    bad = _shop_guard(uid)
+    if bad:
+        return bad
+    import erp_offline
+    body = json.dumps(erp_offline.pack(uid), ensure_ascii=False, separators=(",", ":")).encode()
+    gz = "gzip" in request.headers.get("Accept-Encoding", "")
+    resp = app.response_class(gzip.compress(body, 6) if gz else body, mimetype="application/json")
+    if gz:
+        resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.route("/health")
 def health():
     """Проверка, что сайт и база живы (для UptimeRobot: если не «ok» — сообщение владельцу)."""
@@ -3519,6 +3544,13 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-ui .ds-i { color: var(--text) !important; } body.erp-ui .ds-h.here .ds-t { color: var(--text) !important; font-weight: 600; }
   body.erp-ui .ds-logo b { font-weight: 500; letter-spacing: .32em; font-size: 15px; }
   body.erp-ui .ds-logo span { border-radius: 50% !important; }
+  .rk-net { display: none; align-items: center; gap: 7px; border: 0; background: rgba(118,118,128,.1); color: inherit; border-radius: 99px; padding: 6px 12px;
+    font: 600 12.5px/1.2 inherit; cursor: pointer; margin: -6px 10px 12px; white-space: nowrap; }
+  .rk-net i { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: none; } .rk-net.off i { background: #ef4444; }
+  .rk-net.off { background: rgba(239,68,68,.12); color: #dc2626; }
+  body.erp-ui .ds-logo + .rk-net { display: inline-flex; }
+  .rk-ban { position: fixed; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; margin: 0; box-shadow: 0 6px 20px rgba(0,0,0,.15); background: #fff; }
+  body.rk-off:not(.erp-desk) .rk-ban { display: inline-flex; }
   .ds-logo .ds-rk { width: 34px; height: 34px; border-radius: 9px; flex: none; }
   body.erp-ui .ds-logo b { letter-spacing: .06em !important; font-weight: 700 !important; font-size: 17px !important; }
   .ds-theme { display: flex; gap: 2px; margin: 10px 8px 4px; padding: 3px; border-radius: 12px; background: var(--card2); }
@@ -4980,12 +5012,188 @@ function squareJpeg(file) {
 function toast(t) { const el = $("toast"); el.textContent = t; el.style.display = "block";
   clearTimeout(el._h); el._h = setTimeout(() => el.style.display = "none", 3000); }
 
-async function api(path, body = {}) {
+async function apiNet(path, body = {}) {
   const r = await fetch(path, {method: "POST", headers: Object.assign({"Content-Type": "application/json"}, typeof shopCo !== "undefined" && shopCo ? {"X-Co": String(shopCo)} : {}),
     body: JSON.stringify(Object.assign({initData: tg.initData}, IS_APP ? {appToken: appToken.get()} : {}, body))});
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Ошибка");
   return j;
+}
+/* ===== R-Kassa офлайн (docs/ERP.md, «R-Kassa офлайн»): копия базы на устройстве, работа без интернета =====
+   Пока есть интернет — ответы сервера и «пакет базы» (товары, клиенты, долги) сохраняются в IndexedDB.
+   Нет интернета (или включён «Офлайн» вручную) — экраны берут данные отсюда; действия, которым нужен сервер, — с объяснением. */
+const RK_NO_NET = "Нет интернета — это действие доступно только онлайн.";
+const RK = {off: false, forced: (() => { try { return localStorage.getItem("rk_off") === "1"; } catch (e) { return false; } })(), pack: null, ping: null, loading: false};
+const rkIdb = (() => { let p = null;
+  const open = () => p || (p = new Promise((ok, no) => { const r = indexedDB.open("rkassa", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => { p = null; no(r.error); }; }));
+  const tx = (mode, f) => open().then(db => new Promise((ok, no) => { const t = db.transaction("kv", mode), q = f(t.objectStore("kv"));
+    t.oncomplete = () => ok(q ? q.result : undefined); t.onerror = () => no(t.error); }));
+  return {get: k => tx("readonly", st => st.get(k)).catch(() => null), put: (k, v) => tx("readwrite", st => st.put(v, k)).catch(() => null)}; })();
+const rkCo = () => { try { return shopCo || 0; } catch (e) { return +(localStorage.getItem("radi_erp_co") || 0); } };
+const rkKey = (path, body) => { const b = {}; Object.keys(body || {}).sort().forEach(k => { if (k !== "initData" && k !== "appToken") b[k] = body[k]; });
+  return "r:" + rkCo() + ":" + path + ":" + JSON.stringify(b); };
+function rkReadable(path, body) {
+  const a = (body || {}).action;
+  if (["/api/me", "/api/shop/state", "/api/shop/client"].includes(path)) return true;
+  if (path === "/api/shop/catalog") return !a || a === "full";
+  if (path === "/api/shop/clients") return ["list", "get", "debts", "debt_stats", "debt_card", "repayments", "report", "frozen"].includes(a);
+  return false;
+}
+const rkNetErr = e => e instanceof TypeError || e instanceof SyntaxError;
+async function api(path, body = {}) {
+  if (!ERP_APP || path === "/api/shop/offline_pack") return apiNet(path, body);
+  const read = rkReadable(path, body), key = read ? rkKey(path, body) : "";
+  if (RK.forced || RK.off) { if (read) return rkLocal(path, body, key); throw new Error(RK_NO_NET); }
+  try { const j = await apiNet(path, body); if (read) rkIdb.put(key, j); return j; }
+  catch (e) {
+    if (!rkNetErr(e)) throw e;
+    rkSetOff(true);
+    if (read) return rkLocal(path, body, key);
+    throw new Error(RK_NO_NET);
+  }
+}
+async function rkPackGet() {
+  if (RK.pack && RK.pack.company === rkCo()) return RK.pack;
+  const p = await rkIdb.get("pack:" + rkCo()); if (p) RK.pack = p; return p;
+}
+async function rkPackRefresh(manual) {
+  if (!ERP_APP || RK.loading || RK.forced || RK.off || typeof shopS === "undefined" || !shopS) return;
+  RK.loading = true; rkBadge();
+  try { const p = await apiNet("/api/shop/offline_pack", {}); p.saved = Date.now(); await rkIdb.put("pack:" + (p.company || rkCo()), p); RK.pack = p;
+    if (manual) toast(`✅ База сохранена на устройстве: ${sm(p.products.length)} товаров, ${sm(p.clients.length)} клиентов, ${sm(p.debts.length)} долгов`); }
+  catch (e) { if (rkNetErr(e)) rkSetOff(true); else if (manual) toast(e.message); }
+  RK.loading = false; rkBadge();
+}
+const rkTail = p => String(p || "").replace(/\D/g, "").slice(-9);
+function rkCatSearch(p, b) {
+  const q = String(b.q || "").trim().toLowerCase(), ws = q.split(/\s+/).filter(Boolean).slice(0, 4), lim = b.desk ? 50 : 30, off = +b.offset || 0;
+  let rows = p.products;
+  if (b.only === "stock") rows = rows.filter(x => x.stock > 0); else if (b.only === "empty") rows = rows.filter(x => !(x.stock > 0));
+  const exact = q ? rows.filter(x => String(x.barcode || "").toLowerCase() === q || String(x.sku || "").toLowerCase() === q).slice(0, 5) : [];
+  if (ws.length) rows = rows.filter(x => { const h = `${x.name} ${x.sku || ""} ${x.barcode || ""} ${x.category || ""}`.toLowerCase(); return ws.every(w => h.includes(w)); });
+  rows = rows.slice().sort((a, z) => (z.stock > 0) - (a.stock > 0));
+  const page = rows.slice(off, off + lim);
+  return {items: off ? page : exact.concat(page.filter(x => !exact.includes(x))), more: rows.length > off + lim, exact: !!exact.length, status: {}, offline: true,
+    counts: !q && !off ? {all: p.products.length, stock: p.products.filter(x => x.stock > 0).length} : {}};
+}
+function rkCliFind(p, q) {
+  q = String(q || "").trim(); const d = q.replace(/\D/g, ""), ws = q.toLowerCase().replace(/[\d+()\-]/g, " ").split(/\s+/).filter(w => w.length >= 2);
+  if (d.length < 3 && !ws.length) return [];
+  return p.clients.filter(o => d.length >= 3 && !ws.length ? (String(o.phone).replace(/\D/g, "") + " " + String(o.phone2 || "").replace(/\D/g, "")).includes(d.slice(-9))
+    : ws.every(w => String(o.name || "").toLowerCase().includes(w)));
+}
+const rkCliShort = o => ({phone: o.phone, tail: rkTail(o.phone), name: o.name || "", src: ["erp"], points: o.points || 0});
+function rkCliDebt(p, cid) {
+  const ds = p.debts.filter(x => x.client_id === cid && x.state !== "paid");
+  if (!ds.length) return null;
+  const due = ds.map(x => x.due_iso).sort()[0] || "", late = due ? Math.floor((Date.now() - new Date(due + "T00:00:00")) / 864e5) : 0;
+  return {left: ds.reduce((a, x) => a + x.left, 0), n: ds.length, due: due ? due.split("-").reverse().join(".") : "", overdue_days: Math.max(0, late)};
+}
+function rkFindClient(p, phone) {
+  const t = rkTail(phone);
+  if (t.length < 9) return {found: false, error: "Введите номер полностью"};
+  const o = p.clients.find(x => rkTail(x.phone) === t || (x.phone2 && rkTail(x.phone2) === t));
+  if (!o) return {found: false, id: null, phone: "+998" + t, name: "", points: 0, frozen: 0, frozen_until: null, offline: true};
+  return {found: true, id: o.id, phone: o.phone, name: o.name || "", in_bot: !!o.in_bot, tier: null, note: o.note || "", phone2: o.phone2 || "",
+    birth: "", gender: "", points: o.points || 0, frozen: 0, frozen_until: null, debt: rkCliDebt(p, o.id), last_note: null, offline: true};
+}
+function rkCliList(p, b) {
+  const q = String(b.q || "").trim().toLowerCase(), d = q.replace(/\D/g, ""), off = +b.offset || 0;
+  const rows = q ? p.clients.filter(o => (d.length >= 3 && (String(o.phone).replace(/\D/g, "") + String(o.phone2 || "").replace(/\D/g, "")).includes(d))
+    || `${o.name || ""} ${o.note || ""}`.toLowerCase().includes(q)) : p.clients;
+  return Object.assign({items: rows.slice(off, off + 50), total: rows.length, more: rows.length > off + 50, offline: true}, p.clients_meta || {});
+}
+function rkDebtRows(p, b) {
+  const q = String(b.q || "").trim().toLowerCase(), f = b.f || {}, cl = {}; p.clients.forEach(o => cl[o.id] = o);
+  const soon = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10), today = new Date().toISOString().slice(0, 10);
+  return p.debts.filter(r => {
+    if (q && !`${r.name} ${r.phone} ${r.point} ${r.sale_id}`.toLowerCase().includes(q)) return false;
+    if (f.point && String(r.point_id || "") !== String(f.point)) return false;
+    for (const k of ["owner", "city", "shop"]) { const v = f[k], cv = ((cl[r.client_id] || {}).cf || {})[k] || ""; if (v && (v === "-" ? cv : cv !== v)) return false; }
+    if (f.due === "nodue" && r.has_due) return false;
+    if (f.due === "soon" && !(r.state !== "paid" && r.has_due && r.due_iso >= today && r.due_iso <= soon)) return false;
+    const v = r.state === "paid" ? r.amount : r.left;
+    return !(f.min && v < f.min) && !(f.max && v > f.max);
+  });
+}
+function rkDebts(p, b) {
+  let rows = rkDebtRows(p, b); const flt = b.filter || "all";
+  if (flt === "overdue") rows = rows.filter(r => r.state === "overdue"); else if (flt === "open") rows = rows.filter(r => r.state !== "paid");
+  else if (flt === "partial") rows = rows.filter(r => r.state !== "paid" && r.paid > 0.5); else if (flt === "paid") rows = rows.filter(r => r.state === "paid");
+  rows = rows.slice().sort((a, z) => (z.created || "").localeCompare(a.created || "") || z.sale_id - a.sale_id);
+  const open = rows.filter(r => r.state !== "paid"), off = +b.offset || 0, lim = +b.limit || 300;
+  return {items: rows.slice(off, off + lim), n: rows.length, offset: off, limit: lim, left: open.reduce((a, r) => a + r.left, 0), count: open.length,
+    overdue: open.filter(r => r.state === "overdue").reduce((a, r) => a + r.left, 0), offline: true};
+}
+function rkDebtStats(p, b) {
+  const rows = rkDebtRows(p, b), open = rows.filter(r => r.state !== "paid");
+  return {total: rows.reduce((a, r) => a + r.amount, 0), repaid: rows.reduce((a, r) => a + r.paid, 0), left: open.reduce((a, r) => a + r.left, 0),
+    debtors: new Set(open.map(r => r.client_id)).size, paid_n: rows.length - open.length, open_n: open.length,
+    overdue_n: open.filter(r => r.state === "overdue").length, overdue: open.filter(r => r.state === "overdue").reduce((a, r) => a + r.left, 0)};
+}
+async function rkLocal(path, body, key) {
+  const p = await rkPackGet(), a = body.action;
+  if (p && path === "/api/shop/catalog" && !a && !body.id) return rkCatSearch(p, body);
+  if (p && path === "/api/shop/client") {
+    if (body.recent) return {items: p.clients.slice(0, 30).map(o => Object.assign(rkCliShort(o), o))};
+    if (body.q !== undefined && body.q !== null) return {items: rkCliFind(p, body.q).slice(0, 20).map(rkCliShort)};
+  }
+  if (p && path === "/api/shop/clients" && a === "list") return rkCliList(p, body);
+  if (p && path === "/api/shop/clients" && a === "debts") return rkDebts(p, body);
+  if (p && path === "/api/shop/clients" && a === "debt_stats") return rkDebtStats(p, body);
+  const c = await rkIdb.get(key); if (c) return c;
+  if (p && path === "/api/shop/client") return rkFindClient(p, body.phone);
+  if (p && path === "/api/shop/clients" && a === "debt_card") { const d = p.debts.find(x => x.sale_id === +body.sale_id);
+    if (d) return Object.assign({}, d, {ok: true, history: [], sale_amount: d.amount, created_time: "", seller: "", cashier: "", note: "", can_pay: false, can_edit: false, offline: true}); }
+  throw new Error("Нет интернета — эти данные ещё не сохранены на этом устройстве.");
+}
+function rkSetOff(v) {
+  if (RK.off === v) return;
+  RK.off = v; rkBadge();
+  if (v) { if (!RK.forced) toast("🔴 Нет интернета — работаю офлайн, с базой на устройстве"); rkPing(); }
+}
+function rkPing() {
+  clearTimeout(RK.ping); if (!RK.off) return;
+  RK.ping = setTimeout(() => fetch("/health", {cache: "no-store"}).then(r => { if (!r.ok) throw 0;
+    RK.off = false; rkBadge(); if (!RK.forced) { toast("🟢 Интернет есть — онлайн"); if (typeof loadShop === "function" && shopS) loadShop(true); rkPackRefresh(); } })
+    .catch(() => rkPing()), 10000);
+}
+const rkTime = t => { if (!t) return "—"; const d = new Date(t); return d.toLocaleDateString("ru-RU", {day: "2-digit", month: "2-digit"}) + " " + d.toTimeString().slice(0, 5); };
+function rkBadge() {
+  if (!ERP_APP) return;
+  const off = RK.forced || RK.off;
+  document.body.classList.toggle("rk-off", off);
+  let ban = $("rk-ban");
+  if (!ban && document.body) { ban = document.createElement("button"); ban.id = "rk-ban"; ban.className = "rk-net rk-ban"; ban.onclick = rkSheet; document.body.appendChild(ban); }
+  const at = RK.pack ? rkTime(RK.pack.saved) : "";
+  document.querySelectorAll(".rk-net").forEach(b => { b.classList.toggle("off", off);
+    b.innerHTML = `<i></i>${off ? "Офлайн" + (at ? " · база " + at : "") : RK.loading ? "Онлайн · сохраняю базу…" : "Онлайн"}`; });
+}
+async function rkSheet() {
+  const p = await rkPackGet(), off = RK.forced || RK.off;
+  invSheet(`<h3>${off ? "🔴 Офлайн" : "🟢 Онлайн"}</h3>
+    <div class="hint" style="font-size:13px;line-height:1.5;margin:-4px 0 12px">${off ? (RK.forced ? "Вы включили офлайн вручную." : "Нет связи с сервером.") + " Программа работает с базой на этом устройстве: товары, клиенты, долги — на момент сохранения. Изменения (продажи, погашения) — когда появится интернет."
+      : "Пока есть интернет, программа сама сохраняет базу на устройстве (каждые 20 минут) — чтобы работать, если интернет пропадёт."}</div>
+    <div class="card" style="padding:4px 16px">${p ? `<div class="dd-kv"><span>Сохранено</span><b>${rkTime(p.saved)}</b></div><div class="dd-kv"><span>Товаров</span><b>${sm(p.products.length)}</b></div>
+      <div class="dd-kv"><span>Клиентов</span><b>${sm(p.clients.length)}</b></div><div class="dd-kv"><span>Долгов</span><b>${sm(p.debts.length)}</b></div>`
+      : `<div class="empty">База ещё не сохранена на этом устройстве</div>`}</div>
+    ${!off ? `<button class="btn btn-soft" style="width:100%;margin-bottom:8px" id="rk-save">⟳ Сохранить базу сейчас</button>` : ""}
+    <button class="btn ${RK.forced ? "btn-main" : "btn-soft"}" style="width:100%;margin-bottom:8px" id="rk-tog">${RK.forced ? "🟢 Вернуться в онлайн" : "🔴 Работать офлайн"}</button>
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Закрыть</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  if ($("rk-save")) $("rk-save").onclick = () => { invSheetClose(); rkPackRefresh(true); };
+  $("rk-tog").onclick = () => { RK.forced = !RK.forced; try { RK.forced ? localStorage.setItem("rk_off", "1") : localStorage.removeItem("rk_off"); } catch (e) {}
+    invSheetClose(); rkBadge();
+    if (!RK.forced) { RK.off = false; toast("🟢 Онлайн"); if (shopS) loadShop(true); rkPackRefresh(); } else toast("🔴 Офлайн — работаю с базой на устройстве"); };
+}
+if (ERP_APP) {
+  if ("serviceWorker" in navigator) try { navigator.serviceWorker.register("/sw-erp.js", {scope: "/"}).catch(() => {}); } catch (e) {}
+  document.addEventListener("DOMContentLoaded", rkBadge); setTimeout(rkBadge, 0);
+  rkPackGet().then(rkBadge);
+  setTimeout(() => rkPackRefresh(), 15000); setInterval(() => rkPackRefresh(), 20 * 60000);
+  window.addEventListener("offline", () => rkSetOff(true));
+  document.addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-rknet]")) rkSheet(); });
 }
 /* Геолокация при «Пришёл / Ушёл»: Telegram (LocationManager) или браузер. Не дольше 7 с; нет доступа — отмечаем без неё */
 function getGeo() {
@@ -7640,6 +7848,7 @@ function erpRestoreView() {
   if (shopSub === "client" && !shopCid) shopSub = null;
 }
 function renderShop() {
+  setTimeout(rkBadge, 0);
   if (shopSub !== "set" || setSec !== "money") ptGuard = null;
   erpSaveView();
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
@@ -7919,7 +8128,7 @@ function erpSide() {
     return `<div class="ds-g ${on ? "open" : ""}"><button class="ds-h ${here ? "here" : ""}" data-dg="${t}"><span class="ds-i">${ERP_ICONS[ic]}</span><span class="ds-t">${t}</span><span class="ds-ch">›</span></button>
       <div class="ds-items"><div class="ds-in">${items.join("")}</div></div></div>`; };
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
-  el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div>
+  el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div><button class="rk-net" data-rknet></button>
     <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
       ${grp("cart", "Товары", [it("catalog", "Каталог")])}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
@@ -8951,6 +9160,8 @@ function shopMenu() {
     + (p.includes("settings") && shopS.billz_on ? `<div class="card"><b>🔄 Из BILLZ</b><div class="hint" style="font-size:12.5px;margin:4px 0 10px">Загрузить точки (магазины) и типы оплаты из BILLZ — чтобы всё совпадало.</div>
       <button class="btn btn-soft" style="width:100%" id="mi-import">Загрузить точки и типы оплаты</button></div>` : "");
   $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>Оформление</b><div class="hint" style="font-size:12.5px;margin:4px 0 8px">День — светлая тема, ночь — тёмная.</div>${themeSwitch()}</div>`);
+  if (ERP_APP) $("shop-body").insertAdjacentHTML("beforeend", `<button class="card row-btn" data-rknet><span class="ri">📡</span><span class="rt"><b>Онлайн / Офлайн</b>
+    <span>${RK.forced || RK.off ? "Сейчас офлайн — база на устройстве" : "Сейчас онлайн · база сохраняется на устройстве"}</span></span><span class="ra">›</span></button>`);
   if (shopS.me.role === "owner") $("shop-body").insertAdjacentHTML("beforeend", `<div class="card"><b>📲 Приложение R-Kassa (Android)</b>
     <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Ссылка для сотрудников: скачать и установить. Вход — через бот сотрудников или по логину и паролю (Настройки → Сотрудники).</div>
     <button class="btn btn-soft" style="width:100%" id="mi-apk">Скопировать ссылку</button></div>`);
