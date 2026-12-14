@@ -3854,6 +3854,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .set-list .row-btn .rt span { color: var(--hint); font-weight: 500; }
   .set-back { border: 0; background: none; color: var(--ea, #a78bfa); font-weight: 700; font-size: 15px; padding: 4px 4px 12px; cursor: pointer; }
   .db-top { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .dbr.dbr-in { margin-bottom: 8px; cursor: pointer; } .dbr.dbr-in .dbr-pay { justify-self: end; }
   .dd-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .dd-tiles > div { background: rgba(118,118,128,.1); border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
   .dd-tiles span { font-size: 13.5px; font-weight: 600; opacity: .75; } .dd-tiles b { font-size: 16px; }
@@ -10032,6 +10033,71 @@ async function shopDeleted() {
 }
 const DEBT_DOT = {overdue: "var(--red)", open: "#f59e0b", partial: "#60a5fa", paid: "var(--green)"};
 const DEBT_ST = {overdue: "просрочен", open: "не погашен", partial: "частично", paid: "погашен"};
+let debtG = {};
+const DEBT_RANK = {overdue: 3, open: 2, partial: 1, paid: 0};
+const debtFltOk = (d, f) => f === "overdue" ? d.state === "overdue" : f === "partial" ? d.state !== "paid" && d.paid > 0.5 : f === "paid" ? d.state === "paid" : d.state !== "paid";
+function debtGroups(items, flt) {  // долги → клиенты: сумма по подходящим под фильтр, все долги клиента — внутри
+  const by = {};
+  items.forEach(d => { const g = by[d.client_id] = by[d.client_id] || {client_id: d.client_id, name: d.name, phone: d.phone, rows: [], hit: [], pts: []};
+    g.rows.push(d); if (debtFltOk(d, flt)) g.hit.push(d); });
+  return Object.values(by).filter(g => g.hit.length).map(g => {
+    const open = g.rows.filter(d => d.state !== "paid"), dues = g.hit.filter(d => d.state !== "paid").map(d => d.due_iso).filter(Boolean).sort();
+    return Object.assign(g, {sum: g.hit.reduce((a, d) => a + (d.state === "paid" ? d.amount : d.left), 0), open_left: open.reduce((a, d) => a + d.left, 0),
+      n: g.hit.length, n_open: open.length, n_paid: g.rows.length - open.length, due: dues[0] ? dues[0].split("-").reverse().join(".") : "",
+      state: g.hit.reduce((w, d) => DEBT_RANK[d.state] > DEBT_RANK[w] ? d.state : w, "paid"),
+      pts: [...new Set(g.rows.map(d => d.point).filter(Boolean))], created: g.hit.reduce((a, d) => d.created > a ? d.created : a, "")});
+  }).sort((a, z) => z.created.localeCompare(a.created));
+}
+const debtN = (v, one, few, many) => { const a = Math.abs(v) % 100, b = a % 10; return `${v} ${a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many}`; };
+function debtGRow(g, desk, canPay) {
+  const paidF = debtFlt === "paid", sub = paidF ? `${debtN(g.n, "долг погашен", "долга погашено", "долгов погашено")}`
+    : `${debtN(g.n, "долг", "долга", "долгов")}${g.due ? " · ближайший срок " + g.due : ""}`;
+  const more = !paidF && g.n_paid ? ` · погашено ещё ${g.n_paid}` : "";
+  if (desk) return `<div class="dbr" data-dgc="${g.client_id}"><span class="dot-c" style="background:${DEBT_DOT[g.state]}"></span>
+      <div class="dbr-a"><b>${sm(g.sum)} UZS</b><span>${sub}</span></div>
+      <div class="dbr-c"><b>${esc(g.name || g.phone || "—")}</b><span>${esc(g.pts.join(", "))}${more}</span></div>
+      ${paidF || !g.open_left ? `<span class="dbr-paid">${paidF && g.open_left ? "Погашено" : "Погашен"}</span>` : canPay ? `<button class="dbr-pay" data-dgpay="${g.client_id}">Погасить</button>` : `<span></span>`}
+      <button class="dbr-go" data-dcl="${g.client_id}" title="Карточка клиента">›</button></div>`;
+  return `<div class="tx" data-dgc="${g.client_id}"><div class="inv-top"><span class="tx-a"><span class="dot-c" style="background:${DEBT_DOT[g.state]}"></span>${sm(g.sum)} UZS</span>
+      <b style="font-size:14.5px;text-align:right">${esc(g.name || g.phone || "")}</b></div>
+    <div class="inv-top" style="margin-top:4px"><span class="hint" style="font-size:13px">${sub}</span><span class="hint" style="font-size:12.5px">${esc(g.pts.join(", "))}</span></div>
+    ${more ? `<div class="hint" style="font-size:12px;margin-top:3px">${more.slice(3)}</div>` : ""}</div>`;
+}
+function debtClientOpen(cid, after) {  // клиент → все его долги: открытые сверху, погашенные ниже
+  const g = debtG[cid]; if (!g) return;
+  const canPay = shopS.me.perms.includes("debts"), open = g.rows.filter(d => d.state !== "paid"), paid = g.rows.filter(d => d.state === "paid");
+  const tot = g.rows.reduce((a, d) => a + d.amount, 0), rep = g.rows.reduce((a, d) => a + d.paid, 0);
+  const row = d => `<div class="dbr dbr-in" data-dgd="${d.sale_id}"><span class="dot-c" style="background:${DEBT_DOT[d.state]}"></span>
+      <div class="dbr-a"><b>${sm(d.state === "paid" ? d.amount : d.left)} UZS</b><span>до ${d.due}${d.paid && d.state !== "paid" ? " · из " + sm(d.amount) : ""} · ${DEBT_ST[d.state]}</span></div>
+      <div class="dbr-c"><b>№${d.sale_id}</b><span>${esc(d.point || "")}${d.date ? " · " + d.date : ""}</span></div>
+      ${d.state !== "paid" && canPay ? `<button class="dbr-pay" data-dgdp="${d.sale_id}">Погасить</button>` : d.state === "paid" ? `<span class="dbr-paid">Погашен</span>` : "<span></span>"}</div>`;
+  const body = `<div class="dd-tiles"><div><span>Сумма долгов</span><b style="color:var(--ea, #7c3aed)">${sm(tot)} UZS</b></div>
+      <div><span>Погашено</span><b style="color:var(--green)">${sm(rep)} UZS</b></div>
+      <div><span>Остаток</span><b style="color:${g.open_left > 0.5 ? "var(--red)" : "var(--green)"}">${sm(g.open_left)} UZS</b></div></div>
+    <div class="dk-sec" style="margin-top:16px">Долги (${open.length})</div>${open.length ? open.map(row).join("") : `<div class="hint" style="font-size:13px">Открытых долгов нет ✅</div>`}
+    ${paid.length ? `<div class="dk-sec" style="margin-top:16px">Погашенные (${paid.length})</div>${paid.map(row).join("")}` : ""}`;
+  const btns = `<div class="dk-btns"><button class="btn btn-soft" id="dgc-card">Карточка клиента</button>
+      ${canPay && g.open_left > 0.5 ? `<button class="btn btn-main" id="dgc-pay">💵 Погасить всё (${sm(g.open_left)})</button>` : ""}</div>`;
+  const reload = () => { after && after(); };
+  let close;
+  if (isDesk()) {
+    const el = dkPanel("dk-drawer", `<div class="dk-dh"><div style="flex:1;min-width:0"><b style="font-size:26px">${esc(g.name || g.phone || "Клиент")}</b>
+        <div class="hint" style="font-size:15px">${esc(g.phone || "")} · ${debtN(g.rows.length, "долг", "долга", "долгов")}</div></div><button class="sh-icon" data-x>✕</button></div>${body}${btns}`, "dk-drawer");
+    close = () => el.remove();
+  } else {
+    invSheet(`<h3>${esc(g.name || g.phone || "Клиент")}</h3><div class="hint" style="margin:-6px 0 12px">${esc(g.phone || "")} · ${debtN(g.rows.length, "долг", "долга", "долгов")}</div>${body}
+      <div style="display:grid;gap:8px;margin-top:14px">${canPay && g.open_left > 0.5 ? `<button class="btn btn-main" id="dgc-pay">💵 Погасить всё (${sm(g.open_left)})</button>` : ""}
+      <button class="btn btn-soft" id="dgc-card">Карточка клиента</button><button class="btn btn-soft" id="is-cancel">Закрыть</button></div>`);
+    $("is-cancel").onclick = invSheetClose; close = invSheetClose;
+  }
+  $("dgc-card").onclick = () => { close(); openClient(cid); };
+  if ($("dgc-pay")) $("dgc-pay").onclick = () => repaySheet({client_id: cid, left: g.open_left, title: g.name || g.phone}, () => { close(); reload(); });
+  document.querySelectorAll("[data-dgdp]").forEach(b => b.onclick = e => { e.stopPropagation(); const d = g.rows.find(x => x.sale_id === +b.dataset.dgdp);
+    if (d) repaySheet({sale_id: d.sale_id, left: d.left, title: g.name || g.phone}, () => { close(); reload(); }); });
+  document.querySelectorAll("[data-dgd]").forEach(b => b.onclick = () => { const d = g.rows.find(x => x.sale_id === +b.dataset.dgd); if (!d) return;
+    if (isDesk()) { close(); debtDrawer(d.sale_id, after); }
+    else if (d.state !== "paid") debtActions({sale_id: d.sale_id, left: d.left, title: g.name || g.phone}, reload); else toast("Этот долг уже погашен"); });
+}
 function debtRow(d) {
   return `<div class="tx" data-debt="${d.sale_id}" data-left="${d.left}" data-dn="${esc(d.name || d.phone || "")}">
     <div class="inv-top"><span class="tx-a"><span class="dot-c" style="background:${DEBT_DOT[d.state]}"></span>${sm(d.state === "paid" ? d.amount : d.left)} UZS</span>
@@ -10164,9 +10230,14 @@ async function shopDebts() {
     return;
   }
   const desk = isDesk(), canPay = shopS.me.perms.includes("debts");
-  const [r, stt] = await Promise.all([cpost({action: "debts", filter: debtFlt, q: debtQ, offset: debtPage * debtPer, limit: debtPer, f: debtF}),
+  const [raw, stt] = await Promise.all([cpost({action: "debts", filter: "all", q: debtQ, offset: 0, limit: 5000, f: debtF}),
     desk ? cpost({action: "debt_stats", f: debtF, q: debtQ}).catch(() => null) : null]).catch(e => { toast(e.message); return []; });
-  if (!r || shopSub !== "debts" || debtTab !== "debts") return;
+  if (!raw || shopSub !== "debts" || debtTab !== "debts") return;
+  // по клиентам: одна строка — клиент с общей суммой, внутри — его долги (погашенные — только внутри; «Погашенные» — наоборот)
+  const G = debtGroups(raw.items, debtFlt), hit = [].concat(...G.map(g => g.hit));
+  const r = {items: G.slice(debtPage * debtPer, debtPage * debtPer + debtPer), n: G.length, left: hit.reduce((a, d) => a + d.left, 0), count: hit.filter(d => d.state !== "paid").length,
+    overdue: hit.filter(d => d.state === "overdue").reduce((a, d) => a + d.left, 0)};
+  debtG = {}; G.forEach(g => debtG[g.client_id] = g);
   const pages = Math.max(1, Math.ceil(r.n / debtPer));
   if (debtPage >= pages && debtPage) { debtPage = pages - 1; return shopDebts(); }
   const pnums = [...new Set([0, 1, 2, 3, 4, debtPage - 1, debtPage, debtPage + 1, pages - 1])].filter(i => i >= 0 && i < pages).sort((a, b) => a - b);
@@ -10196,8 +10267,8 @@ async function shopDebts() {
     <div class="chips" style="margin-bottom:8px">${flts.map(([k, t]) => `<button data-df="${k}" class="${debtFlt === k ? "on" : ""}">${t}</button>`).join("")}</div>
     <div class="card" style="padding:10px 12px"><input id="db-q" placeholder="🔍 Клиент, магазин, № чека" value="${esc(debtQ)}" style="margin:0"></div>
     <div class="db-fl">${debtFChips()}</div>
-    ${!r.items.length ? `<div class="card empty">${Object.keys(debtF).length ? "По этим фильтрам долгов нет" : "Долгов нет ✅"}</div>` : desk ? `<div class="dbr-list">${r.items.map(deskRow).join("")}</div>`
-      : `<div class="card" style="padding:4px 16px">${r.items.map(debtRow).join("")}</div>`}
+    ${!r.items.length ? `<div class="card empty">${Object.keys(debtF).length ? "По этим фильтрам долгов нет" : "Долгов нет ✅"}</div>` : desk ? `<div class="dbr-list">${r.items.map(g => debtGRow(g, true, canPay)).join("")}</div>`
+      : `<div class="card" style="padding:4px 16px">${r.items.map(g => debtGRow(g, false, canPay)).join("")}</div>`}
     ${pager}`;
   $("db-body").innerHTML = desk ? `<div class="db-wrap"><div class="db-main">${main}</div>${side}</div>`
     : main + (canPay && r.count ? `<div class="bottom-bar" style="grid-template-columns:1fr"><button class="btn btn-soft" id="db-mass">＋ Массовое погашение</button></div>` : "");
@@ -10209,9 +10280,9 @@ async function shopDebts() {
   document.querySelectorAll("[data-pg]").forEach(b => b.onclick = () => { debtPage = +b.dataset.pg; shopDebts().then(() => window.scrollTo(0, 0)); });
   if ($("db-per")) $("db-per").onchange = e => { debtPer = +e.target.value; debtPage = 0; try { localStorage.setItem("radi_debt_per", debtPer); } catch (x) {} shopDebts(); };
   let t = null; $("db-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { debtQ = e.target.value.trim(); debtPage = 0; shopDebts().then(() => { const q = $("db-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 400); };
-  bindDebtRows(shopDebts);
-  document.querySelectorAll("[data-dpay]").forEach(b => b.onclick = e => { e.stopPropagation(); const d = r.items.find(x => x.sale_id === +b.dataset.dpay);
-    if (d) repaySheet({sale_id: d.sale_id, left: d.left, title: d.name || d.phone}, shopDebts); });
+  document.querySelectorAll("[data-dgc]").forEach(b => b.onclick = () => debtClientOpen(+b.dataset.dgc, shopDebts));
+  document.querySelectorAll("[data-dgpay]").forEach(b => b.onclick = e => { e.stopPropagation(); const g = debtG[+b.dataset.dgpay];
+    if (g) repaySheet({client_id: g.client_id, left: g.open_left, title: g.name || g.phone}, shopDebts); });
   document.querySelectorAll("[data-dcl]").forEach(b => b.onclick = e => { e.stopPropagation(); openClient(+b.dataset.dcl); });
   if ($("db-mass")) $("db-mass").onclick = async () => {  // клиент → все его долги одной оплатой (сначала самые старые)
     let all; try { all = await cpost({action: "debts", filter: "open", limit: 500}); } catch (e) { return toast(e.message); }
