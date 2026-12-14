@@ -1,4 +1,4 @@
-name: Build RADI ERP (Windows)
+name: Build R-Kassa (Windows)
 
 on:
   workflow_dispatch:
@@ -37,6 +37,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RADI-ERP-Windows
+          name: R-Kassa-Windows
           path: windows-erp/out/*.exe
           retention-days: 90

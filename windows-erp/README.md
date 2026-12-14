@@ -1,4 +1,4 @@
-# RADI ERP для Windows
+# R-Kassa (бывш. RADI ERP) для Windows
 
 Программа для компьютера (Windows) — тот же **RADI ERP**, что в браузере и в приложении RADI ERP на Android:
 все разделы и функции (продажи, клиенты, рассрочки, обмены, долги, отчёты, настройки). Тонкая оболочка (Electron)
@@ -15,8 +15,8 @@
 | `main.js` | окно, адрес `?app=erp`, внешние ссылки, «Нет интернета» |
 | `preload.js` | мост `window.RadiApp` (открыть ссылку наружу) |
 | `package.json` | зависимости + installer (electron-builder, NSIS) |
-| `build/icon.ico` | иконка (из иконки RADI ERP на Android) |
+| `build/icon.ico` | иконка R-Kassa (чек с буквой R на белом фоне) |
 | `../.github/workflows/windows-erp-build.yml` | сборка `.exe` в GitHub Actions (сама при изменении `windows-erp/`) |
 
 ## Сборка
-GitHub → Actions → **Build RADI ERP (Windows)** → Run workflow → готовый файл `RADI-ERP-Windows` (внутри `RADI-ERP-Setup-*.exe`).
+GitHub → Actions → **Build R-Kassa (Windows)** → Run workflow → готовый файл `R-Kassa-Windows` (внутри `R-Kassa-Setup-*.exe`).
