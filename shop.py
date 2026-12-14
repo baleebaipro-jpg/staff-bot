@@ -89,6 +89,8 @@ def init() -> None:
                   "barcode TEXT, price REAL, qty REAL)")
         c.execute("CREATE TABLE IF NOT EXISTS shop_logins(user_id INTEGER PRIMARY KEY, login TEXT UNIQUE COLLATE NOCASE, "
                   "salt TEXT, hash TEXT, fails INTEGER DEFAULT 0, locked_until TEXT, set_at TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_offline_sales(lid TEXT PRIMARY KEY, sale_id INTEGER, user_id INTEGER, "
+                  "created_at TEXT)")  # R-Kassa офлайн: продажа с устройства — один раз (повтор отправки не задвоит)
         c.execute("CREATE TABLE IF NOT EXISTS shop_drafts(id INTEGER PRIMARY KEY, cashier_id INTEGER, data TEXT, title TEXT, "
                   "created_at TEXT)")
         if not c.execute("SELECT 1 FROM shop_pay_types").fetchone():
@@ -720,6 +722,15 @@ def sale_when(uid: int, d: dict, allow_backdate: bool = False):
     """Дата продажи: сейчас или задним числом (d["date"] = ГГГГ-ММ-ДД, d["time"] = ЧЧ:ММ — необязательно).
     Задним числом — владелец, право «backdate» или продажа из чата (allow_backdate). Возвращает (datetime | None, ошибка)."""
     now = core.now()
+    oa = d.get("_offline_ts")  # R-Kassa офлайн: момент продажи на устройстве (мс с 1970), переводим во время Ташкента
+    if oa:
+        try:
+            from zoneinfo import ZoneInfo
+            t = datetime.fromtimestamp(float(oa) / 1000, ZoneInfo(config.TIMEZONE)).replace(tzinfo=None, microsecond=0)
+        except (TypeError, ValueError, OverflowError, OSError):
+            t = None
+        if t and now - timedelta(days=7) <= t <= now + timedelta(minutes=10):
+            return min(t, now), ""
     bd = str(d.get("date") or "").strip()[:10]
     if not bd or bd == now.strftime("%Y-%m-%d"):
         return now, ""
