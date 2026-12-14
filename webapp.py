@@ -3582,7 +3582,15 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-ui .bars div { background: var(--text) !important; opacity: .85; border-radius: 3px 3px 0 0; }
   body.erp-ui #erp-side button.on .ds-i { color: var(--on-t) !important; }
   body.erp-ui .ok-tile svg, body.erp-ui .nc-cal, body.erp-ui .cs-add, body.erp-ui .nc-more span, body.erp-ui .rg-head button { color: var(--text) !important; }
-  body.erp-ui .cs-search { border-color: var(--line) !important; }
+  body.erp-ui .cs-search { border-color: var(--line) !important; transition: border-color .2s; }
+  /* Поле внутри рамки (поиск клиента) — без своей обводки: подсвечивается сама рамка (docs/ERP.md, «Полировка R-Kassa») */
+  body.erp-ui #view-shop .cs-search input, body.erp-ui .sheet .cs-search input { background: none !important; }
+  body.erp-ui #view-shop .cs-search input:focus, body.erp-ui .sheet .cs-search input:focus { box-shadow: none !important; outline: none !important; }
+  body.erp-ui .cs-search:focus-within { border-color: rgba(var(--ebr, 155,116,255),.55) !important; }
+  body.erp-ui input, body.erp-ui select, body.erp-ui textarea, body.erp-ui button { outline: none; }
+  body.erp-ui input:focus, body.erp-ui select:focus, body.erp-ui textarea:focus { transition: box-shadow .15s; }
+  body.erp-ui input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; }
+  body.erp-ui button:focus:not(:focus-visible) { outline: none; box-shadow: none; }
   body.erp-ui [data-ticon], body.erp-ui #nt-icon { display: none !important; }
   body.erp-ui .st-row > div[style*="grid-template-columns:56px 1fr;"] { grid-template-columns: 1fr !important; }
   body.erp-ui div[style*="grid-template-columns:56px 1fr auto"] { grid-template-columns: 1fr auto !important; }
@@ -4067,6 +4075,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-ui.erp-light #view-shop .card, body.erp-ui.erp-light .dk-in { border-color: rgba(0,0,0,.09) !important; }
   body.erp-ui .kv, body.erp-ui .tx, body.erp-ui .sale { border-top: 1px solid var(--line) !important; }
   body.erp-ui .mod-h, body.erp-ui .dk-dh, body.erp-ui .ch-items > div, body.erp-ui .dk-tbl th, body.erp-ui .dk-tbl td { border-bottom: 1px solid var(--line) !important; }
+  body.erp-ui .kv:first-child, body.erp-ui .tx:first-child, body.erp-ui .sale:first-child { border-top: 0 !important; }  /* без линии над первой строкой */
+  body.erp-ui .mod-c .mod-h { border-bottom: 0 !important; }  /* закрытый раздел меню — без лишней линии под заголовком */
+  body.erp-ui:not(.sh-menu) .app-out { display: none !important; }
   body.erp-ui .tx-a, body.erp-ui a.tx-a, body.erp-ui .kv b.tx-a { color: var(--blue-t); }  /* без !important — возвраты остаются красными */
   body.erp-ui .seg button.on, body.erp-ui .chips button.on { background: var(--blue) !important; color: #fff !important; }
   body.erp-ui #shop-nav button.on { color: var(--blue-t) !important; background: rgba(var(--ebr),.14) !important; }
@@ -4762,7 +4773,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     <div id="team"></div>
   </div>
 </div>
-<div class="app-only" style="text-align:center;padding:4px 0 130px"><button class="link" style="color:var(--hint);font-size:13px" onclick="appLogout()">🚪 Ilovadan chiqish / Выйти из приложения</button></div>
+<div class="app-only app-out" style="text-align:center;padding:4px 0 130px"><button class="link" style="color:var(--hint);font-size:13px" onclick="appLogout()">🚪 Ilovadan chiqish / Выйти из приложения</button></div>
 <nav class="tabbar hidden" id="tabbar">
   <button data-tab="team"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 2.5 11h2.7v9h5.3v-6h3v6h5.3v-9h2.7z"/></svg>Главная</button>
   <button data-tab="projects"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2h8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>Проекты</button>
@@ -5067,6 +5078,7 @@ async function api(path, body = {}) {
   if (!ERP_APP || path === "/api/shop/offline_pack") return apiNet(path, body);
   const read = rkReadable(path, body), key = read ? rkKey(path, body) : "";
   const sale = path === "/api/shop/sale";
+  if (RK.off && !RK.forced && Date.now() - (RK.probed || 0) > 8000) await rkProbe();  // «офлайн» мог быть случайным — сначала быстро проверить связь
   if (RK.forced || RK.off) { if (read) return rkLocal(path, body, key); if (sale) return rkSaleOffline(body); throw new Error(RK_NO_NET); }
   try { const j = await apiNet(path, body); if (read) rkIdb.put(key, j); return j; }
   catch (e) {
@@ -5249,11 +5261,22 @@ function rkSetOff(v) {
   RK.off = v; rkBadge();
   if (v) rkPing();  // без всплывающих сообщений — только кольцо вокруг профиля
 }
+/* Есть ли связь с сервером: /health не дольше 5 с (зависший запрос раньше оставлял кольцо красным навсегда) */
+function rkProbe() {
+  RK.probed = Date.now();
+  const ac = typeof AbortController === "function" ? new AbortController() : null, t = setTimeout(() => ac && ac.abort(), 5000);
+  return fetch("/health?t=" + Date.now(), {cache: "no-store", signal: ac ? ac.signal : undefined})
+    .then(r => { clearTimeout(t); if (!r.ok) return false; rkOnline(); return true; })
+    .catch(() => { clearTimeout(t); return false; });
+}
+function rkOnline() {
+  if (!RK.off) return;
+  RK.off = false; clearTimeout(RK.ping); rkBadge();
+  if (!RK.forced) rkSync().then(() => { if (typeof loadShop === "function" && shopS) loadShop(true); rkPackRefresh(); });
+}
 function rkPing() {
   clearTimeout(RK.ping); if (!RK.off) return;
-  RK.ping = setTimeout(() => fetch("/health", {cache: "no-store"}).then(r => { if (!r.ok) throw 0;
-    RK.off = false; rkBadge(); if (!RK.forced) { rkSync().then(() => { if (typeof loadShop === "function" && shopS) loadShop(true); rkPackRefresh(); }); } })
-    .catch(() => rkPing()), 10000);
+  RK.ping = setTimeout(() => rkProbe().then(ok => { if (!ok) rkPing(); }), 6000);
 }
 const rkTime = t => { if (!t) return "—"; const d = new Date(t); return d.toLocaleDateString("ru-RU", {day: "2-digit", month: "2-digit"}) + " " + d.toTimeString().slice(0, 5); };
 function rkBadge() {
@@ -5302,6 +5325,8 @@ if (ERP_APP) {
   setTimeout(() => rkPackRefresh(), 15000); setInterval(() => rkPackRefresh(), 20 * 60000);
   setTimeout(() => rkSync(), 5000); setInterval(() => rkSync(), 60000);
   window.addEventListener("offline", () => rkSetOff(true));
+  window.addEventListener("online", () => { if (RK.off) rkProbe(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && RK.off) rkProbe(); });  // вернулись в программу — сразу проверить
   document.addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-rknet]")) rkSheet(); });
 }
 /* Геолокация при «Пришёл / Ушёл»: Telegram (LocationManager) или браузер. Не дольше 7 с; нет доступа — отмечаем без неё */
@@ -7765,6 +7790,7 @@ function erpIcons(root) {
 }
 /* RADI ERP без смайликов: в разделе ERP любые эмодзи убираются из текста (то, что было только значком, — тонкая линейная иконка) */
 Object.assign(ERP_ICONS, {
+  wifi: _sv('<path d="M3.5 9.5a12 12 0 0 1 17 0M6.5 12.8a7.6 7.6 0 0 1 11 0M9.5 16a3.3 3.3 0 0 1 5 0"/><circle cx="12" cy="19" r=".9" fill="currentColor"/>'),
   print: _sv('<path d="M7 8.5V3.5h10v5M7 17.5H4.5v-7a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7H17"/><rect x="7" y="14" width="10" height="6.5" rx="1"/>'),
   trash: _sv('<path d="M4.5 6.5h15M9.5 6.5V4h5v2.5M6.5 6.5l1 13.5h9l1-13.5M10 10.5v6M14 10.5v6"/>'),
   check: _sv('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
@@ -7789,7 +7815,7 @@ Object.assign(ERP_EMOJI, {"🖨": "print", "🗑": "trash", "💾": "check", "�
   "🎥": "camera", "🔍": "search", "🔎": "search", "⚠": "warn", "❗": "warn", "📁": "folder", "🗂": "folder", "🏢": "building", "💍": "gem", "💎": "gem",
   "↩": "undo", "🔔": "bell", "🔕": "bell", "📦": "box", "📥": "download", "🔗": "link", "🎤": "mic", "🚚": "truck", "🔒": "lock", "🛡": "lock", "✏": "note",
   "✍": "note", "📅": "cal", "🗓": "cal", "⏰": "installment", "📌": "pin", "📞": "phone", "💰": "cash", "🛍": "cart", "💼": "seller",
-  "🌗": "half", "🔴": "dot", "🟢": "dot", "🟡": "dot", "🟠": "dot", "⚪": "dot", "🥉": "dot", "🥈": "dot", "🥇": "dot"});
+  "🌗": "half", "❄︎": "snow", "❄": "snow", "📡": "wifi", "🔴": "dot", "🟢": "dot", "🟡": "dot", "🟠": "dot", "⚪": "dot", "🥉": "dot", "🥈": "dot", "🥇": "dot"});
 const EMO_DOT = {"🔴": "var(--red)", "🟢": "var(--green)", "🟡": "var(--orange)", "🟠": "var(--orange)", "🥉": "#c08457", "🥈": "#a1a1aa", "🥇": "#d4a017"};
 const EMO_RE = /(?:(?![©®™◀▶])\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}])(?:[\u{FE0F}\u{20E3}\u{1F3FB}-\u{1F3FF}]|‍\p{Extended_Pictographic})*\s?/gu;
 const EMO_HAS = /(?:(?![©®™◀▶])\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}])/u;
@@ -7958,6 +7984,7 @@ function erpRestoreView() {
 }
 function renderShop() {
   setTimeout(rkBadge, 0);
+  document.body.classList.toggle("sh-menu", shopTab === "menu" && !shopSub);  // «Выйти из приложения» — только в «Меню», не посреди экранов
   if (shopSub !== "set" || setSec !== "money") ptGuard = null;
   erpSaveView();
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
