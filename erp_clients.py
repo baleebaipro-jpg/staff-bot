@@ -1098,7 +1098,7 @@ def debts(uid: int, flt: str = "all", q: str = "", offset: int = 0, limit: int =
     rows = _debt_narrow(rows, cls, q, f)
     rows.sort(key=lambda r: (r["created"], r["sale_id"]), reverse=True)  # как в BILLZ: сверху самые новые по дате выдачи
     open_rows = [r for r in rows if r["state"] != "paid"]
-    offset, limit = max(0, int(offset or 0)), max(1, min(500, int(limit or 300)))
+    offset, limit = max(0, int(offset or 0)), max(1, min(5000, int(limit or 300)))
     return {"items": rows[offset:offset + limit], "n": len(rows), "offset": offset, "limit": limit, "left": round(sum(r["left"] for r in open_rows), 2), "count": len(open_rows),
             "overdue": round(sum(r["left"] for r in open_rows if r["state"] == "overdue"), 2)}
 
