@@ -1,0 +1,24 @@
+# Проект iOS-приложения R-Kassa (раздел ERP кабинета, ?app=erp) — генерируется XcodeGen на сборке в GitHub Actions.
+# Сборка: GitHub → Actions → «iOS R-Kassa → TestFlight» (.github/workflows/ios-rkassa-testflight.yml), см. docs/ERP.md.
+name: RKassa
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  RKassa:
+    type: application
+    platform: iOS
+    sources: [RKassa]
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: uz.radi.kassa
+        PRODUCT_NAME: RKassa
+        INFOPLIST_FILE: RKassa/Info.plist
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
