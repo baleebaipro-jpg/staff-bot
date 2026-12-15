@@ -4080,6 +4080,17 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-ui .kv:first-child, body.erp-ui .tx:first-child, body.erp-ui .sale:first-child { border-top: 0 !important; }  /* без линии над первой строкой */
   body.erp-ui .mod-c .mod-h { border-bottom: 0 !important; }  /* закрытый раздел меню — без лишней линии под заголовком */
   body.erp-ui:not(.sh-menu) .app-out { display: none !important; }
+  /* быстрые клавиши продажи — подсказки только на компьютере */
+  .hk { display: none; }
+  body.erp-desk .hk { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; margin-right: 10px; border-radius: 7px;
+    font: 700 12px/1 -apple-system, system-ui, sans-serif; font-style: normal; color: var(--hint); background: rgba(var(--wr, 255,255,255),.06);
+    border: 1px solid var(--line); flex: none; box-sizing: border-box; }
+  body.erp-desk .hk-k { margin: 0 0 0 10px; font-size: 11px; }
+  body.erp-desk .btn-main .hk-k { color: rgba(255,255,255,.85); background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.25); }
+  body.erp-desk .pay-tile { position: relative; }
+  body.erp-desk .hk-t { position: absolute; top: 8px; left: 8px; margin: 0; }
+  body.erp-desk .hk-on { outline: 2px solid var(--blue, #7c3aed) !important; outline-offset: -2px; }
+  body.erp-desk .hk-on .hk { color: #fff; background: var(--blue, #7c3aed); border-color: transparent; }
   body.erp-ui .tx-a, body.erp-ui a.tx-a, body.erp-ui .kv b.tx-a { color: var(--blue-t); }  /* без !important — возвраты остаются красными */
   body.erp-ui .seg button.on, body.erp-ui .chips button.on { background: var(--blue) !important; color: #fff !important; }
   body.erp-ui #shop-nav button.on { color: var(--blue-t) !important; background: rgba(var(--ebr),.14) !important; }
@@ -8195,6 +8206,32 @@ function padKey(k) {
   else if (k === "+") { if (snum(cart.amount)) { cart.parts.push(snum(cart.amount)); cart.amount = ""; } }
   else if (cart.amount.length < 11) cart.amount = (cart.amount === "0" ? "" : cart.amount) + k;
 }
+/* Быстрые клавиши продажи (docs/ERP.md, «Быстрые клавиши продажи»): F1 — продавец; в открытом списке продавцов 1–9 — отметить,
+   Enter — выбрать; на оплате 1–9 — тип оплаты, Enter — «Оплатить». Пока список не открыт — цифры вводят сумму (обработчик ниже). */
+let hkSel = 0;
+function hkMark(sel) { document.querySelectorAll(sel).forEach((b, i) => b.classList.toggle("hk-on", i === hkSel)); }
+document.addEventListener("keydown", e => {
+  if (typeof shopTab === "undefined" || shopTab !== "sell" || !document.body.classList.contains("erp-ui") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const sheet = !$("inv-sheet-bg").classList.contains("hidden"), typing = /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "");
+  const pk = sheet ? [...document.querySelectorAll("#inv-sheet [data-pk]")] : [];
+  if (pk.length) {  // открыт список (продавцы): цифра — отметить, Enter — выбрать, Esc — закрыть
+    if (/^[1-9]$/.test(e.key) && +e.key <= pk.length) { e.preventDefault(); e.stopImmediatePropagation(); hkSel = +e.key - 1; hkMark("#inv-sheet [data-pk]"); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); hkSel = (hkSel + (e.key === "ArrowDown" ? 1 : pk.length - 1)) % pk.length; hkMark("#inv-sheet [data-pk]"); return; }
+    if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); const b = document.querySelector("#inv-sheet [data-pk].hk-on"); if (b) b.click(); return; }
+    if (e.key === "Escape") { e.preventDefault(); invSheetClose(); return; }
+    return;
+  }
+  if (e.key === "F1") {  // продавец — с любого шага до оплаты
+    if (sheet || !$("sd-seller")) return;
+    e.preventDefault(); $("sd-seller").click();
+    return;
+  }
+  if (cart.step === "pay" && !sheet && !typing && !document.querySelector(".dk-modal, .dk-drawer")) {  // оплата: цифра — тип оплаты, Enter — оплатить
+    const tiles = [...document.querySelectorAll("[data-tile]")];
+    if (/^[1-9]$/.test(e.key) && +e.key <= tiles.length) { e.preventDefault(); tiles[+e.key - 1].click(); return; }
+    if (e.key === "Enter") { e.preventDefault(); const b = $("sp-pay"); if (b && !b.disabled) b.click(); else toast("Выберите тип оплаты (цифра 1–" + Math.min(9, tiles.length) + ")"); }
+  }
+});
 document.addEventListener("keydown", e => {  // цифры, Backspace, «+», Enter — сумма продажи с клавиатуры
   if (typeof shopTab === "undefined" || shopTab !== "sell" || !document.body.classList.contains("erp-ui") || e.ctrlKey || e.metaKey || e.altKey) return;
   if (!(cart.step === "amount" || (isDesk() && cart.step === "details")) || (isDesk() && !$("sell-l")) || cart.view === "cart") return;
@@ -8722,7 +8759,7 @@ function sellDetails() {
       ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
     ${c && c.last_note ? `<div class="card" style="padding:12px 16px"><div class="hint" style="font-size:12px;margin-bottom:3px">Заметка о клиенте · ${esc(c.last_note.date)}${c.last_note.by ? " · " + esc(c.last_note.by) : ""}</div>
       <div style="white-space:pre-line;font-size:14.5px">${esc(c.last_note.text)}</div></div>` : ""}
-    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", seller ? "Изменить ›" : "Выбрать ›", !!seller)}
+    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", (seller ? "Изменить ›" : "Выбрать ›") + '<i class="hk hk-k">F1</i>', !!seller)}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
@@ -8732,7 +8769,7 @@ function sellDetails() {
     <div class="card row-btn" style="cursor:default"><span class="ri">🔁</span><span class="rt"><b>Обмен разрешён</b><span style="color:var(--hint);font-weight:500">1 раз в течение месяца</span></span>
       <label class="sw"><input type="checkbox" id="sd-exch" ${cart.exchange ? "checked" : ""}><span></span></label></div>
     ${row("sd-note", "📝", "Заметка", cart.note ? esc(cart.note.slice(0, 40)) : "")}
-    <div class="bottom-bar dk-stick"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">Перейти к оплате</button></div>`;
+    <div class="bottom-bar dk-stick"><button class="btn btn-soft" id="sd-later">Отложить</button><button class="btn btn-main" id="sd-pay">${!cart.client ? "Выбрать клиента" : !cart.seller_id ? "Выбрать продавца" : "Перейти к оплате"}<i class="hk hk-k">Enter</i></button></div>`;
   $("sd-client").onclick = clientSheet;
   if ($("sd-repay")) $("sd-repay").onclick = () => repaySheet({client_id: c.id, left: c.debt.left, title: c.name || c.phone}, async () => {
     try { const k = await api("/api/shop/client", {phone: c.phone}); cart.client = k; } catch (e) {}
@@ -8762,15 +8799,17 @@ function sellDetails() {
   $("sd-later").onclick = postpone;
   $("sd-pay").onclick = () => {
     if (!cart.client) return clientSheet();
-    if (!cart.seller_id) return toast("Выберите продавца");
+    if (!cart.seller_id) return $("sd-seller").click();  // сразу список продавцов (цифра + Enter)
     cart.step = "pay"; shopSell(); window.scrollTo(0, 0);
   };
 }
 function pickSheet(title, list, onPick) {
-  invSheet(`<h3>${title}</h3>${list.map(([v, t]) => `<button class="card row-btn" data-pk="${v}" style="padding:14px 16px !important"><span class="rt"><b style="font-size:15px">${esc(t)}</b></span><span class="ra">›</span></button>`).join("") || '<div class="empty">Пусто</div>'}
+  invSheet(`<h3>${title}</h3>${list.map(([v, t], i) => `<button class="card row-btn" data-pk="${v}" style="padding:14px 16px !important">${i < 9 ? `<i class="hk">${i + 1}</i>` : ""}<span class="rt"><b style="font-size:15px">${esc(t)}</b></span><span class="ra">›</span></button>`).join("") || '<div class="empty">Пусто</div>'}
     <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
   $("is-cancel").onclick = invSheetClose;
   document.querySelectorAll("[data-pk]").forEach(b => b.onclick = () => { onPick(b.dataset.pk); invSheetClose(); sellDetails(); });
+  hkSel = [...document.querySelectorAll("#inv-sheet [data-pk]")].findIndex(b => title.includes("Продавец") && +b.dataset.pk === +cart.seller_id);
+  hkMark("#inv-sheet [data-pk]");  // уже выбранный продавец отмечен: Enter оставит его
 }
 function valueSheet(title, modeKey, valKey, allowPct, hint) {
   invSheet(`<h3>${title}</h3>${hint ? `<div class="hint" style="font-size:12.5px;margin:-6px 0 10px">${hint}</div>` : ""}
@@ -8805,6 +8844,7 @@ function sellClient() {
         ${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<span class="cs-chev">›</span></button>`).join("")
       : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
     document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
+    hkSel = 0; hkMark("[data-cpick]");
   };
   const pick = async phone => {
     let c; try { c = await api("/api/shop/client", {phone}); } catch (e) { return toast(e.message); }
@@ -8818,10 +8858,20 @@ function sellClient() {
     const q = $("cs-q").value.trim(), digits = q.replace(/\D/g, ""), my = ++seq;
     if (digits.length < 3 && q.replace(/[\d\s+()-]/g, "").length < 2) return draw(csRecent || [], "");
     let r; try { r = await api("/api/shop/client", {q}); } catch (e) { return toast(e.message); }
-    if (my === seq && cart.step === "client") draw(r.items || [], q);
+    if (my === seq && cart.step === "client") { draw(r.items || [], q); $("cs-q").dataset.q = q; }
   };
-  $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(search, 250); };
-  $("cs-q").onkeydown = e => { if (e.key === "Enter") { clearTimeout(t); search(); } };
+  $("cs-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { t = null; search(); }, 250); };
+  $("cs-q").onkeydown = async e => {  // Enter — выбрать клиента (первого или отмеченного стрелками), ↑ ↓ — выбор в списке
+    const rows = () => [...document.querySelectorAll("[data-cpick]")];
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = rows().length; if (!n) return;
+      hkSel = (hkSel + (e.key === "ArrowDown" ? 1 : n - 1)) % n; hkMark("[data-cpick]"); return; }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (t || $("cs-q").dataset.q !== $("cs-q").value.trim()) { clearTimeout(t); t = null; await search(); }
+    const r = rows()[hkSel] || rows()[0];
+    if (r) return r.click();
+    if ($("cs-q").value.replace(/\D/g, "").length >= 9) $("cs-add").click();  // такого клиента нет — сразу «Новый клиент»
+  };
   $("cs-add").onclick = () => { const q = $("cs-q").value.trim(), d = q.replace(/\D/g, "");
     clientEdit({id: null, phone: d.length >= 9 ? d : "", name: d ? "" : q}, {sale: true}); };
   if (csRecent) draw(csRecent, "");
@@ -8853,7 +8903,7 @@ function sellPay() {
       <label class="sw"><input type="checkbox" id="sp-mixed" ${cart.mixed ? "checked" : ""}><span></span></label></div>
     ${cartNasiya() ? `<div class="hint" style="font-size:12.5px;margin:0 4px 8px">❄︎ Рассрочка: баллы (2%) не начисляются, оплата баллами недоступна — только замороженный бонус.</div>` : ""}
     <div class="pay-tiles">${cart.client && cart.client.points && shopS.me.perms.includes("points") && !cartNasiya() && !(RK.forced || RK.off) ? `<button class="card pay-tile ${snum(cart.spend) ? "on" : ""}" id="sp-pts"><span class="pi">🎁</span><b>Оплатить баллами</b>
-      <div class="hint" style="font-size:11px">${snum(cart.spend) ? "−" + sm(cart.spend) + " из " + sm(cart.client.points) : "доступно " + sm(cart.client.points)}</div></button>` : ""}${types.map(t => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">
+      <div class="hint" style="font-size:11px">${snum(cart.spend) ? "−" + sm(cart.spend) + " из " + sm(cart.client.points) : "доступно " + sm(cart.client.points)}</div></button>` : ""}${types.map((t, i) => { const on = t.id in cart.pays; return `<button class="card pay-tile ${on ? "on" : ""}" data-tile="${t.id}">${i < 9 ? `<i class="hk hk-t">${i + 1}</i>` : ""}
       <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
     ${cartNasiya() ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">❄︎</span>
@@ -8872,7 +8922,7 @@ function sellPay() {
       <div class="two" style="margin-top:10px"><input id="sp-date" type="date" max="${todayISO()}" value="${esc(cart.sale_date || todayISO())}" style="margin:0">
       <input id="sp-time" type="time" value="${esc(cart.sale_time || "")}" style="margin:0" ${cart.sale_date && cart.sale_date !== todayISO() ? "" : "disabled"}></div></div>` : ""}
     <div class="to-pay" style="color:${Math.abs(left) < 0.5 && need ? "var(--green)" : "var(--red)"}">${Math.abs(left) < 0.5 ? (need ? "✅ Всё оплачено" : "Оплата баллами") : left > 0 ? "К оплате: " + sm(left) + " UZS" : "Лишние: " + sm(-left) + " UZS"}</div>
-    <div class="bottom-bar dk-stick"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить</button></div>`;
+    <div class="bottom-bar dk-stick"><button class="btn btn-soft" id="sp-later">Отложить</button><button class="btn btn-main" id="sp-pay" ${Math.abs(left) < 0.5 ? "" : "disabled"}>Оплатить<i class="hk hk-k">Enter</i></button></div>`;
   $("sp-mixed").onchange = e => { cart.mixed = e.target.checked; if (cart.mixed && cart.single) cart.pays = {[cart.single]: need}; if (!cart.mixed) cart.pays = {}; sellPay(); };
   document.querySelectorAll("[data-tile]").forEach(b => b.onclick = e => {
     if (e.target.tagName === "INPUT") return;
@@ -8899,7 +8949,7 @@ function sellPay() {
     const dbt = cart.client && cart.client.debt;
     if (dbt && dbt.overdue_days && !await new Promise(res => tg.showConfirm(`⚠️ У клиента просроченный долг ${sm(dbt.left)} UZS (просрочен на ${dbt.overdue_days} дн.). Всё равно провести продажу?`, res))) return;
     b.disabled = true; b.textContent = "Провожу…";
-    await submitSale(); if ($("sp-pay")) { $("sp-pay").disabled = false; $("sp-pay").textContent = "Оплатить"; } };
+    await submitSale(); if ($("sp-pay")) { $("sp-pay").disabled = false; $("sp-pay").innerHTML = 'Оплатить<i class="hk hk-k">Enter</i>'; } };
 }
 const cartKind = kind => Object.entries(cart.pays || {}).some(([k, v]) => v !== undefined && ((shopS.pay_types.find(t => t.id === +k) || {}).kind === kind));
 const cartNasiya = () => Object.entries(cart.pays || {}).some(([k, v]) => (v !== undefined) && ((shopS.pay_types.find(t => t.id === +k) || {}).kind === "nasiya"));
