@@ -898,3 +898,18 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
   Пока список не открыт, цифры вводят сумму.
 - «Оплата»: типы оплаты с номерами 1–9 (`[data-tile]`), цифра — выбрать, **Enter** — «Оплатить».
 - Подсказки (`.hk`) видны только на компьютере (`body.erp-desk`). Код — обработчик keydown перед вводом суммы (`hkSel`, `hkMark`).
+
+## «Ожидается из долгов» по магазину
+
+На «Главной» выбран магазин (чипы точек) — «⏳ Ожидается из долгов» считает долги только этого магазина
+(`webapp.ec_debt_left(uid, point_id)` → `erp_clients.debts(..., f={"point"})`); нажатие открывает «Долги клиентов» с фильтром этого магазина.
+
+## R-Kassa для iPhone (TestFlight)
+
+- Папка `ios-erp/` (XcodeGen `project.yml`, цель `RKassa`, Bundle ID `uz.radi.kassa`, под иконкой — «R-Kassa», иконка как у Android / Windows).
+  Оболочка WKWebView: открывает `/?app=erp`; мост `window.RadiApp` (`openExternal`, `version`, `setBars` — фон и полоса статуса под тему);
+  защита от скриншотов и записи экрана (как FLAG_SECURE на Android); свайп от левого края — «назад» (`window.appBack`).
+- Сборка: GitHub → Actions → «iOS R-Kassa → TestFlight» (`.github/workflows/ios-rkassa-testflight.yml`), запуск вручную.
+  Секреты те же, что у RADI Team (`APPLE_TEAM_ID`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`). Номер сборки — номер запуска.
+- Запись в App Store Connect создана владельцем (название в магазине «r kassaa», Bundle ID `uz.radi.kassa`).
+- На iPhone офлайн-открытие страницы без интернета не работает (нет service worker в WKWebView) — только с интернетом.

@@ -1071,11 +1071,11 @@ def api_task_done(uid, data):
 
 # ---------- ERP: учёт продаж ----------
 
-def ec_debt_left(uid) -> float:
-    """«⏳ Ожидается из долгов»: сколько клиенты ещё должны (видимые сотруднику продажи текущей компании)."""
+def ec_debt_left(uid, point_id=None) -> float:
+    """«⏳ Ожидается из долгов»: сколько клиенты ещё должны (видимые сотруднику продажи текущей компании; выбран магазин — только его)."""
     import erp_clients
     try:
-        return erp_clients.debts(uid, "open")["left"]
+        return erp_clients.debts(uid, "open", f={"point": point_id} if point_id else None)["left"]
     except Exception:  # noqa: BLE001 — главная не должна ломаться из-за этого блока
         logging.exception("ERP: долги для главной")
         return 0
@@ -1111,7 +1111,7 @@ def api_shop_state(uid, data):
            "sellers": [{"id": s["id"], "name": s["name"], "point_id": s["point_id"]} for s in shop.staff_list()
                        if s["role"] != "none"] + [{"id": a, "name": core.name(a) + " (руководитель)", "point_id": None}
                                                   for a in config.ADMINS],
-           "sales": rows, "summary": shop.summary(rows), "debt_left": ec_debt_left(uid) if source == "erp" else 0, "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
+           "sales": rows, "summary": shop.summary(rows), "debt_left": ec_debt_left(uid, data.get("point_id") or None) if source == "erp" else 0, "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
            "billz_on": erp.enabled() and co == shop.billz_company(), "source": source, "owner_view": owner_view}
     if "settings" in me["perms"]:
         import catalog
@@ -8163,7 +8163,8 @@ function shopHome() {
       <div class="kv"><span>➖ Оплачено баллами</span><b>${sm(S.points_spent)}</b></div>
       <div class="kv"><span>🎁 Бонусы</span><b>${sm(S.bonus)}</b></div></div>` + reconCard() + dateBar();
   bindPointChips("hp"); bindDateBar(); bindSourceSwitch("hs"); bindRecon();
-  if ($("hm-debts")) $("hm-debts").onclick = () => { shopTab = "menu"; shopSub = "debts"; shopNav(); renderShop(); window.scrollTo(0, 0); };
+  if ($("hm-debts")) $("hm-debts").onclick = () => { debtF = shopPoint ? {point: String(shopPoint)} : {}; debtPage = 0;  // выбран магазин — долги этого магазина
+    shopTab = "menu"; shopSub = "debts"; shopNav(); renderShop(); window.scrollTo(0, 0); };
 }
 /* График продаж по дням (если выбран период) — столбики с датами */
 function shopDayChart(days) {
