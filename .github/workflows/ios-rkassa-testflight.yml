@@ -12,7 +12,7 @@ on:
 
 jobs:
   testflight-rkassa:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     env:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -37,6 +37,9 @@ jobs:
 
       - name: Проект Xcode
         run: |
+          # Apple принимает только сборки из Xcode 26 и новее — берём самый новый Xcode на компьютере сборки
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "Xcode: $X"; sudo xcode-select -s "$X"
+          xcodebuild -version
           brew install xcodegen
           cd ios-erp && xcodegen generate
 
