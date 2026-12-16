@@ -1160,6 +1160,18 @@ def api_shop_state(uid, data):
                                                   for a in config.ADMINS],
            "sales": rows, "summary": shop.summary(rows), "debt_left": ec_debt_left(uid, data.get("point_id") or None) if source == "erp" else 0, "drafts": shop.drafts(uid) if "sell" in me["perms"] else [],
            "billz_on": erp.enabled() and co == shop.billz_company(), "source": source, "owner_view": owner_view}
+    try:  # прошлый период той же длины (главная: «↑ +12% к прошлому периоду»)
+        from datetime import date as _d, timedelta as _td
+        d0 = _d.fromisoformat(args[0] or core.now().strftime("%Y-%m-%d"))
+        d1 = _d.fromisoformat(args[1] or args[0] or core.now().strftime("%Y-%m-%d"))
+        n = max(1, (d1 - d0).days + 1)
+        pa = ((d0 - _td(days=n)).isoformat(), (d0 - _td(days=1)).isoformat())
+        prow = (shop.billz_sales_list(*pa, point_id=data.get("point_id") or None) if source == "billz"
+                else shop.sales_list(uid, *pa, point_id=data.get("point_id") or None))
+        ps = shop.summary(prow)
+        res["prev"] = {"total": ps["total"], "count": ps["count"], "avg": ps["avg"], "from": pa[0], "to": pa[1]}
+    except Exception:
+        res["prev"] = None
     if "settings" in me["perms"]:
         import catalog
         res["fx"] = catalog.fx()
@@ -3109,6 +3121,56 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .big-sum { font-size: 34px; font-weight: 800; color: var(--ea, #b9a2ff); font-variant-numeric: tabular-nums; }
   .big-sum small { font-size: 18px; color: var(--hint); font-weight: 700; }
   .bars { display: flex; align-items: flex-end; gap: 3px; height: 110px; margin-top: 12px; }
+  /* главная: плитки и большой график */
+  .hm-k { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .hm-k .hm-t { margin: 0; padding: 14px 14px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .hm-th { display: flex; align-items: center; gap: 9px; font-size: 13.5px; font-weight: 600; min-width: 0; }
+  .hm-th span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hm-ic { width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; color: #7c3aed; background: rgba(124,58,237,.12); }
+  .hm-ic svg { width: 19px; height: 19px; }
+  .hm-tv { display: flex; align-items: flex-end; justify-content: space-between; gap: 6px; }
+  .hm-tv > div:first-child { min-width: 0; }
+  .hm-n { font-size: 22px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .hm-n small { font-size: 12px; font-weight: 600; color: var(--hint); }
+  .hm-d { font-size: 12px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hm-d b.up { color: #16a34a; } .hm-d b.dn { color: #dc2626; }
+  .hm-sp { width: 64px; height: 28px; color: #8b5cf6; flex: none; opacity: .85; }
+  .hm-mb { display: flex; align-items: flex-end; gap: 3px; height: 30px; flex: none; }
+  .hm-mb i { width: 6px; border-radius: 2px; background: #a78bfa; } .hm-mb i:last-child { background: #7c3aed; }
+  .hm-dn { width: 42px; height: 42px; flex: none; border-radius: 50%; background: conic-gradient(#7c3aed calc(var(--p) * 1%), rgba(124,58,237,.18) 0);
+    -webkit-mask: radial-gradient(circle, transparent 54%, #000 55%); mask: radial-gradient(circle, transparent 54%, #000 55%); }
+  .hm-ch-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  @media (max-width: 700px) {
+    .hm-k .hm-t { position: relative; padding: 12px 12px 11px; }
+    .hm-th { padding-right: 0; font-size: 12.5px; } .hm-th .hm-ic { width: 30px; height: 30px; } .hm-ic svg { width: 17px; height: 17px; }
+    .hm-tv { display: block; } .hm-n { font-size: 19px; } .hm-n small { font-size: 10.5px; }
+    .hm-tv > :last-child:not(:first-child) { position: absolute; right: 11px; top: 12px; }
+    .hm-th span:last-child { padding-right: 34px; white-space: normal; line-height: 1.2; }
+    .hm-sp { width: 34px; height: 22px; } .hm-mb { height: 22px; gap: 2px; } .hm-mb i { width: 4px; } .hm-dn { width: 28px; height: 28px; }
+    .hm-dt { display: none; }
+    .hm-seg { order: 3; width: 100%; } .hm-seg button { flex: 1; }
+  }
+  .hm-seg { display: flex; background: rgba(124,58,237,.08); border-radius: 12px; padding: 3px; }
+  .hm-seg button { background: none; border: 0; font: inherit; font-size: 13px; padding: 6px 11px; border-radius: 9px; color: var(--hint); cursor: pointer; }
+  .hm-seg button.on { background: #7c3aed; color: #fff; font-weight: 600; }
+  .hm-dl { width: 34px; height: 34px; border-radius: 10px; border: 0; background: rgba(124,58,237,.08); color: var(--text); display: grid; place-items: center; cursor: pointer; flex: none; }
+  .hm-dl svg { width: 18px; height: 18px; }
+  .hm-ch { display: flex; gap: 8px; height: 190px; margin-top: 14px; }
+  .hm-y { display: flex; flex-direction: column; justify-content: space-between; font-size: 10.5px; color: var(--hint); text-align: right; min-width: 30px; transform: translateY(-6px); padding-bottom: 0; }
+  .hm-y span { height: 12px; line-height: 12px; }
+  .hm-pl { position: relative; flex: 1; min-width: 0; }
+  .hm-gr { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+  .hm-gr i { border-top: 1px dashed rgba(127,127,127,.22); } .hm-gr i:last-child { border-top: 1px solid rgba(127,127,127,.35); }
+  .hm-bs { position: absolute; inset: 0; display: flex; align-items: flex-end; }
+  .hm-bs > div { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: pointer; min-width: 0; }
+  .hm-bs i { display: block; width: 100%; border-radius: 5px 5px 0 0; background: linear-gradient(180deg, #8b5cf6, #6d28d9); opacity: .88; transition: opacity .15s; }
+  .hm-bs > div.on i, .hm-bs > div:hover i { opacity: 1; background: linear-gradient(180deg, #a78bfa, #7c3aed); }
+  .hm-tip { position: absolute; z-index: 3; pointer-events: none; background: var(--bg, #fff); color: var(--text); border-radius: 10px; padding: 7px 10px; white-space: nowrap;
+    box-shadow: 0 6px 22px rgba(0,0,0,.16); font-size: 12.5px; display: flex; flex-direction: column; }
+  .hm-tip b { display: flex; align-items: center; gap: 6px; } .hm-tip b::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #7c3aed; }
+  .hm-tip span { color: var(--hint); font-size: 11px; padding-left: 14px; }
+  .hm-x { display: flex; margin: 6px 0 0 38px; font-size: 10.5px; color: var(--hint); }
+  .hm-x span { flex: 1; text-align: center; white-space: nowrap; min-width: 0; overflow: visible; }
   .bars div { flex: 1; background: linear-gradient(180deg, var(--eb, #a78bfa), var(--eb, #6d28d9)); border-radius: 4px 4px 0 0; min-height: 2px; opacity: .9; }
   .bars-x { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--hint); margin-top: 4px; }
   .kv { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); gap: 10px; }
@@ -3324,6 +3386,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-desk[data-stab="home"] #shop-body > #hs { order: -3; } body.erp-desk[data-stab="home"] #shop-body > #hp { order: -2; }
   body.erp-desk[data-stab="home"] #shop-body > #sd-range { order: -1; max-width: 420px; }
   body.erp-desk #hm-sales .bars { height: 220px; }
+  body.erp-desk[data-stab="home"] #shop-body > .hm-k { grid-column: 1 / -1; grid-template-columns: repeat(4, 1fr); }
+  body.erp-desk .hm-ch { height: 280px; }
   /* окна снизу — по центру */
   body.erp-desk .sheet-bg { align-items: center; justify-content: center; }
   body.erp-desk .sheet { max-width: 560px; border-radius: 26px !important; max-height: 86vh; }
@@ -8306,15 +8370,14 @@ function shopHome() {
   const S = shopS.summary, max = Math.max(1, ...S.by_hour.slice(8, 24));
   const pts = shopS.points.filter(p => p.active);
   const byPt = Object.fromEntries(S.by_point);
-  $("shop-body").innerHTML = sourceSwitch("hs") + pointChips("hp") + `
-    <div class="card" id="hm-sales"><div style="display:flex;justify-content:space-between;align-items:flex-start">
-      <div><b style="font-size:19px">Продажи</b><div class="big-sum">${sm(S.total)} <small>UZS</small></div>
-      <div class="hint" style="font-size:12.5px">${S.count} продаж · средний чек ${sm(S.avg)}${S.discount ? " · скидки " + sm(S.discount) : ""}</div>
-      ${S.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">в том числе 💳 погашения долгов ${sm(S.repaid)}</div>` : ""}
-      ${S.debt_new ? `<div class="hint" style="font-size:12.5px;color:var(--red)">не входит: 📝 выдано в долг ${sm(S.debt_new)}</div>` : ""}</div>
-      <div class="f-ic" style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;font-size:22px">📊</div></div>
-      ${S.by_day.length > 1 ? shopDayChart(S.by_day) : `<div class="bars">${S.by_hour.slice(8, 24).map(v => `<div style="height:${Math.round(v / max * 100)}%"></div>`).join("")}</div>
-      <div class="bars-x"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>`}
+  $("shop-body").innerHTML = sourceSwitch("hs") + pointChips("hp") + hmKpi(S) + `
+    <div class="card" id="hm-sales"><div class="hm-ch-h"><span class="hm-ic">${HM_IC.bars}</span><b style="font-size:19px;flex:1">Продажи</b>
+      ${hmSpan() > 1 ? `<div class="hm-seg">${[["d", "Дни"], ["w", "Недели"], ["m", "Месяцы"]].map(([k, t]) => `<button data-hmg="${k}" class="${hmGroup === k ? "on" : ""}">${t}</button>`).join("")}</div>` : ""}
+      <button class="hm-dl" id="hm-dl" title="Скачать (Excel / CSV)">${HM_IC.dl}</button></div>
+      ${S.discount || S.repaid || S.debt_new ? `<div class="hint" style="font-size:12.5px;margin-top:4px">${[S.discount ? "скидки " + sm(S.discount) : "",
+        S.repaid ? `<span style="color:var(--green)">в том числе 💳 погашения долгов ${sm(S.repaid)}</span>` : "",
+        S.debt_new ? `<span style="color:var(--red)">не входит: 📝 выдано в долг ${sm(S.debt_new)}</span>` : ""].filter(Boolean).join(" · ")}</div>` : ""}
+      ${hmChart(S)}
       <div style="margin-top:10px">${pts.map((p, i) => `<div class="kv"><span><span class="dot-c" style="background:${POINT_COLORS[i % POINT_COLORS.length]}"></span>${esc(p.title)}</span><b>${sm(byPt[p.title] || 0)} UZS</b></div>`).join("")}
       ${S.by_point.filter(([k, v]) => v && !pts.some(p => p.title === k)).map(([k, v]) => `<div class="kv"><span><span class="dot-c" style="background:#64748b"></span>${esc(k)} <small class="hint">(нет филиала)</small></span><b>${sm(v)} UZS</b></div>`).join("")}</div></div>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:19px">Платежи</b>
@@ -8336,9 +8399,95 @@ function shopHome() {
       <div class="kv"><span>➕ Начислено баллов</span><b>${sm(S.loyalty)}</b></div>
       <div class="kv"><span>➖ Оплачено баллами</span><b>${sm(S.points_spent)}</b></div>
       <div class="kv"><span>🎁 Бонусы</span><b>${sm(S.bonus)}</b></div></div>` + reconCard() + dateBar();
-  bindPointChips("hp"); bindDateBar(); bindSourceSwitch("hs"); bindRecon();
+  bindPointChips("hp"); bindDateBar(); bindSourceSwitch("hs"); bindRecon(); bindHm(S);
   if ($("hm-debts")) $("hm-debts").onclick = () => { debtF = shopPoint ? {point: String(shopPoint)} : {}; debtPage = 0;  // выбран магазин — долги этого магазина
     shopTab = "menu"; shopSub = "debts"; shopNav(); renderShop(); window.scrollTo(0, 0); };
+}
+/* --- главная: плитки (продажи, чеки, средний чек, нал / безнал) и большой график --- */
+let hmGroup = "d";  // график за период: d — по дням, w — по неделям, m — по месяцам
+const HM_IC = {
+  bag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l1 13H5z"/><path d="M9 10V6a3 3 0 0 1 6 0v4"/></svg>',
+  rcpt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>',
+  ppl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.7-3 3-4.6 5.5-4.6s4.8 1.6 5.5 4.6"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.5c2.2.1 3.8 1.5 4.5 4"/></svg>',
+  wal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M16 12.5h2M3 9h15"/></svg>',
+  bars: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="12" width="4" height="8" rx="1.2"/><rect x="10" y="7" width="4" height="13" rx="1.2"/><rect x="16" y="3" width="4" height="17" rx="1.2"/></svg>',
+  dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>'};
+const hmSpan = () => { const d = shopDay || {from: todayISO(), to: todayISO()}; return Math.round((new Date(d.to) - new Date(d.from)) / 864e5) + 1; };
+function hmDelta(cur, prev) {
+  if (!shopS.prev || !(prev > 0.5)) return `<div class="hm-d hint">${shopS.prev && cur > 0.5 ? "новое" : "&nbsp;"}</div>`;
+  const p = (cur - prev) / prev * 100, up = p >= 0;
+  return `<div class="hm-d" title="к прошлому периоду ${dmy(shopS.prev.from)} — ${dmy(shopS.prev.to)}"><b class="${up ? "up" : "dn"}">${up ? "↑ +" : "↓ "}${Math.abs(p) >= 100 ? Math.round(p) : p.toFixed(1).replace(".0", "")}%</b> <span class="hint hm-dt">к прошлому периоду</span></div>`;
+}
+function hmSpark(vals) {  // маленькая линия-тренд в плитке
+  const v = vals.length > 1 ? vals : [0, 0], mx = Math.max(1, ...v), w = 80, h = 30;
+  const pts = v.map((x, i) => `${(i / (v.length - 1) * w).toFixed(1)},${(h - 3 - x / mx * (h - 6)).toFixed(1)}`).join(" ");
+  return `<svg class="hm-sp" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+function hmCashSplit(S) {  // нал / безнал — из способов оплаты (без «в долг» и баллов)
+  let cash = 0, card = 0;
+  Object.entries(S.by_pay || {}).forEach(([k, v]) => { if (/(налич|naqd|naxt|cash)/i.test(k) && !/(без|beznal)/i.test(k) || /^💵/.test(k)) cash += v; else card += v; });
+  const t = cash + card; return t > 0.5 ? [Math.round(cash / t * 100), 100 - Math.round(cash / t * 100)] : null;
+}
+function hmKpi(S) {
+  const P = shopS.prev || {}, many = S.by_day.length > 1, sp = hmCashSplit(S);
+  const series = many ? S.by_day.map(d => d[1]) : S.by_hour.slice(8, 24);
+  const cnt = (many ? S.by_day_n : (S.by_hour_n || []).slice(8, 24)) || [];
+  const avgs = series.map((v, i) => cnt[i] ? v / cnt[i] : 0).filter(v => v > 0);
+  let end = cnt.length; while (end > 1 && !cnt[end - 1]) end--;  // без пустого «хвоста» (вечер сегодняшнего дня)
+  const last = cnt.slice(0, end).slice(-6), lm = Math.max(1, ...last);  // последние 6 дней / часов с продажами
+  const mini = `<div class="hm-mb">${last.map(h => `<i style="height:${Math.max(6, h / lm * 100)}%"></i>`).join("")}</div>`;
+  const tile = (ic, title, val, unit, delta, art) => `<div class="card hm-t"><div class="hm-th"><span class="hm-ic">${ic}</span><span>${title}</span></div>
+    <div class="hm-tv"><div><div class="hm-n">${val}${unit ? ` <small>${unit}</small>` : ""}</div>${delta}</div>${art}</div></div>`;
+  return `<div class="hm-k">${tile(HM_IC.bag, "Продажи", sm(S.total), "UZS", hmDelta(S.total, P.total), hmSpark(series))}
+    ${tile(HM_IC.rcpt, "Количество чеков", S.count, "", hmDelta(S.count, P.count), mini)}
+    ${tile(HM_IC.ppl, "Средний чек", sm(Math.round(S.avg)), "UZS", hmDelta(S.avg, P.avg), hmSpark(avgs))}
+    ${tile(HM_IC.wal, "Нал / безнал", sp ? `${sp[0]}% / ${sp[1]}%` : "—", "", `<div class="hm-d hint">${sp ? "наличные / карта, перевод и др." : "оплат пока нет"}</div>`,
+      `<div class="hm-dn" style="--p:${sp ? sp[0] : 0}"></div>`)}</div>`;
+}
+function hmData(S) {  // [подпись оси, подпись подсказки, сумма]
+  if (hmSpan() <= 1 || S.by_day.length <= 1 && hmSpan() <= 1) return S.by_hour.slice(8, 24).map((v, i) => [`${i + 8}:00`, `${i + 8}:00–${i + 9}:00`, v]);
+  const d = shopDay, out = [], m = {}, iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  S.by_day.forEach(([k, v]) => m[k.slice(6) + "-" + k.slice(3, 5) + "-" + k.slice(0, 2)] = v);
+  const MN = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+  for (let x = new Date(d.from + "T00:00"); iso(x) <= d.to; x.setDate(x.getDate() + 1)) {
+    const k = iso(x), v = m[k] || 0;
+    if (hmGroup === "m") { const g = k.slice(0, 7), lb = MN[x.getMonth()] + " " + String(x.getFullYear()).slice(2);
+      if (out.length && out[out.length - 1].g === g) out[out.length - 1][2] += v; else out.push(Object.assign([lb, MN[x.getMonth()] + " " + x.getFullYear(), v], {g})); }
+    else if (hmGroup === "w") { const mon = new Date(x); mon.setDate(mon.getDate() - (mon.getDay() + 6) % 7); const g = iso(mon);
+      if (out.length && out[out.length - 1].g === g) { out[out.length - 1][2] += v; out[out.length - 1][1] = out[out.length - 1].s + " — " + dmy(k).slice(0, 5); }
+      else out.push(Object.assign([dmy(k).slice(0, 5), dmy(k).slice(0, 5), v], {g, s: dmy(k).slice(0, 5)})); }
+    else out.push([dmy(k).slice(0, 5), ["вс", "пн", "вт", "ср", "чт", "пт", "сб"][x.getDay()] + ", " + dmy(k), v]);
+  }
+  return out;
+}
+function hmChart(S) {
+  const D = hmData(S), mx = Math.max(1, ...D.map(x => x[2])), nice = (() => { const q = mx / 4, p = Math.pow(10, Math.floor(Math.log10(q))), r = q / p;
+    return [1, 2, 2.5, 3, 4, 5, 6, 8, 10].find(k => r <= k + 1e-9) * p * 4; })();  // шаг сетки — «круглый»: 6M, 12M, 18M, 24M
+  const yl = v => v >= 1e6 ? +(v / 1e6).toFixed(1) + "M" : v >= 1e3 ? Math.round(v / 1e3) + "K" : Math.round(v);
+  const step = Math.max(1, Math.ceil(D.length / (isDesk() ? 12 : 6)));
+  return `<div class="hm-ch"><div class="hm-y">${[4, 3, 2, 1, 0].map(i => `<span>${yl(nice * i / 4)}</span>`).join("")}</div>
+    <div class="hm-pl"><div class="hm-gr">${[0, 1, 2, 3, 4].map(() => "<i></i>").join("")}</div>
+    <div class="hm-bs" id="hm-bs" style="gap:${D.length > 20 ? 2 : D.length > 10 ? 4 : 8}px">${D.map((x, i) => `<div data-hb="${i}"><i style="height:${Math.max(x[2] > 0 ? 1.5 : .6, x[2] / nice * 100)}%"></i></div>`).join("")}</div>
+    <div class="hm-tip hidden" id="hm-tip"></div></div></div>
+    <div class="hm-x">${D.map((x, i) => `<span>${i % step === 0 || i === D.length - 1 && D.length <= 16 ? esc(x[0]) : ""}</span>`).join("")}</div>`;
+}
+function bindHm(S) {
+  document.querySelectorAll("[data-hmg]").forEach(b => b.onclick = () => { hmGroup = b.dataset.hmg; shopHome(); });
+  const D = hmData(S), tip = $("hm-tip"), bs = $("hm-bs");
+  if (bs) { const show = el => { const x = D[+el.dataset.hb]; if (!x) return;
+      bs.querySelectorAll(".on").forEach(z => z.classList.remove("on")); el.classList.add("on");
+      tip.innerHTML = `<b>${sm(x[2])} UZS</b><span>${esc(x[1])}</span>`; tip.classList.remove("hidden");
+      const r = el.getBoundingClientRect(), p = bs.getBoundingClientRect(), bar = el.firstElementChild.getBoundingClientRect();
+      tip.style.left = Math.min(Math.max(0, r.left - p.left + r.width / 2 - tip.offsetWidth / 2), p.width - tip.offsetWidth) + "px";
+      tip.style.top = Math.max(0, bar.top - p.top - tip.offsetHeight - 8) + "px"; };
+    bs.querySelectorAll("[data-hb]").forEach(el => { el.onmouseenter = () => show(el); el.onclick = () => show(el); });
+    bs.onmouseleave = () => { tip.classList.add("hidden"); bs.querySelectorAll(".on").forEach(z => z.classList.remove("on")); }; }
+  $("hm-dl").onclick = () => {  // выгрузка того, что на графике + по магазинам
+    const rows = [["Период", "Сумма, UZS"], ...D.map(x => [x[1], Math.round(x[2])]), [], ["Магазин", "Сумма, UZS"], ...S.by_point.map(([k, v]) => [k, Math.round(v)])];
+    const csv = "\ufeff" + rows.map(r => r.map(v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+    const d = shopDay || {from: todayISO(), to: todayISO()}, a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"})); a.download = `prodazhi_${d.from}_${d.to}.csv`;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
 }
 /* График продаж по дням (если выбран период) — столбики с датами */
 function shopDayChart(days) {

@@ -1505,6 +1505,7 @@ def summary(rows: list) -> dict:
                 continue
             by_pay[p["icon"] + " " + p["title"]] = by_pay.get(p["icon"] + " " + p["title"], 0) + p["amount"]
     by_point, by_seller, by_hour, by_day = {}, {}, [0] * 24, {}
+    by_hour_n, by_day_n = [0] * 24, {}  # количество чеков (продажи от 0.5) — для плиток главной
     for r in act:
         v = net(r)
         if abs(v) < 0.005:
@@ -1513,13 +1514,16 @@ def summary(rows: list) -> dict:
         by_seller[r["seller"]] = by_seller.get(r["seller"], 0) + v
         by_hour[int(r["time"][:2])] += v
         by_day[r["date"]] = by_day.get(r["date"], 0) + v  # «ДД.ММ.ГГГГ» → сумма за день (для графика за период)
+        if v >= 0.5:
+            by_hour_n[int(r["time"][:2])] += 1
+            by_day_n[r["date"]] = by_day_n.get(r["date"], 0) + 1
     tot = sum(net(r) for r in act)
     n = sum(1 for r in act if net(r) >= 0.5)
     by_day = sorted(by_day.items(), key=lambda x: x[0][6:] + x[0][3:5] + x[0][:2])
     repays = [r for r in rows if r["status"] == "repay"]
     tx = {"sale": len(ok), "return": sum(1 for r in rows if r["status"] == "return"), "repay": len(repays),
           "exchange": sum(1 for r in rows if r["status"] == "exchange" or (r["status"] == "ok" and r.get("exchange")))}
-    return {"by_day": by_day, "tx": tx, "tx_total": len(rows), "count": n, "total": tot, "avg": tot / n if n else 0,
+    return {"by_day": by_day, "by_day_n": [by_day_n.get(d, 0) for d, _v in by_day], "by_hour_n": by_hour_n, "tx": tx, "tx_total": len(rows), "count": n, "total": tot, "avg": tot / n if n else 0,
             "discount": sum(r["discount"] or 0 for r in ok),
             "by_point": sorted(by_point.items(), key=lambda x: -x[1]), "by_seller": sorted(by_seller.items(), key=lambda x: -x[1]),
             "by_hour": by_hour, "amount": sum(r["amount"] for r in ok), "revenue": sum(r["revenue"] for r in ok),
