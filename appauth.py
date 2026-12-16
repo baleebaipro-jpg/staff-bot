@@ -21,6 +21,9 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS app_sessions(token TEXT PRIMARY KEY, user_id INTEGER, platform TEXT, created_at TEXT,
                 last_seen TEXT);
         """)
+        cols = {r[1] for r in c.execute("PRAGMA table_info(app_logins)").fetchall()}
+        if "token" not in cols:  # выданный токен — чтобы отдать его ещё раз, если ответ потерялся (iPhone в фоне)
+            c.execute("ALTER TABLE app_logins ADD COLUMN token TEXT")
 
 
 def bot_username() -> str:
@@ -56,6 +59,11 @@ def check_login(code: str, platform: str = "") -> dict:
         if not r["user_id"]:
             return {"status": "wait"}
         if r["used"]:
+            # ответ с токеном мог не дойти (на iPhone приложение «спит», пока человек в Telegram) — отдаём тот же токен
+            # ещё раз, пока код свежий; закрытый доступ (denied) токена не имеет — как раньше «устарел»
+            fresh = (r["created_at"] or "") >= (core.now() - timedelta(minutes=CODE_MINUTES)).strftime(core.FMT)
+            if "token" in r.keys() and r["token"] and fresh:
+                return {"status": "ok", "token": r["token"], "name": core.name(r["user_id"])}
             return {"status": "expired"}
         if str(platform or "").startswith("erp"):  # приложение RADI ERP — только у кого есть доступ к ERP
             import shop
@@ -63,7 +71,10 @@ def check_login(code: str, platform: str = "") -> dict:
                 c.execute("UPDATE app_logins SET used=1 WHERE code=?", (code,))
                 return {"status": "denied", "msg": "Доступ к ERP закрыт · ERP ga kirish yopiq"}
         c.execute("UPDATE app_logins SET used=1 WHERE code=?", (code,))
-    return {"status": "ok", "token": new_session(r["user_id"], platform), "name": core.name(r["user_id"])}
+    tok = new_session(r["user_id"], platform)
+    with core.db() as c:
+        c.execute("UPDATE app_logins SET token=? WHERE code=?", (tok, code))
+    return {"status": "ok", "token": tok, "name": core.name(r["user_id"])}
 
 
 def new_session(uid: int, platform: str = "") -> str:
