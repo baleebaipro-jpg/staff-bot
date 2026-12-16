@@ -1325,7 +1325,16 @@ def api_shop_clients(uid, data):
     a = data.get("action") or "list"
     if a == "list":
         return jsonify(ec.clients(uid, data.get("q") or "", int(data.get("offset") or 0), mine=bool(data.get("mine")),
-                                   flt=data.get("flt") if isinstance(data.get("flt"), dict) else None))
+                                   flt=data.get("flt") if isinstance(data.get("flt"), dict) else None,
+                                   limit=max(1, min(100000, int(data.get("limit") or 50)))))
+    if a == "bulk":  # «Действия» — со всеми найденными (тот же поиск / фильтр) или только с отмеченными
+        allr = ec.clients(uid, data.get("q") or "", 0, mine=bool(data.get("mine")),
+                          flt=data.get("flt") if isinstance(data.get("flt"), dict) else None, limit=100000)["items"]
+        found = {x["id"] for x in allr}
+        pick = data.get("ids")
+        ids = [i for i in (pick if isinstance(pick, list) else found) if isinstance(i, int) and i in found]
+        ok, msg = ec.bulk(uid, ids, str(data.get("op") or ""), data.get("value"), str(data.get("key") or ""))
+        return jsonify(ok=ok, msg=msg)
     if a == "get":
         r = ec.client(uid, int(data.get("id") or 0))
         return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
@@ -4138,6 +4147,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
+  .cl-cnt { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 4px 8px; }
+  .cl-bulk { padding: 8px 14px !important; font-size: 13.5px !important; width: auto !important; }
+  .tbl .cl-ck { width: 34px; padding-right: 0 !important; cursor: pointer; } .tbl .cl-ck input { width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: #7c3aed; }
   .cl-srch input { flex: 1; min-width: 0; }
   .pt-row { display: grid; grid-template-columns: 52px 1fr minmax(200px, 300px) auto; gap: 8px; align-items: center; padding: 6px 0; border-top: .5px solid var(--line); }
   .pt-row:first-child { border-top: 0; } .pt-row input, .pt-row select { margin: 0 !important; } .pt-row .pt-ic { text-align: center; padding: 0 !important; height: 44px; border-radius: 12px; }
@@ -9967,7 +9979,9 @@ async function shopClients(more) {
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
   const pills = x => (x.points ? `<span class="pill cl-pt">Баллы ${sm(x.points)}</span>` : "") + (x.debt ? `<span class="pill cl-dt">Долг ${sm(x.debt)}</span>` : "");
   const tags = l => (l || []).map(t => `<span class="tag">${esc(t)}</span>`).join("") || "—";
-  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}"><td class="hint nw">${x.id}</td><td class="nw"><b>${esc(x.name || "Без имени")}</b>${cliBadges(x)}</td><td class="nw">${phFlag(x.phone)}${esc(x.phone)}</td>
+  const bulkOn = !!(fl.length || cliQ || cliMine);
+  const ck = x => bulkOn ? `<td class="cl-ck" data-ckc="${x.id}"><input type="checkbox" data-ck="${x.id}" ${cliPick.has(x.id) ? "checked" : ""}></td>` : "";
+  const html = desk ? r.items.map(x => `<tr data-cid="${x.id}">${ck(x)}<td class="hint nw">${x.id}</td><td class="nw"><b>${esc(x.name || "Без имени")}</b>${cliBadges(x)}</td><td class="nw">${phFlag(x.phone)}${esc(x.phone)}</td>
       ${CF().keys.map(([k]) => `<td class="nw">${(x.cf || {})[k] ? `<span class="tag">${esc(x.cf[k])}</span>` : "—"}</td>`).join("")}<td>${tags(x.tags)}</td><td class="nw">${x.gender || "—"}</td>
       <td class="num">${x.count ? sm(x.total) + " UZS" : "—"}</td><td class="nw">${x.last || "—"}</td><td class="nw">${x.birth || "—"}</td><td class="nw">${x.reg || "—"}</td>
       <td class="nw">${esc(x.shop || "—")}</td><td class="num">${x.count || "—"}</td><td class="num">${x.points ? sm(x.points) : "—"}</td>
@@ -9979,21 +9993,73 @@ async function shopClients(more) {
       ${x.manager && !cliMine ? `<div class="hint" style="font-size:12.5px;margin-top:3px">Менеджер: ${esc(x.manager)}</div>` : ""}
       ${x.points || x.debt ? `<div class="cl-pills">${pills(x)}</div>` : ""}</div>`).join("");
   const list = $("cl-list");
-  if (!more) list.innerHTML = `<div class="hint" style="margin:0 4px 8px;font-size:13px">Клиентов: ${r.total}</div>` + (!html ? `<div class="card empty">Никого не нашли</div>`
-    : desk ? `<div class="card tbl-w"><table class="tbl"><thead><tr><th>№</th><th>ФИО</th><th>Телефон</th>${CF().keys.map(([, t]) => `<th>${t}</th>`).join("")}<th>Теги</th><th>Пол</th><th class="num">Сумма покупок</th>
+  if (!more) { cliTotal = r.total; cliPick = new Set([...cliPick].filter(() => bulkOn)); }
+  if (!more) list.innerHTML = `<div class="cl-cnt"><span class="hint" style="font-size:13px">Клиентов: ${r.total}</span>
+      ${bulkOn && r.total ? `<button class="btn btn-soft cl-bulk" id="cl-bulk">⚡ Действия · <span id="cl-bn">${cliPick.size ? "отмечено " + cliPick.size : "все " + r.total}</span></button>` : ""}</div>` + (!html ? `<div class="card empty">Никого не нашли</div>`
+    : desk ? `<div class="card tbl-w"><table class="tbl"><thead><tr>${bulkOn ? `<th class="cl-ck"><input type="checkbox" id="cl-ckall" title="Отметить всех на экране"></th>` : ""}<th>№</th><th>ФИО</th><th>Телефон</th>${CF().keys.map(([, t]) => `<th>${t}</th>`).join("")}<th>Теги</th><th>Пол</th><th class="num">Сумма покупок</th>
         <th>Последняя покупка</th><th>День рождения</th><th>Дата регистрации</th><th>Магазин</th><th class="num">Покупок</th><th class="num">Баллы</th><th class="num">Долг</th><th>Менеджер</th></tr></thead><tbody id="cl-rows">${html}</tbody></table></div>`
     : `<div class="cl-cards" id="cl-rows">${html}</div>`);
   else if ($("cl-rows")) $("cl-rows").insertAdjacentHTML("beforeend", html);
   if ($("cl-more")) $("cl-more").remove();
   if (r.more) list.insertAdjacentHTML("beforeend", `<button class="btn btn-soft" style="width:100%" id="cl-more">Показать ещё</button>`);
   if ($("cl-more")) $("cl-more").onclick = () => shopClients(true);
-  document.querySelectorAll("[data-cid]").forEach(b => b.onclick = () => openClient(+b.dataset.cid));
+  document.querySelectorAll("[data-cid]").forEach(b => b.onclick = e => { if (e.target.closest("[data-ckc]")) return; openClient(+b.dataset.cid); });
+  const bn = () => { if ($("cl-bn")) $("cl-bn").textContent = cliPick.size ? "отмечено " + cliPick.size : "все " + cliTotal; };
+  document.querySelectorAll("[data-ckc]").forEach(td => td.onclick = e => { e.stopPropagation(); const box = td.querySelector("input");
+    if (e.target !== box) box.checked = !box.checked; const id = +box.dataset.ck; box.checked ? cliPick.add(id) : cliPick.delete(id); bn(); });
+  if ($("cl-ckall")) $("cl-ckall").onclick = e => { const on = e.target.checked;
+    document.querySelectorAll("[data-ck]").forEach(b => { b.checked = on; on ? cliPick.add(+b.dataset.ck) : cliPick.delete(+b.dataset.ck); }); bn(); };
+  if ($("cl-bulk")) $("cl-bulk").onclick = cliBulkSheet;
   if (!more) {
     let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim(); shopClients(); }, 300); };
     if ($("cl-new")) $("cl-new").onclick = () => clientForm(null);
     if ($("cl-flt")) $("cl-flt").onclick = cliFilterSheet;
     if ($("cl-fx")) $("cl-fx").onclick = () => { cliF = {}; shopClients(); };
   }
+}
+/* Клиенты → «⚡ Действия»: со всеми найденными (поиск / фильтр) или с отмеченными галочками */
+let cliPick = new Set(), cliTotal = 0;
+function cliBulkSheet() {
+  const P = shopS.me.perms, owner = shopS.me.role === "owner", n = cliPick.size || cliTotal;
+  const who = cliPick.size ? `отмеченным (${cliPick.size})` : `всем найденным (${cliTotal})`;
+  const canCf = P.includes("sell") || P.includes("settings");
+  const row = (k, t, sub) => `<button class="card row-btn" data-bk="${k}" style="padding:13px 16px !important"><span class="rt"><b style="font-size:15px">${t}</b>${sub ? `<span>${sub}</span>` : ""}</span><span class="ra">›</span></button>`;
+  invSheet(`<h3>⚡ Действия</h3><div class="hint" style="font-size:13px;margin:-6px 0 10px">Применится к ${who} клиентам${cliPick.size ? "" : " — по текущему поиску и фильтру"}.</div>
+    ${canCf ? CF().keys.map(([k, t, ic]) => row("cf:" + k, `${ic} ${t}`, "поставить одно значение всем")).join("") : ""}
+    ${owner ? row("manager", "👤 Менеджер", "назначить одного менеджера всем") : ""}
+    ${P.includes("bonus_edit") ? row("pct", "％ Процент баллов", "свой % баллов (пусто — как у всех)") : ""}
+    ${row("export", "⬇ Скачать (Excel)", "таблица этих клиентов")}
+    ${owner ? row("delete", '<span style="color:var(--red)">🗑 Удалить</span>', "клиенты с покупками только скрываются") : ""}
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  const body = () => ({action: "bulk", q: cliQ, mine: cliMine, flt: cliF, ...(cliPick.size ? {ids: [...cliPick]} : {})});
+  const run = (extra, q) => tg.showConfirm(q, async ok => { if (!ok) return;
+    let r; try { r = await cpost(Object.assign(body(), extra)); } catch (e) { return toast(e.message); }
+    toast(r.msg); if (r.ok) { cliPick.clear(); shopClients(); } });
+  document.querySelectorAll("[data-bk]").forEach(b => b.onclick = async () => { const k = b.dataset.bk; invSheetClose();
+    if (k.startsWith("cf:")) { const key = k.slice(3), t = (CF().keys.find(x => x[0] === key) || [, key])[1];
+      return cfPick(key, "", v => run({op: "cf", key, value: v}, v ? `Поставить «${t}: ${v}» — ${n} клиентам?` : `Очистить «${t}» у ${n} клиентов?`)); }
+    if (k === "manager") return managerSheet(0, v => { const nm = v ? ((shopS.staff || []).find(x => +x.id === +v) || {}).name || "" : "";
+      run({op: "manager", value: v || 0}, v ? `Назначить менеджера «${nm}» — ${n} клиентам?` : `Убрать менеджера у ${n} клиентов?`); });
+    if (k === "pct") { invSheet(`<h3>％ Процент баллов</h3><div class="hint" style="font-size:13px;margin:-6px 0 10px">Для ${n} клиентов. Пусто — как в настройках (${shopS.settings.loyalty_pct}%).</div>
+        <input id="bk-pct" inputmode="decimal" placeholder="Например 3">${sheetBtns("Применить")}`);
+      $("is-cancel").onclick = invSheetClose; setTimeout(() => $("bk-pct").focus(), 50);
+      $("is-ok").onclick = () => { const v = $("bk-pct").value.trim(); invSheetClose();
+        run({op: "pct", value: v}, v ? `Поставить ${v}% баллов — ${n} клиентам?` : `Вернуть общий % баллов у ${n} клиентов?`); }; return; }
+    if (k === "delete") return run({op: "delete"}, `Удалить ${n} клиентов? Клиенты с покупками будут только скрыты из списка.`);
+    if (k === "export") {
+      let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, limit: 100000}); } catch (e) { return toast(e.message); }
+      const items = r.items.filter(x => !cliPick.size || cliPick.has(x.id));
+      const head = ["№", "ФИО", "Телефон", ...CF().keys.map(x => x[1]), "Пол", "Сумма покупок", "Покупок", "Последняя покупка", "День рождения",
+        "Дата регистрации", "Магазин", "Баллы", "Долг", "Менеджер"];
+      const rows = items.map(x => [x.id, x.name, x.phone, ...CF().keys.map(([kk]) => (x.cf || {})[kk] || ""), x.gender, Math.round(x.total), x.count,
+        x.last, x.birth, x.reg, x.shop, Math.round(x.points), Math.round(x.debt), x.manager]);
+      const csv = "\ufeff" + [head, ...rows].map(rw => rw.map(v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
+      a.download = `klienty_${todayISO()}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      toast(`⬇ Скачано: ${items.length} клиентов`);
+    }
+  });
 }
 /* Дата рождения — колёсики как на iPhone: день · месяц · год */
 const WMONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];

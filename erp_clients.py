@@ -973,6 +973,67 @@ def delete_client(uid: int, cid: int):
     return True, "🗑 Клиент удалён"
 
 
+def bulk(uid: int, ids: list, op: str, value=None, key: str = ""):
+    """Клиенты → «Действия» (массово): поле клиента (cf), менеджер, % баллов, удалить / скрыть. ids — уже отобранные
+    фильтром списка (clients); здесь — только те, кто есть в этой компании. Права — как у такого же действия по одному."""
+    try:
+        ids = sorted({int(x) for x in ids or []})
+    except (TypeError, ValueError):
+        return False, "Неверный список клиентов."
+    if not ids:
+        return False, "Нет клиентов для действия."
+    me = shop.staff_row(uid)
+    owner = me.get("role") == "owner"
+    with core.db() as c:
+        mem = {r[0] for r in c.execute("SELECT client_id FROM shop_client_co WHERE company_id=?", (shop.company(),))}
+    ids = [i for i in ids if i in mem]
+    n = len(ids)
+    if op == "cf":
+        if not ({"sell", "settings"} & set(me.get("perms", []))):
+            return False, "Нет права менять клиентов."
+        if key not in {k for k, _t, _i in CF_KEYS}:
+            return False, "Неизвестное поле."
+        v = re.sub(r"\s+", " ", str(value or "")).strip()[:40] or None
+        with core.db() as c:
+            for i in range(0, n, 500):
+                part = ids[i:i + 500]
+                c.execute(f"UPDATE shop_clients SET cf_{key}=? WHERE id IN ({','.join('?' * len(part))})", (v, *part))
+        return True, f"✅ Изменено у {n} клиентов"
+    if op == "manager":
+        if not owner:
+            return False, "Менеджера назначает только владелец."
+        try:
+            mid = int(value or 0) or None
+        except (TypeError, ValueError):
+            return False, "Неверный менеджер."
+        with core.db() as c:
+            for i in range(0, n, 500):
+                part = ids[i:i + 500]
+                c.execute(f"UPDATE shop_clients SET manager_id=? WHERE id IN ({','.join('?' * len(part))})", (mid, *part))
+        return True, f"✅ Менеджер назначен {n} клиентам"
+    if op == "pct":
+        if not shop.can(uid, "bonus_edit"):
+            return False, "Менять бонусы может только владелец."
+        ok_n = 0
+        for i in ids:
+            ok, msg = set_pct(uid, i, value)
+            if not ok and ok_n == 0 and msg in ("Введите процент.", "Процент — от 0 до 100."):
+                return False, msg
+            ok_n += ok
+        return True, f"✅ Процент баллов изменён у {ok_n} клиентов"
+    if op == "delete":
+        if not owner:
+            return False, "Удалять клиентов может только владелец."
+        gone = hid = 0
+        for i in ids:
+            ok, msg = delete_client(uid, i)
+            if ok:
+                hid += msg.startswith("Клиент скрыт")
+                gone += not msg.startswith("Клиент скрыт")
+        return True, f"🗑 Удалено: {gone}, скрыто (есть продажи): {hid}"
+    return False, "Неизвестное действие."
+
+
 def _cf_save(c, cid: int, d: dict) -> None:
     cf = d.get("cf")
     if not isinstance(cf, dict):
