@@ -30,6 +30,13 @@ if (!gotLock) {
   // Страница кабинета просит открыть ссылку наружу (вход через Telegram, телефоны).
   ipcMain.on("radi-open-external", (e, url) => openExternal(url));
 
+  // Известная ошибка Electron на Windows: поле ввода перестаёт принимать клавиатуру — вернуть фокус окну.
+  // Страница просит это при щелчке по полю, только если окно на самом деле не в фокусе.
+  ipcMain.on("radi-refocus", () => {
+    if (!win || win.isDestroyed()) return;
+    if (!win.isFocused() || !win.webContents.isFocused()) { win.blur(); win.focus(); win.webContents.focus(); }
+  });
+
   const createWindow = () => {
     win = new BrowserWindow({
       width: 1400,
@@ -78,6 +85,17 @@ if (!gotLock) {
 
     const loadApp = () => win.loadURL(START_URL);
     loadApp();
+
+    // F5 / Ctrl+R — обновить страницу без закрытия программы.
+    win.webContents.on("before-input-event", (e, inp) => {
+      if (inp.type !== "keyDown") return;
+      if (inp.key === "F5" || (inp.control && (inp.key === "r" || inp.key === "R"))) {
+        e.preventDefault();
+        if (win.webContents.getURL().startsWith("data:")) loadApp(); else win.webContents.reload();
+      }
+    });
+    // окно снова стало активным — отдаём фокус странице (лечит «не печатается» после переключения окон)
+    win.on("focus", () => { try { win.webContents.focus(); } catch (e) {} });
 
     // Нет интернета — простая страница с кнопкой «Повторить».
     win.webContents.on("did-fail-load", (e, code, desc, failedUrl, isMainFrame) => {
