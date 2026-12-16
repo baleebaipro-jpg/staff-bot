@@ -7468,7 +7468,7 @@ async function load(fresh = false, cached = null) {
       return;
     }
     teamDirty = new Set(TEAM_GROUPS.map((_, i) => i));  // разделы нарисуются при открытии (teamRender в show)
-    $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee));
+    $("go-shop-me").classList.toggle("hidden", !(data.shop_access && data.is_employee && data.is_admin));  // касса скрыта от сотрудников, руководитель видит
     $("go-shop").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.shop = data.is_admin && !data.is_employee ? "team" : (view === "shop" && SUBPAGES.shop) || (data.is_employee ? "me" : "team");
     // руководитель без кабинета сотрудника открывает свои инвестиции с вкладки «Команда»
