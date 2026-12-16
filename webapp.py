@@ -534,18 +534,41 @@ def api_catalog_admin(uid, data):
 @app.post("/api/relay")
 @need_user(admin=True)
 def api_relay(uid, data):
-    """Панель «📣 Пересылка»: группы вкл/выкл, задержка Silver/Bronza, шаблон по группе.
-    action: chat (chat_id, on) · delay (name, seconds) · footer (chat_id, text) · иначе — только список."""
+    """Панель «📣 Пересылка»: 4 раздела (priced, copy, sales, catalog) и их настройки.
+    action: section (section, on) · chat (chat_id, on) · delay (name, seconds) · footer (chat_id, text) ·
+    source (section: priced|copy|sales|erp, chat_id, thread_id) · extra_add / extra_del (name, chat_id, thread_id) ·
+    copy_add (chat_id, thread_id, delay) · copy_del (chat_id, thread_id) · seen (key, do) · иначе — только состояние."""
     act = data.get("action")
     msg = "Сохранено ✅"
     try:
-        if act == "chat":
+        if act == "section":
+            relay.set_section_on(data.get("section"), bool(data.get("on")))
+            msg = "Раздел включён ✅" if data.get("on") else "Раздел выключен"
+        elif act == "chat":
             relay.set_chat(data.get("chat_id"), bool(data.get("on")))
             msg = "Группа включена ✅" if data.get("on") else "Группа выключена — сюда пересылки не идут"
         elif act == "delay":
             relay.set_delay(data.get("name"), data.get("seconds"))
         elif act == "footer":
             relay.set_footer(data.get("chat_id"), data.get("text") or "")
+        elif act == "source":
+            title = relay.set_source(data.get("section"), data.get("chat_id"), data.get("thread_id"))
+            msg = f"Сохранено: {title} ✅"
+        elif act == "extra_add":
+            title = relay.add_extra(data.get("name"), data.get("chat_id"), data.get("thread_id"))
+            msg = f"Добавлено: {title} ✅"
+        elif act == "extra_del":
+            relay.del_extra(data.get("name"), data.get("chat_id"), data.get("thread_id"))
+            msg = "Убрано из списка"
+        elif act == "copy_add":
+            title = relay.copy_add(data.get("chat_id"), data.get("thread_id"), data.get("delay"))
+            msg = f"Добавлено: {title} ✅"
+        elif act == "copy_del":
+            relay.copy_del(data.get("chat_id"), data.get("thread_id"))
+            msg = "Убрано из списка"
+        elif act == "seen":
+            title = relay.seen_do(data.get("key"), data.get("do"))
+            msg = f"Готово: {title} ✅"
     except ValueError as e:
         return jsonify(error=str(e)), 400
     return jsonify(ok=True, msg=msg, **relay.panel_state())
@@ -5539,27 +5562,83 @@ async function loadRelay(msg) {
   let r; try { r = await api("/api/relay", {}); } catch (e) { toast(e.message); return; }
   renderRelay(r, msg);
 }
+function rlPlaceVal(id) {
+  return {chat_id: (document.getElementById(id + "-chat")?.value || "").trim(), thread_id: (document.getElementById(id + "-th")?.value || "").trim()};
+}
 function renderRelay(r, msg) {
   const box = $("rl-list");
-  if (!r.targets || !r.targets.length) { box.innerHTML = `<div class="empty">Группы не настроены</div>`; return; }
-  box.innerHTML = (r.enabled ? "" : `<div class="hint" style="color:#c0392b;margin-bottom:8px">Пересылка выключена в настройках сервера (нет источника).</div>`) +
-    r.targets.map(t => `<div class="card" style="margin:10px 0 0">
+  const S = r.sections || {};
+  const sw = (sec, on) => `<button class="btn ${on ? "btn-main" : "btn-soft"}" data-sec="${sec}" data-on="${on ? 0 : 1}">${on ? "✅ Вкл" : "⏸ Выкл"}</button>`;
+  const head = (title, sec, on) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px">${title}</b>${sw(sec, on)}</div>`;
+  const pf = (id, label, btn, attrs, extra = "") => `<div class="hint" style="font-size:12px;margin:8px 0 4px">${label}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap"><input id="${id}-chat" placeholder="ID группы (-100…)" style="flex:2;min-width:140px">
+    <input id="${id}-th" placeholder="тема № (необяз.)" style="flex:1;min-width:110px">${extra}
+    <button class="btn btn-soft" ${attrs}>${btn}</button></div>`;
+  const chatBlock = (c, name) => `<div style="border-top:1px solid #8883;margin-top:12px;padding-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <b style="font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(c.label)}</b>
+        <div style="display:flex;gap:6px">
+          <button class="btn ${c.on ? "btn-main" : "btn-soft"}" data-chat="${esc(c.chat_id)}" data-on="${c.on ? 0 : 1}">${c.on ? "✅ Вкл" : "⏸ Выкл"}</button>
+          ${c.extra ? `<button class="btn btn-soft" data-xdel="${esc(name)}|${esc(c.chat_id)}|${esc(c.thread_id || "")}">✕</button>` : ""}
+        </div></div>
+      <div class="hint" style="font-size:12px;margin:8px 0 4px">Шаблон внизу поста${c.custom ? " · свой" : " · по умолчанию"}</div>
+      <textarea rows="4" style="width:100%" data-ft="${esc(c.chat_id)}" maxlength="500">${esc(c.footer)}</textarea>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button class="btn btn-main" style="flex:1" data-save-ft="${esc(c.chat_id)}">Сохранить шаблон</button>
+        ${c.custom ? `<button class="btn btn-soft" data-reset-ft="${esc(c.chat_id)}">По умолчанию</button>` : ""}
+      </div></div>`;
+  const targetBlock = t => `<div style="margin-top:14px">
       <b style="font-size:15px">${t.name === "silver" ? "🥈 Silver" : "🥉 Bronza"}</b>
       <div class="hint" style="font-size:12px;margin:6px 0">Задержка, сек (0 — сразу)</div>
       <div style="display:flex;gap:8px"><input type="number" min="0" max="3600" value="${t.delay}" data-delay="${t.name}" style="flex:1">
         <button class="btn btn-soft" data-save-delay="${t.name}">Сохранить</button></div>
-      ${t.chats.map(c => `<div style="border-top:1px solid var(--line,#eee);margin-top:12px;padding-top:10px">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <b style="font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(c.title)}</b>
-          <button class="btn ${c.on ? "btn-main" : "btn-soft"}" data-chat="${esc(c.chat_id)}" data-on="${c.on ? 0 : 1}">${c.on ? "✅ Вкл" : "⏸ Выкл"}</button>
-        </div>
-        <div class="hint" style="font-size:12px;margin:8px 0 4px">Шаблон внизу поста${c.custom ? " · свой" : " · по умолчанию"}</div>
-        <textarea rows="4" style="width:100%" data-ft="${esc(c.chat_id)}" maxlength="500">${esc(c.footer)}</textarea>
-        <div style="display:flex;gap:8px;margin-top:6px">
-          <button class="btn btn-main" style="flex:1" data-save-ft="${esc(c.chat_id)}">Сохранить шаблон</button>
-          ${c.custom ? `<button class="btn btn-soft" data-reset-ft="${esc(c.chat_id)}">По умолчанию</button>` : ""}
-        </div></div>`).join("")}
-    </div>`).join("");
+      ${t.chats.map(c => chatBlock(c, t.name)).join("")}
+      ${pf("add-" + t.name, "Добавить группу по ID (бот должен быть админом)", "Добавить", `data-xadd="${t.name}"`)}
+    </div>`;
+  const copyRows = (r.copy_dests || []).map(d => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(d.label)} · ${d.delay || 0} сек</span>
+      <button class="btn btn-soft" data-cdel="${esc(d.chat_id)}|${esc(d.thread_id || "")}">✕</button></div>`).join("")
+    || `<div class="hint">Групп пока нет</div>`;
+  const seenRows = (r.seen || []).map(p => `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin:8px 0">
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(p.title)}${p.thread_id ? " · тема " + esc(p.thread_id) : ""} <span class="hint">(${esc(p.chat_id)})</span></span>
+      <select data-seen="${esc(p.key)}" style="max-width:160px"><option value="">Действие…</option>
+        <option value="src_priced">Откуда: цены</option><option value="src_copy">Откуда: без записи</option>
+        <option value="src_sales">Откуда: касса</option><option value="src_erp">Откуда: RADI ERP</option>
+        <option value="to_copy">В без записи</option><option value="to_silver">В Silver</option><option value="to_bronza">В Bronza</option></select></div>`).join("")
+    || `<div class="hint">Пока пусто — бот запомнит группы и темы, когда в них придут сообщения.</div>`;
+  box.innerHTML = (r.enabled ? "" : `<div class="hint" style="color:#c0392b;margin-top:8px">Пересылка с ценами сейчас не работает: не указан источник или группы.</div>`) +
+    `<div class="card" style="margin:10px 0 0">${head("1. Пересылка с ценами", "priced", S.priced?.on)}
+      <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.priced?.source || "")}</b></div>
+      ${pf("src-priced", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="priced"`)}
+      ${(r.targets || []).map(targetBlock).join("")}
+    </div>
+    <div class="card" style="margin:10px 0 0">${head("2. Пересылка без записи", "copy", S.copy?.on)}
+      <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.copy?.source || "")}</b></div>
+      ${pf("src-copy", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="copy"`)}
+      <div style="margin-top:12px">${copyRows}</div>
+      ${pf("copy-add", "Добавить группу без записи (ID, тема, задержка сек)", "Добавить", `id="copy-add-btn"`,
+        `<input id="copy-add-delay" type="number" min="0" max="3600" value="0" style="width:90px">`)}
+    </div>
+    <div class="card" style="margin:10px 0 0">${head("3. Касса и BILLZ", "sales", S.sales?.on)}
+      <div class="hint" style="font-size:12px;margin-top:6px">Тема продаж (BILLZ · 3 в 1): <b>${esc(S.sales?.source || "")}</b></div>
+      ${pf("src-sales", "Изменить тему продаж", "Сохранить", `data-src="sales"`)}
+      <div class="hint" style="font-size:12px;margin-top:10px">Тема RADI ERP: <b>${esc(S.sales?.erp || "")}</b></div>
+      ${pf("src-erp", "Изменить тему RADI ERP", "Сохранить", `data-src="erp"`)}
+    </div>
+    <div class="card" style="margin:10px 0 0">${head("4. Каталог (мини-приложение клиентов)", "catalog", S.catalog?.on)}
+      <div class="hint" style="font-size:12px;margin-top:8px">Ценовые альбомы из раздела 1 попадают в каталог Silver и Bronza. Альбом со словом Test — только руководителю.</div>
+    </div>
+    <div class="card" style="margin:10px 0 0"><b style="font-size:15px">Места, где бот уже видел сообщения</b>
+      <div style="margin-top:6px">${seenRows}</div>
+    </div>`;
+  box.querySelectorAll("[data-sec]").forEach(b => b.onclick = () => relayAct({action: "section", section: b.dataset.sec, on: b.dataset.on === "1"}));
+  box.querySelectorAll("[data-src]").forEach(b => b.onclick = () => relayAct({action: "source", section: b.dataset.src, ...rlPlaceVal("src-" + b.dataset.src)}));
+  box.querySelectorAll("[data-xadd]").forEach(b => b.onclick = () => relayAct({action: "extra_add", name: b.dataset.xadd, ...rlPlaceVal("add-" + b.dataset.xadd)}));
+  box.querySelectorAll("[data-xdel]").forEach(b => b.onclick = () => { const [n, c, t] = b.dataset.xdel.split("|"); relayAct({action: "extra_del", name: n, chat_id: c, thread_id: t}); });
+  const cadd = document.getElementById("copy-add-btn");
+  if (cadd) cadd.onclick = () => relayAct({action: "copy_add", ...rlPlaceVal("copy-add"), delay: document.getElementById("copy-add-delay").value});
+  box.querySelectorAll("[data-cdel]").forEach(b => b.onclick = () => { const [c, t] = b.dataset.cdel.split("|"); relayAct({action: "copy_del", chat_id: c, thread_id: t}); });
+  box.querySelectorAll("[data-seen]").forEach(s => s.onchange = () => { if (s.value) relayAct({action: "seen", key: s.dataset.seen, do: s.value}); });
   box.querySelectorAll("[data-chat]").forEach(b => b.onclick = () => relayAct({action: "chat", chat_id: b.dataset.chat, on: b.dataset.on === "1"}));
   box.querySelectorAll("[data-save-delay]").forEach(b => b.onclick = () => {
     const inp = box.querySelector(`[data-delay="${b.dataset.saveDelay}"]`);
