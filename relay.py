@@ -4,11 +4,23 @@
     silver 45.000 bronza 55.000
 Бот ждёт, пока придёт весь альбом, находит цены и отправляет альбом
 в группу Silver с ценой silver и в группу Bronza с ценой bronza.
+
+Четыре раздела (настраиваются в кабинете → «📣 Пересылка»):
+  priced  — пересылка с ценами (откуда, группы Silver / Bronza, задержка, шаблоны)
+  copy    — пересылка без записи (простая копия из своей темы, свой список групп)
+  sales   — касса и BILLZ (тема продаж, тема RADI ERP) — хранится в savdo / savdo_erp
+  catalog — каталог в мини-приложении клиентов (ценовые альбомы)
+Настройки панели лежат в flags: relay_cfg (разделы, группы, шаблоны), relay_seen (места, где бот уже видел сообщения).
+Если настроек нет — работает как раньше, по config.py.
 """
 import asyncio
+import json
 import logging
 import random
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from telegram import InputMediaPhoto, InputMediaVideo, Update
 from telegram.error import BadRequest, NetworkError, RetryAfter
@@ -21,6 +33,10 @@ import showcase
 SOURCE_CHAT_ID = getattr(config, "RELAY_SOURCE_CHAT_ID", None)
 SOURCE_THREAD_ID = getattr(config, "RELAY_SOURCE_THREAD_ID", None)
 TARGETS = getattr(config, "RELAY_TARGETS", {})
+COPY_CHAT_ID = getattr(config, "RELAY_COPY_CHAT_ID", None)
+COPY_THREAD_ID = getattr(config, "RELAY_COPY_THREAD_ID", None)
+# Чаты, куда шла только простая переотправка (без фото с ценами)
+COPY_ONLY_CHATS = getattr(config, "RELAY_COPY_ONLY_CHATS", [])
 
 # Как может быть написано название в подписи
 KEYWORDS = {
@@ -30,140 +46,6 @@ KEYWORDS = {
 WAIT_SECONDS = 3  # сколько ждать остальные фото альбома
 
 _albums: dict = {}
-
-
-# ================= Настройки из кабинета (панель «📣 Пересылка») =================
-# Хранятся в базе (flag "relay_cfg"): выключенные группы, задержка по Silver/Bronza,
-# свой шаблон (подпись внизу) по каждой группе. Пусто — работает как в RELAY_TARGETS.
-RELAY_CFG_FLAG = "relay_cfg"
-MAX_FOOTER = 500
-MAX_DELAY = 3600
-
-
-def cfg() -> dict:
-    try:
-        c = core.flag_json(RELAY_CFG_FLAG) or {}
-    except Exception:
-        c = {}
-    if not isinstance(c, dict):
-        c = {}
-    return {
-        "off": [str(x) for x in c.get("off", []) if x is not None],
-        "delay": {str(k): v for k, v in (c.get("delay") or {}).items()},
-        "footer": {str(k): v for k, v in (c.get("footer") or {}).items()},
-    }
-
-
-def _save(c: dict) -> None:
-    core.flag_json(RELAY_CFG_FLAG, c)
-
-
-def _all_dests(target: dict) -> list:
-    """Все чаты цели, включая выключенные."""
-    chats = target.get("chats") or [target]
-    return [c for c in chats if c.get("chat_id")]
-
-
-def destinations(target: dict) -> list:
-    """Куда слать: чаты цели, кроме выключенных в панели."""
-    off = set(cfg()["off"])
-    return [c for c in _all_dests(target) if str(c["chat_id"]) not in off]
-
-
-def delay_for(name: str) -> int:
-    """Задержка цели (Silver / Bronza) в секундах: из панели или из config."""
-    v = cfg()["delay"].get(name)
-    if v is None:
-        return int((TARGETS.get(name) or {}).get("delay_seconds", 0) or 0)
-    return int(v)
-
-
-def footer_for(dest: dict):
-    """Свой шаблон группы из панели или None (тогда берётся шаблон цели)."""
-    text = cfg()["footer"].get(str(dest.get("chat_id")))
-    return text.strip() if text and text.strip() else None
-
-
-def enabled() -> bool:
-    return bool(SOURCE_CHAT_ID) and any(_all_dests(t) for t in TARGETS.values())
-
-
-def _known_ids() -> dict:
-    out = {}
-    for name, t in TARGETS.items():
-        for d in _all_dests(t):
-            out[str(d["chat_id"])] = (name, d)
-    return out
-
-
-def panel_state() -> dict:
-    c = cfg()
-    targets = []
-    for name, t in TARGETS.items():
-        default_footer = t.get("footer", "") or ""
-        chats = []
-        for d in _all_dests(t):
-            cid = str(d["chat_id"])
-            override = c["footer"].get(cid)
-            chats.append({
-                "chat_id": cid,
-                "title": d.get("title") or name,
-                "on": cid not in c["off"],
-                "footer": override if override and override.strip() else default_footer,
-                "custom": bool(override and override.strip()),
-                "default_footer": default_footer,
-            })
-        targets.append({
-            "name": name,
-            "delay": delay_for(name),
-            "default_delay": int(t.get("delay_seconds", 0) or 0),
-            "chats": chats,
-        })
-    return {"targets": targets, "enabled": enabled()}
-
-
-def set_chat(chat_id, on: bool) -> None:
-    cid = str(chat_id)
-    if cid not in _known_ids():
-        raise ValueError("Такой группы нет в настройках.")
-    c = cfg()
-    off = set(c["off"])
-    if on:
-        off.discard(cid)
-    else:
-        off.add(cid)
-    c["off"] = sorted(off)
-    _save(c)
-
-
-def set_delay(name: str, seconds) -> None:
-    if name not in TARGETS:
-        raise ValueError("Не та группа (Silver или Bronza).")
-    try:
-        sec = int(seconds)
-    except (TypeError, ValueError):
-        raise ValueError("Задержка — число секунд.")
-    if not 0 <= sec <= MAX_DELAY:
-        raise ValueError(f"Задержка от 0 до {MAX_DELAY} секунд.")
-    c = cfg()
-    c["delay"][name] = sec
-    _save(c)
-
-
-def set_footer(chat_id, text: str) -> None:
-    cid = str(chat_id)
-    if cid not in _known_ids():
-        raise ValueError("Такой группы нет в настройках.")
-    text = (text or "").strip()
-    if len(text) > MAX_FOOTER:
-        raise ValueError(f"Шаблон не длиннее {MAX_FOOTER} знаков.")
-    c = cfg()
-    if text:
-        c["footer"][cid] = text
-    else:
-        c["footer"].pop(cid, None)  # пусто — снова шаблон по умолчанию
-    _save(c)
-
 
 CURRENCY = getattr(config, "RELAY_CURRENCY", "so'm")
 _PRICE_RE = {
@@ -217,11 +99,505 @@ def build_caption(target: str, prices: dict, title: str, footer=None) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())[:1024]
 
 
+# ================= Настройки из кабинета (панель «📣 Пересылка») =================
+
+RELAY_CFG_FLAG = "relay_cfg"
+SEEN_FLAG = "relay_seen"
+SECTIONS = ("priced", "copy", "sales", "catalog")
+SALE_DATE_MODES = ("confirm", "command")  # дата пробития: день подтверждения / день команды (по умолчанию — подтверждения)
+MAX_FOOTER = 500
+MAX_DELAY = 3600
+
+
+def cfg() -> dict:
+    try:
+        c = core.flag_json(RELAY_CFG_FLAG) or {}
+    except Exception:
+        c = {}
+    if not isinstance(c, dict):
+        c = {}
+    return {
+        "off": [str(x) for x in c.get("off", []) if x is not None],
+        "delay": {str(k): v for k, v in (c.get("delay") or {}).items()},
+        "footer": {str(k): v for k, v in (c.get("footer") or {}).items()},
+        "extra": {str(k): [dict(d) for d in (v or []) if isinstance(d, dict) and d.get("chat_id")]
+                  for k, v in (c.get("extra") or {}).items()},
+        "source": dict(c["source"]) if isinstance(c.get("source"), dict) else None,
+        "copy": dict(c["copy"]) if isinstance(c.get("copy"), dict) else {},
+        "on": {str(k): bool(v) for k, v in (c.get("on") or {}).items() if k in SECTIONS},
+        "sale_date": c.get("sale_date") if c.get("sale_date") in SALE_DATE_MODES else "confirm",
+    }
+
+
+def _save(c: dict) -> None:
+    core.flag_json(RELAY_CFG_FLAG, c)
+
+
+def section_on(name: str) -> bool:
+    return cfg()["on"].get(name, True)
+
+
+def set_section_on(name: str, on: bool) -> None:
+    if name not in SECTIONS:
+        raise ValueError("Нет такого раздела.")
+    c = cfg()
+    c["on"][name] = bool(on)
+    _save(c)
+
+
+def sale_date_mode() -> str:
+    return cfg()["sale_date"]
+
+
+def set_sale_date_mode(mode: str) -> None:
+    if mode not in SALE_DATE_MODES:
+        raise ValueError("Выберите: день подтверждения или день команды.")
+    c = cfg()
+    c["sale_date"] = mode
+    _save(c)
+
+
+def _key(chat_id, thread_id) -> str:
+    return f"{int(chat_id)}:{int(thread_id or 0)}"
+
+
+def parse_place(chat_id, thread_id):
+    """Поля из кабинета -> (chat, thread). Тема необязательна."""
+    try:
+        chat = int(str(chat_id or "").strip())
+    except ValueError:
+        raise ValueError("ID группы — число, например -1001234567890.")
+    t = str(thread_id or "").strip()
+    if not t or t == "0":
+        return chat, None
+    try:
+        return chat, int(t)
+    except ValueError:
+        raise ValueError("Номер темы — число (или оставьте поле пустым).")
+
+
+# ---------- проверка через Telegram: бот в группе и админ ----------
+
+_bot_id_cache: dict = {}
+
+
+def _tg_error_text(desc: str) -> str:
+    low = (desc or "").lower()
+    if "chat not found" in low:
+        return "Группа с таким ID не найдена. Проверьте ID (у групп он начинается с -100)."
+    if "not found" in low or "forbidden" in low or "kicked" in low or "left" in low:
+        return "Бот не состоит в этой группе. Добавьте бота в группу и сделайте администратором."
+    return "Telegram: " + (desc or "неизвестная ошибка")
+
+
+def _tg(method: str, **params):
+    if not getattr(config, "BOT_TOKEN", ""):
+        raise ValueError("На сервере не задан токен бота.")
+    data = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{config.BOT_TOKEN}/{method}", data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode() or "{}")
+        except ValueError:
+            body = {}
+    except Exception:
+        raise ValueError("Нет связи с Telegram, попробуйте ещё раз.")
+    if not body.get("ok"):
+        raise ValueError(_tg_error_text(body.get("description", "")))
+    return body.get("result")
+
+
+def _bot_id() -> int:
+    if "id" not in _bot_id_cache:
+        _bot_id_cache["id"] = (_tg("getMe") or {}).get("id")
+    return _bot_id_cache["id"]
+
+
+def check_place(chat: int, thread) -> str:
+    """Проверяет группу (и тему): бот в ней и админ. Возвращает название группы или поднимает ValueError."""
+    info = _tg("getChat", chat_id=chat) or {}
+    title = info.get("title") or info.get("username") or f"ID {chat}"
+    if thread and not info.get("is_forum"):
+        raise ValueError("В этой группе не включены темы. Уберите номер темы или включите темы в настройках группы.")
+    member = _tg("getChatMember", chat_id=chat, user_id=_bot_id()) or {}
+    status = member.get("status")
+    if status == "creator":
+        return title
+    if status != "administrator":
+        raise ValueError("Бот в группе, но не администратор. Сделайте его администратором (право отправлять сообщения и медиа).")
+    if member.get("can_post_messages") is False:
+        raise ValueError("Бот админ, но ему запрещено отправлять сообщения. Включите это право.")
+    return title
+
+
+# ---------- места, где бот уже видел сообщения ----------
+
+_seen_keys = None
+
+
+def _seen_map() -> dict:
+    try:
+        return core.flag_json(SEEN_FLAG) or {}
+    except Exception:
+        return {}
+
+
+def note_seen(msg) -> None:
+    """Запоминает группу и тему, откуда пришло сообщение (для выбора в панели)."""
+    global _seen_keys
+    chat = getattr(msg, "chat", None)
+    if chat is None or chat.type not in ("group", "supergroup"):
+        return
+    key = _key(chat.id, msg.message_thread_id)
+    if _seen_keys is None:
+        _seen_keys = set(_seen_map().keys())
+    if key in _seen_keys:
+        return
+    _seen_keys.add(key)
+    data = _seen_map()
+    data[key] = {"chat_id": chat.id, "thread_id": msg.message_thread_id or None, "title": chat.title or ""}
+    if len(data) > 300:  # храним последние 300 мест
+        for k in list(data)[:len(data) - 300]:
+            del data[k]
+    core.flag_json(SEEN_FLAG, data)
+
+
+def seen_list() -> list:
+    out = []
+    for key, e in _seen_map().items():
+        out.append({"key": key, "chat_id": str(e.get("chat_id")), "thread_id": e.get("thread_id"),
+                    "title": e.get("title") or f"ID {e.get('chat_id')}"})
+    return sorted(out, key=lambda x: (x["title"], x["thread_id"] or 0))
+
+
+def _place_label(chat, thread, title=None) -> str:
+    if chat is None:
+        return "не выбрано"
+    if not title:
+        title = (_seen_map().get(_key(chat, thread)) or {}).get("title") or ""
+    text = title or f"ID {chat}"
+    if thread:
+        text += f" · тема {thread}"
+    return f"{text} (ID {chat})" if title else text
+
+
+# ---------- разделы: откуда и куда ----------
+
+def source():
+    """Откуда берём альбомы с ценами: (chat, thread, title)."""
+    src = cfg()["source"]
+    if src and src.get("chat_id"):
+        return int(src["chat_id"]), (int(src["thread_id"]) if src.get("thread_id") else None), src.get("title")
+    return SOURCE_CHAT_ID, SOURCE_THREAD_ID, None
+
+
+def copy_source():
+    """Откуда копируем без записи: (chat, thread, title)."""
+    src = cfg()["copy"].get("source")
+    if src and src.get("chat_id"):
+        return int(src["chat_id"]), (int(src["thread_id"]) if src.get("thread_id") else None), src.get("title")
+    return COPY_CHAT_ID, COPY_THREAD_ID, None
+
+
+def chats_of(name: str) -> list:
+    """Группы цели (Silver / Bronza): из config и добавленные в панели, без учёта выключения."""
+    t = TARGETS.get(name) or {}
+    out, seen = [], set()
+    for d in (t.get("chats") or [t]):
+        if not d.get("chat_id"):
+            continue
+        k = _key(d["chat_id"], d.get("thread_id"))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({"chat_id": int(d["chat_id"]), "thread_id": d.get("thread_id") or None,
+                    "title": d.get("title") or name})
+    for d in cfg()["extra"].get(name, []):
+        k = _key(d["chat_id"], d.get("thread_id"))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({"chat_id": int(d["chat_id"]), "thread_id": d.get("thread_id") or None,
+                    "title": d.get("title") or name})
+    return out
+
+
+def destinations(name: str) -> list:
+    """Куда слать альбом с ценами: группы цели, кроме выключенных в панели."""
+    off = set(cfg()["off"])
+    return [c for c in chats_of(name) if str(c["chat_id"]) not in off]
+
+
+def delay_for(name: str) -> int:
+    """Задержка цели (Silver / Bronza) в секундах: из панели или из config."""
+    v = cfg()["delay"].get(name)
+    if v is None:
+        return int((TARGETS.get(name) or {}).get("delay_seconds", 0) or 0)
+    return int(v)
+
+
+def footer_for(dest: dict):
+    """Свой шаблон группы из панели или None (тогда берётся шаблон цели)."""
+    text = cfg()["footer"].get(str(dest.get("chat_id")))
+    return text.strip() if text and text.strip() else None
+
+
+def enabled() -> bool:
+    return section_on("priced") and bool(source()[0]) and any(chats_of(n) for n in TARGETS)
+
+
+def catalog_on() -> bool:
+    return section_on("catalog")
+
+
+def sales_on() -> bool:
+    """Касса и BILLZ: если выключено — сообщения из темы продаж не обрабатываются."""
+    return section_on("sales")
+
+
+def _known_ids() -> dict:
+    out = {}
+    for name in TARGETS:
+        for d in chats_of(name):
+            out[str(d["chat_id"])] = (name, d)
+    return out
+
+
+def _legacy_copy_dests() -> list:
+    """Как было до панели: группы цели (кроме выключенных) + COPY_ONLY_CHATS."""
+    off = set(cfg()["off"])
+    out, seen = [], set()
+    for name in TARGETS:
+        for d in chats_of(name):
+            if str(d["chat_id"]) in off:
+                continue
+            k = _key(d["chat_id"], d["thread_id"])
+            if k not in seen:
+                seen.add(k)
+                out.append({**d, "delay": delay_for(name)})
+    for d in COPY_ONLY_CHATS:
+        if not d.get("chat_id"):
+            continue
+        k = _key(d["chat_id"], d.get("thread_id"))
+        if k not in seen:
+            seen.add(k)
+            out.append({"chat_id": int(d["chat_id"]), "thread_id": d.get("thread_id") or None,
+                        "title": d.get("title") or "copy", "delay": int(d.get("delay_seconds", 0) or 0)})
+    return out
+
+
+def copy_dests() -> list:
+    c = cfg()["copy"]
+    if isinstance(c.get("dests"), list):
+        return [dict(d) for d in c["dests"]]
+    return _legacy_copy_dests()
+
+
+def copy_on() -> bool:
+    return section_on("copy")
+
+
+def _save_copy_dests(dests: list) -> None:
+    c = cfg()
+    c["copy"]["dests"] = dests
+    _save(c)
+
+
+# ---------- сохранение из панели (с проверкой через Telegram) ----------
+
+def set_chat(chat_id, on: bool) -> None:
+    cid = str(chat_id)
+    if cid not in _known_ids():
+        raise ValueError("Такой группы нет в настройках.")
+    c = cfg()
+    off = set(c["off"])
+    if on:
+        off.discard(cid)
+    else:
+        off.add(cid)
+    c["off"] = sorted(off)
+    _save(c)
+
+
+def set_delay(name: str, seconds) -> None:
+    if name not in TARGETS:
+        raise ValueError("Не та группа (Silver или Bronza).")
+    try:
+        sec = int(seconds)
+    except (TypeError, ValueError):
+        raise ValueError("Задержка — число секунд.")
+    if not 0 <= sec <= MAX_DELAY:
+        raise ValueError(f"Задержка от 0 до {MAX_DELAY} секунд.")
+    c = cfg()
+    c["delay"][name] = sec
+    _save(c)
+
+
+def set_footer(chat_id, text: str) -> None:
+    cid = str(chat_id)
+    if cid not in _known_ids():
+        raise ValueError("Такой группы нет в настройках.")
+    text = (text or "").strip()
+    if len(text) > MAX_FOOTER:
+        raise ValueError(f"Шаблон не длиннее {MAX_FOOTER} знаков.")
+    c = cfg()
+    if text:
+        c["footer"][cid] = text
+    else:
+        c["footer"].pop(cid, None)  # пусто — снова шаблон по умолчанию
+    _save(c)
+
+
+def set_source(section: str, chat_id, thread_id) -> str:
+    chat, thread = parse_place(chat_id, thread_id)
+    title = check_place(chat, thread)
+    if section == "sales":
+        from savdo import set_topic as set_sales_topic
+        set_sales_topic(chat, thread)
+    elif section == "erp":
+        from savdo_erp import set_topic as set_erp_topic
+        set_erp_topic(chat, thread)
+    elif section in ("priced", "copy"):
+        c = cfg()
+        place = {"chat_id": chat, "thread_id": thread, "title": title}
+        if section == "priced":
+            c["source"] = place
+        else:
+            c["copy"]["source"] = place
+        _save(c)
+    else:
+        raise ValueError("Нет такого раздела.")
+    return title
+
+
+def add_extra(name: str, chat_id, thread_id) -> str:
+    if name not in TARGETS:
+        raise ValueError("Не та группа (Silver или Bronza).")
+    chat, thread = parse_place(chat_id, thread_id)
+    if any(d["chat_id"] == chat and d["thread_id"] == thread for d in chats_of(name)):
+        raise ValueError("Эта группа уже в списке.")
+    title = check_place(chat, thread)
+    c = cfg()
+    c["extra"].setdefault(name, []).append({"chat_id": chat, "thread_id": thread, "title": title})
+    _save(c)
+    return title
+
+
+def del_extra(name: str, chat_id, thread_id) -> None:
+    chat, thread = parse_place(chat_id, thread_id)
+    c = cfg()
+    lst = c["extra"].get(name, [])
+    c["extra"][name] = [d for d in lst if not (int(d["chat_id"]) == chat and (d.get("thread_id") or None) == thread)]
+    _save(c)
+
+
+def copy_add(chat_id, thread_id, delay=0) -> str:
+    chat, thread = parse_place(chat_id, thread_id)
+    try:
+        sec = int(delay or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Задержка — число секунд.")
+    if not 0 <= sec <= MAX_DELAY:
+        raise ValueError(f"Задержка от 0 до {MAX_DELAY} секунд.")
+    title = check_place(chat, thread)
+    dests = [d for d in copy_dests() if not (d["chat_id"] == chat and d.get("thread_id") == thread)]
+    dests.append({"chat_id": chat, "thread_id": thread, "title": title, "delay": sec})
+    _save_copy_dests(dests)
+    return title
+
+
+def copy_del(chat_id, thread_id) -> None:
+    chat, thread = parse_place(chat_id, thread_id)
+    _save_copy_dests([d for d in copy_dests() if not (d["chat_id"] == chat and d.get("thread_id") == thread)])
+
+
+def seen_do(key: str, do: str) -> str:
+    e = _seen_map().get(key)
+    if not e:
+        raise ValueError("Место не найдено — обновите список.")
+    chat, thread = int(e["chat_id"]), e.get("thread_id") or None
+    if do in ("src_priced", "src_copy", "src_sales", "src_erp"):
+        return set_source(do[4:], chat, thread)
+    if do == "to_copy":
+        return copy_add(chat, thread, 0)
+    if do == "to_silver":
+        return add_extra("silver", chat, thread)
+    if do == "to_bronza":
+        return add_extra("bronza", chat, thread)
+    raise ValueError("Не понятно, что сделать с местом.")
+
+
+# ---------- состояние для панели ----------
+
+def panel_state() -> dict:
+    c = cfg()
+    try:
+        from savdo import topic as sales_topic
+        st = sales_topic() or {}
+    except Exception:
+        st = {}
+    try:
+        from savdo_erp import topic as erp_topic
+        et = erp_topic() or {}
+    except Exception:
+        et = {}
+    sc, sth, stitle = source()
+    cc, cth, ctitle = copy_source()
+    targets = []
+    for name, t in TARGETS.items():
+        default_footer = t.get("footer", "") or ""
+        extra_keys = {_key(d["chat_id"], d.get("thread_id")) for d in c["extra"].get(name, [])}
+        chats = []
+        for d in chats_of(name):
+            cid = str(d["chat_id"])
+            override = c["footer"].get(cid)
+            chats.append({
+                "chat_id": cid,
+                "thread_id": d.get("thread_id"),
+                "label": _place_label(d["chat_id"], d.get("thread_id"), d.get("title")),
+                "on": cid not in c["off"],
+                "extra": _key(d["chat_id"], d.get("thread_id")) in extra_keys,
+                "footer": override if override and override.strip() else default_footer,
+                "custom": bool(override and override.strip()),
+                "default_footer": default_footer,
+            })
+        targets.append({
+            "name": name,
+            "delay": delay_for(name),
+            "default_delay": int(t.get("delay_seconds", 0) or 0),
+            "chats": chats,
+        })
+    copies = [{"chat_id": str(d["chat_id"]), "thread_id": d.get("thread_id"), "delay": int(d.get("delay") or 0),
+               "label": _place_label(d["chat_id"], d.get("thread_id"), d.get("title"))} for d in copy_dests()]
+    sales_chat = st.get("chat")
+    erp_chat = et.get("chat")
+    return {
+        "enabled": enabled(),
+        "sections": {
+            "priced": {"on": section_on("priced"), "source": _place_label(sc, sth, stitle)},
+            "copy": {"on": copy_on(), "source": _place_label(cc, cth, ctitle)},
+            "sales": {"on": sales_on(), "date_mode": sale_date_mode(),
+                      "source": _place_label(sales_chat, st.get("thread")) if sales_chat else "не выбрано",
+                      "erp": _place_label(erp_chat, et.get("thread")) if erp_chat else "не выбрано"},
+            "catalog": {"on": catalog_on()},
+        },
+        "targets": targets,
+        "copy_dests": copies,
+        "seen": seen_list(),
+    }
+
+
+# ================= Приём альбомов фотографа =================
+
 def _is_source(update: Update) -> bool:
     msg = update.effective_message
-    if not msg or msg.chat_id != SOURCE_CHAT_ID:
+    chat, thread, _ = source()
+    if not msg or not chat or msg.chat_id != chat:
         return False
-    if SOURCE_THREAD_ID and msg.message_thread_id != SOURCE_THREAD_ID:
+    if thread and msg.message_thread_id != thread:
         return False
     return True
 
@@ -331,14 +707,15 @@ async def _send(album, context):
     all_captions = "\n".join(album["captions"])
     is_test = showcase.is_test_caption(all_captions)
     item_ids = {}
-    for name, price in prices.items():
-        try:
-            item_ids[name] = await showcase.save_album(
-                context.bot, name, price, all_captions, items,
-                has_other=(name == "bronza" and "silver" in prices), test=is_test)
-        except Exception:
-            logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
-            item_ids[name] = []
+    if catalog_on():
+        for name, price in prices.items():
+            try:
+                item_ids[name] = await showcase.save_album(
+                    context.bot, name, price, all_captions, items,
+                    has_other=(name == "bronza" and "silver" in prices), test=is_test)
+            except Exception:
+                logging.exception("Каталог: не удалось сохранить альбом (%s)", name)
+                item_ids[name] = []
     if is_test:  # слово Test в подписи: тестовый альбом только в каталог руководителю, в группы не шлём
         logging.info("Тестовый альбом (слово Test): только в каталоге, в группы не отправлен")
         try:
@@ -348,9 +725,10 @@ async def _send(album, context):
         return
     sent, scheduled = [], []
     for name in prices:
-        target = TARGETS.get(name) or {}
+        if not section_on("priced"):
+            break
         delay = delay_for(name)
-        for dest in destinations(target):
+        for dest in destinations(name):
             label = dest.get("title") or name
             caption = build_caption(name, prices, title, footer_for(dest))
             on_sent = _catalog_link_saver(item_ids.get(name) or [])
@@ -374,22 +752,14 @@ async def _send(album, context):
             pass
 
 
-# ================= Простая переотправка из отдельной темы =================
-# Всё из этой темы копируется в группы без изменений.
-# Копия не показывает «Переслано от …» — источник скрыт.
-
-COPY_CHAT_ID = getattr(config, "RELAY_COPY_CHAT_ID", None)
-COPY_THREAD_ID = getattr(config, "RELAY_COPY_THREAD_ID", None)
-# Чаты, куда идёт ТОЛЬКО простая переотправка (без фото с ценами)
-COPY_ONLY_CHATS = getattr(config, "RELAY_COPY_ONLY_CHATS", [])
+# ================= Простая переотправка (без записи) =================
 
 _copy_albums: dict = {}
 
 
 def _is_copy_source(msg) -> bool:
-    return bool(COPY_CHAT_ID) and msg.chat_id == COPY_CHAT_ID and (
-        not COPY_THREAD_ID or msg.message_thread_id == COPY_THREAD_ID
-    )
+    chat, thread, _ = copy_source()
+    return bool(chat) and msg.chat_id == chat and (not thread or msg.message_thread_id == thread)
 
 
 async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -397,6 +767,10 @@ async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     msg = update.effective_message
     if not msg:
         return
+    try:
+        note_seen(msg)
+    except Exception:
+        logging.exception("Не удалось запомнить место сообщения")
     if _is_copy_source(msg):
         await _collect_copy(msg, context)
     elif msg.photo or msg.video:
@@ -436,11 +810,12 @@ async def _deliver_copy(dest, label, ids, first, context) -> bool:
 
 
 async def _copy(ids, first, context):
-    all_dests = [(delay_for(name), name, d) for name, t in TARGETS.items() for d in destinations(t)]
-    all_dests += [(d.get("delay_seconds", 0), "copy", d) for d in COPY_ONLY_CHATS if d.get("chat_id")]
+    if not copy_on():
+        return
     ok = False
-    for delay, name, dest in all_dests:
-        label = dest.get("title") or name
+    for dest in copy_dests():
+        label = dest.get("title") or "copy"
+        delay = int(dest.get("delay") or 0)
         if delay:
             _later(delay, _deliver_copy(dest, label, ids, first, context))
             ok = True

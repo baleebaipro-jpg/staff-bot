@@ -23,6 +23,9 @@ def set_topic(chat: int, thread) -> None:
 
 
 def is_topic(chat: int, thread) -> bool:
+    from relay import sales_on  # раздел «Касса и BILLZ» в панели «📣 Пересылка»
+    if not sales_on():
+        return False
     t = topic()
     return bool(t) and t.get("chat") == chat and t.get("thread") == thread
 

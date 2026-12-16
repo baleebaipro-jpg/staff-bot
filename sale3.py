@@ -49,6 +49,33 @@ def get(sid: int) -> dict:
     return d
 
 
+KEEP_ON_REPLAN = ("cmd_date", "date_set", "date")  # дата из выбора руководителя переживает «Проверить снова»
+
+
+def replan(sid: int, fresh: dict) -> None:
+    """Обновить план ERP, но сохранить выбранную дату пробития."""
+    old = (get(sid).get("eplan") or {})
+    for k in KEEP_ON_REPLAN:
+        if k in old:
+            fresh[k] = old[k]
+    update_eplan(sid, fresh)
+
+
+def set_date(sid: int, iso: str, today: str) -> None:
+    """Руководитель выбрал дату пробития. Сегодня — без «задним числом» (date пустой)."""
+    e = dict(get(sid).get("eplan") or {})
+    e["date_set"] = True
+    e["date"] = "" if iso == today else iso
+    update_eplan(sid, e)
+
+
+def clear_date(sid: int) -> None:
+    e = dict(get(sid).get("eplan") or {})
+    e["date_set"] = False
+    e["date"] = ""
+    update_eplan(sid, e)
+
+
 def update_eplan(sid: int, eplan: dict) -> None:
     with core.db() as c:
         c.execute("UPDATE sale3 SET eplan=? WHERE sid=?", (json.dumps(eplan, ensure_ascii=False), sid))
@@ -267,7 +294,13 @@ def preview(sid: int, poster_name: str = "") -> str:
     lines = [savdo.preview(p, poster_name), "",
              f"🏢 RADI ERP: продавец {e.get('seller_name') or '❓ ' + (e.get('seller') or '—')} · "
              + ("клиент есть" if e.get("client_known") else "клиент будет создан")
-             + (f" · 🗓 <b>задним числом {e['date'][8:10]}.{e['date'][5:7]}.{e['date'][:4]}</b> (BILLZ — сегодня)" if e.get("date") else "")]
+             ]
+    if not e.get("date_set"):
+        lines.append("🗓 <b>Дата пробития: выберите ниже</b>")
+    elif e.get("date"):
+        lines.append(f"🗓 <b>Дата пробития: {e['date'][8:10]}.{e['date'][5:7]}.{e['date'][:4]}</b> (задним числом, BILLZ и RADI ERP)")
+    else:
+        lines.append("🗓 <b>Дата пробития: сегодня</b>")
     if e.get("bonus"):
         lines.append(f"❄️ Разбор: {m(e.get('bonus_add') or 0)} ({savdo.BONUS_PCT}%) — в замороженный по договору {e.get('contract') or '❓'}")
     elif e.get("bonus") is False:
