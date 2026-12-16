@@ -49,7 +49,7 @@ def get(sid: int) -> dict:
     return d
 
 
-KEEP_ON_REPLAN = ("cmd_date", "date_set", "date")  # дата из выбора руководителя переживает «Проверить снова»
+KEEP_ON_REPLAN = ("cmd_date", "date_set", "date", "date_open")  # дата из выбора руководителя переживает «Проверить снова»
 
 
 def replan(sid: int, fresh: dict) -> None:
@@ -70,10 +70,33 @@ def set_date(sid: int, iso: str, today: str) -> None:
 
 
 def clear_date(sid: int) -> None:
+    """Руководитель нажал «изменить дату»: выбор откроется, автоматической даты не ставим."""
     e = dict(get(sid).get("eplan") or {})
     e["date_set"] = False
     e["date"] = ""
+    e["date_open"] = True
     update_eplan(sid, e)
+
+
+def send_day(sid: int) -> str:
+    """День отправки команды: из сообщения; для старых записей — дата их создания."""
+    e = (get(sid).get("eplan") or {})
+    if e.get("cmd_date"):
+        return e["cmd_date"]
+    import savdo
+    created = str((savdo.get(sid) or {}).get("created_at") or "")[:10]
+    return created or core.now().strftime("%Y-%m-%d")
+
+
+def ensure_date(sid: int) -> None:
+    """По умолчанию — день отправки (без выбора). Если руководитель открыл выбор — не трогаем."""
+    t = get(sid)
+    if not t:
+        return
+    e = t.get("eplan") or {}
+    if e.get("date_set") or e.get("date_open"):
+        return
+    set_date(sid, send_day(sid), core.now().strftime("%Y-%m-%d"))
 
 
 def update_eplan(sid: int, eplan: dict) -> None:
@@ -288,6 +311,7 @@ def after_billz(sid: int) -> None:
 # ---------- текст ----------
 
 def preview(sid: int, poster_name: str = "") -> str:
+    ensure_date(sid)
     s, t = savdo.get(sid), get(sid)
     p, e = s.get("plan") or {}, t.get("eplan") or {}
     m = savdo.money
