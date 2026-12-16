@@ -18,6 +18,8 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key><true/>
 	<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 	<key>NSPhotoLibraryUsageDescription</key><string>Чтобы выбрать фото товара или аватара.</string>
-	<key>NSCameraUsageDescription</key><string>Чтобы сфотографировать товар или отсканировать QR-код обмена.</string>
+	<key>NSCameraUsageDescription</key><string>Чтобы сфотографировать товар, отсканировать QR-код обмена и записать видео-подтверждение прихода.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Чтобы в видео-подтверждении прихода был слышен код.</string>
+	<key>NSLocationWhenInUseUsageDescription</key><string>Чтобы отметить, что приход и уход — в магазине.</string>
 </dict>
 </plist>
