@@ -4967,10 +4967,38 @@ const appToken = { get: () => { try { return localStorage.getItem(TOK_KEY) || ""
   set: v => { try { v ? localStorage.setItem(TOK_KEY, v) : localStorage.removeItem(TOK_KEY); } catch (e) {} } };
 const appBackState = {on: false, cb: null};
 const vib = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
+/* Windows-приложение (Electron): системные окна confirm / alert «отключают» клавиатуру от полей ввода
+   (известная ошибка Electron на Windows) — там вопросы показываем окном внутри страницы. */
+const IS_ELECTRON = /Electron/i.test(navigator.userAgent || "");
+function pageAsk(text, cb, alertOnly) {
+  const old = document.getElementById("pa-bg"); if (old) old.remove();
+  const bg = document.createElement("div"); bg.id = "pa-bg";
+  bg.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:20px";
+  bg.innerHTML = `<div style="background:var(--card-bg, var(--bg, #fff));color:var(--text, #111);border-radius:20px;border:1px solid rgba(127,127,127,.28);max-width:420px;width:100%;padding:22px 22px 16px;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+    <div style="font-size:16px;line-height:1.45;white-space:pre-wrap;margin-bottom:18px">${esc(String(text == null ? "" : text))}</div>
+    <div style="display:flex;gap:10px;justify-content:flex-end">${alertOnly ? "" : `<button id="pa-no" class="btn btn-soft" style="min-width:110px">Отмена</button>`}
+    <button id="pa-ok" class="btn btn-main" style="min-width:110px">OK</button></div></div>`;
+  document.body.appendChild(bg);
+  const prev = document.activeElement;
+  const done = v => { document.removeEventListener("keydown", key, true); bg.remove();
+    try { prev && prev.focus && prev.focus(); } catch (e) {} cb && cb(v); };
+  const key = e => { if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); done(true); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); done(alertOnly ? true : false); }
+    else e.stopImmediatePropagation(); };
+  document.addEventListener("keydown", key, true);
+  bg.querySelector("#pa-ok").onclick = () => done(true);
+  if (!alertOnly) bg.querySelector("#pa-no").onclick = () => done(false);
+  bg.onclick = e => { if (e.target === bg && !alertOnly) done(false); };
+  setTimeout(() => bg.querySelector("#pa-ok").focus(), 30);
+}
+if (IS_ELECTRON) {  // поле не принимает клавиатуру — щелчок по нему просит программу заново отдать окну фокус
+  document.addEventListener("mousedown", e => { if (e.target.closest && e.target.closest("input, textarea, [contenteditable]") && window.RadiApp && window.RadiApp.refocus)
+    try { window.RadiApp.refocus(); } catch (z) {} }, true);
+}
 const tg = IS_APP ? {
   initData: "", ready() {}, expand() {}, close() {}, setHeaderColor() {}, setBackgroundColor() {},
-  showConfirm: (t, cb) => cb(window.confirm(t)),
-  showAlert: (t, cb) => { window.alert(t); cb && cb(); },
+  showConfirm: (t, cb) => IS_ELECTRON ? pageAsk(t, cb) : cb(window.confirm(t)),
+  showAlert: (t, cb) => IS_ELECTRON ? pageAsk(t, () => cb && cb(), true) : (window.alert(t), cb && cb()),
   HapticFeedback: {notificationOccurred: () => vib(30), selectionChanged: () => vib(8), impactOccurred: () => vib(15)},
   BackButton: {show() { appBackState.on = true; }, hide() { appBackState.on = false; }, onClick(cb) { appBackState.cb = cb; }},
 } : realTg;
