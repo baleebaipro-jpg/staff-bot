@@ -954,8 +954,6 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
     birth = birth_iso(d.get("birth"))
     with core.db() as c:
         known = c.execute("SELECT id, birth FROM shop_clients WHERE phone LIKE ?", ("%" + _tail(phone),)).fetchone()
-    if not known and not birth:
-        return False, "Новый клиент: выберите дату рождения.", None
     with core.db() as c:
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
         if birth and not (known and known["birth"]):

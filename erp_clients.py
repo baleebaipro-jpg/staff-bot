@@ -994,8 +994,11 @@ def save_client(uid: int, d: dict):
     birth = shop.birth_iso(d.get("birth"))
     if len(shop._tail(phone)) < 9:
         return False, "Введите номер полностью.", None
-    if not birth and (not d.get("id") or d.get("birth")):
-        return False, "Выберите дату рождения.", None
+    if not d.get("id") and not name:
+        return False, "Введите имя.", None
+    cf_in = d.get("cf") if isinstance(d.get("cf"), dict) else {}
+    if (not d.get("id") or "cf" in d) and not str(cf_in.get("city") or "").strip():
+        return False, "Выберите город.", None  # имя, номер и город — обязательны; дата рождения — по желанию
     gender = d.get("gender") if d.get("gender") in ("m", "f") else ""
     phone2 = shop._phone(d.get("phone2")) if str(d.get("phone2") or "").strip(" +998") else ""
     if phone2 and len(shop._tail(phone2)) < 9:

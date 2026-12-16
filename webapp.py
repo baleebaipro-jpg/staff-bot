@@ -5249,8 +5249,6 @@ async function rkSaleOffline(body) {
   if (Math.abs(paid - (amt - disc)) > 0.5) throw new Error(`Оплата не сходится: к оплате ${sm(amt - disc)}, оплачено ${sm(paid)}.`);
   if ((body.payments || []).some(x => (types[x.type_id] || {}).kind === "debt") && !/^\d{4}-\d{2}-\d{2}$/.test(body.debt_due || "")) throw new Error("Продажа в долг: выберите дату, когда клиент оплатит.");
   const pk = await rkPackGet();
-  if (!body.birth && !(pk && pk.clients.some(o => rkTail(o.phone) === rkTail(body.phone) || (o.phone2 && rkTail(o.phone2) === rkTail(body.phone)))))
-    throw new Error("Новый клиент: выберите дату рождения.");
   const lid = "rk" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), short = lid.slice(-5).toUpperCase();
   const item = {lid, short, co: rkCo(), at: rkNowStr(), ts: Date.now(), body: Object.assign({}, body), sent: false, err: ""};
   const q = await rkQ.get(); q.push(item); await rkQ.put(q);
@@ -9791,16 +9789,16 @@ function clientEdit(c, opt, f) {
   $("shop-body").innerHTML = `
     <div class="nc-cap">Основные</div>
     <div class="card nc-sec">
-      <div class="nc-grid"><input id="nc-first" maxlength="40" value="${esc(f.first)}" placeholder="Имя"><input id="nc-last" maxlength="40" value="${esc(f.last)}" placeholder="Фамилия"></div>
+      <div class="nc-grid"><input id="nc-first" maxlength="40" value="${esc(f.first)}" placeholder="Имя *"><input id="nc-last" maxlength="40" value="${esc(f.last)}" placeholder="Фамилия"></div>
       ${ph("nc-phone", f.phone, f.cc)}
       ${f.more ? `<div class="nc-two">${ph("nc-phone2", f.phone2, f.cc2)}<button class="nc-x" id="nc-rm" aria-label="Убрать">✕</button></div>`
         : `<button class="nc-more" id="nc-more"><span>＋</span>Добавить ещё один номер</button>`}
     </div>
     ${CF().keys.length ? `<div class="nc-cap">О клиенте</div><div class="card nc-sec">${CF().keys.map(([k, t, ic]) => `<button class="nc-field" data-ncf="${k}">
-      <span class="${f.cf[k] ? "" : "nc-ph"}">${ic} ${f.cf[k] ? `<span class="hint" style="font-size:13px">${t}:</span> ${esc(f.cf[k])}` : t}</span><span class="nc-cal">▾</span></button>`).join("")}</div>` : ""}
+      <span class="${f.cf[k] ? "" : "nc-ph"}">${ic} ${f.cf[k] ? `<span class="hint" style="font-size:13px">${t}:</span> ${esc(f.cf[k])}` : t + (k === "city" ? " <i>*</i>" : "")}</span><span class="nc-cal">▾</span></button>`).join("")}</div>` : ""}
     <div class="nc-cap">Дополнительно</div>
     <div class="card nc-sec">
-      <button class="nc-field" id="nc-birth"><span class="${f.birth ? "" : "nc-ph"}">${f.birth ? birthText(f.birth) : "День рождения"}${!f.birth ? ' <i>*</i>' : ""}</span>
+      <button class="nc-field" id="nc-birth"><span class="${f.birth ? "" : "nc-ph"}">${f.birth ? birthText(f.birth) : "День рождения (необязательно)"}</span>
         <span class="nc-cal">${ERP_ICONS.cake}</span></button>
       <div class="seg nc-seg"><button data-g="m" class="${f.gender === "m" ? "on" : ""}">Мужчина</button><button data-g="f" class="${f.gender === "f" ? "on" : ""}">Женщина</button></div>
       ${f.id ? "" : `<textarea id="nc-note" rows="2" placeholder="Заметка: любит серебро, размер 17">${esc(f.note)}</textarea>`}
@@ -9832,7 +9830,7 @@ function clientEdit(c, opt, f) {
     const okLen = (d, k) => d.length === CC(k)[3] || (d.length > CC(k)[3] && d.length <= 12);
     if (!okLen(f.phone, f.cc)) return toast(`Введите номер полностью (${CC(f.cc)[4]}: ${CC(f.cc)[3]} цифр после +${CC(f.cc)[2]})`);
     if (f.more && f.phone2 && !okLen(f.phone2, f.cc2)) return toast("Второй номер введите полностью");
-    if (!f.birth && (isNew || !c.birth)) return toast("Выберите день рождения");
+    if (!String(f.cf.city || "").trim()) return toast("Выберите город");
     const btn = $("nc-save"); btn.disabled = true;
     let r; try { r = await cpost({action: "save", id: c.id || null, name: [f.first, f.last].filter(Boolean).join(" "), phone: full(f.phone, f.cc),
       phone2: f.more ? full(f.phone2, f.cc2) : "", birth: f.birth, gender: f.gender, note: f.note, cf: f.cf,
