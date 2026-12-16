@@ -4716,7 +4716,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   <!-- ПЕРЕСЫЛКА ФОТО (только руководитель): группы, задержка, шаблоны -->
   <div id="view-relay" class="hidden">
     <div class="card"><h3>📣 Пересылка фото</h3>
-      <div class="hint" style="margin-bottom:10px">Альбомы фотографа с ценами уходят в эти группы. Выключатель — временно не слать в группу. Задержка — через сколько секунд после отправки. Шаблон — подпись внизу поста только для этой группы (пусто — шаблон по умолчанию).</div>
+      <div class="hint" style="margin-bottom:10px">Четыре раздела: пересылка с ценами, без записи, касса и BILLZ, каталог. Выберите раздел — внутри его настройки.</div>
       <div id="rl-list"></div>
     </div>
   </div>
@@ -5579,10 +5579,14 @@ async function loadRelay(msg) {
   let r; try { r = await api("/api/relay", {}); } catch (e) { toast(e.message); return; }
   renderRelay(r, msg);
 }
+let rlSec = null;   // открытый раздел панели «Пересылка»: priced | copy | sales | catalog | null (список разделов)
+let rlLast = null;  // последнее состояние панели
 function rlPlaceVal(id) {
   return {chat_id: (document.getElementById(id + "-chat")?.value || "").trim(), thread_id: (document.getElementById(id + "-th")?.value || "").trim()};
 }
 function renderRelay(r, msg) {
+  if (r) rlLast = r;
+  r = rlLast || {};
   const box = $("rl-list");
   const S = r.sections || {};
   const sw = (sec, on) => `<button class="btn ${on ? "btn-main" : "btn-soft"}" data-sec="${sec}" data-on="${on ? 0 : 1}">${on ? "✅ Вкл" : "⏸ Выкл"}</button>`;
@@ -5623,33 +5627,51 @@ function renderRelay(r, msg) {
         <option value="src_sales">Откуда: касса</option><option value="src_erp">Откуда: RADI ERP</option>
         <option value="to_copy">В без записи</option><option value="to_silver">В Silver</option><option value="to_bronza">В Bronza</option></select></div>`).join("")
     || `<div class="hint">Пока пусто — бот запомнит группы и темы, когда в них придут сообщения.</div>`;
-  box.innerHTML = (r.enabled ? "" : `<div class="hint" style="color:#c0392b;margin-top:8px">Пересылка с ценами сейчас не работает: не указан источник или группы.</div>`) +
-    `<div class="card" style="margin:10px 0 0">${head("1. Пересылка с ценами", "priced", S.priced?.on)}
-      <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.priced?.source || "")}</b></div>
-      ${pf("src-priced", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="priced"`)}
-      ${(r.targets || []).map(targetBlock).join("")}
-    </div>
-    <div class="card" style="margin:10px 0 0">${head("2. Пересылка без записи", "copy", S.copy?.on)}
-      <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.copy?.source || "")}</b></div>
-      ${pf("src-copy", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="copy"`)}
-      <div style="margin-top:12px">${copyRows}</div>
-      ${pf("copy-add", "Добавить группу без записи (ID, тема, задержка сек)", "Добавить", `id="copy-add-btn"`,
-        `<input id="copy-add-delay" type="number" min="0" max="3600" value="0" style="width:90px">`)}
-    </div>
-    <div class="card" style="margin:10px 0 0">${head("3. Касса и BILLZ", "sales", S.sales?.on)}
-      <div class="hint" style="font-size:12px;margin-top:6px">Тема продаж (BILLZ · 3 в 1): <b>${esc(S.sales?.source || "")}</b></div>
-      ${pf("src-sales", "Изменить тему продаж", "Сохранить", `data-src="sales"`)}
-      <div class="hint" style="font-size:12px;margin-top:10px">Дата пробития по умолчанию (при подтверждении её всё равно выбирают):</div>
-      <div style="display:flex;gap:6px;margin-top:6px"><button class="btn ${S.sales?.date_mode === "confirm" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="confirm">День подтверждения</button><button class="btn ${S.sales?.date_mode === "command" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="command">День команды</button></div>
-      <div class="hint" style="font-size:12px;margin-top:10px">Тема RADI ERP: <b>${esc(S.sales?.erp || "")}</b></div>
-      ${pf("src-erp", "Изменить тему RADI ERP", "Сохранить", `data-src="erp"`)}
-    </div>
-    <div class="card" style="margin:10px 0 0">${head("4. Каталог (мини-приложение клиентов)", "catalog", S.catalog?.on)}
-      <div class="hint" style="font-size:12px;margin-top:8px">Ценовые альбомы из раздела 1 попадают в каталог Silver и Bronza. Альбом со словом Test — только руководителю.</div>
-    </div>
-    <div class="card" style="margin:10px 0 0"><b style="font-size:15px">Места, где бот уже видел сообщения</b>
-      <div style="margin-top:6px">${seenRows}</div>
-    </div>`;
+  const secs = [
+    {k: "priced", t: "1. Пересылка с ценами", on: S.priced?.on, sum: "Откуда: " + (S.priced?.source || "—")},
+    {k: "copy", t: "2. Пересылка без записи", on: S.copy?.on, sum: "Откуда: " + (S.copy?.source || "—") + " · групп: " + (r.copy_dests || []).length},
+    {k: "sales", t: "3. Касса и BILLZ", on: S.sales?.on, sum: "Дата по умолчанию: " + (S.sales?.date_mode === "command" ? "день команды" : "день подтверждения")},
+    {k: "catalog", t: "4. Каталог", on: S.catalog?.on, sum: "Ценовые альбомы → мини-приложение клиентов"},
+  ];
+  let body;
+  if (!rlSec) {
+    body = secs.map(c => `<button class="card" data-open="${c.k}" style="display:block;width:100%;text-align:left;margin:10px 0 0;padding:14px 16px;cursor:pointer">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px">${c.t}</b><span class="hint" style="font-size:12px">${c.on ? "✅ Вкл" : "⏸ Выкл"}</span></div>
+        <div class="hint" style="font-size:12px;margin-top:6px">${esc(c.sum)}</div></button>`).join("") +
+      `<div class="card" style="margin:10px 0 0"><b style="font-size:15px">Места, где бот уже видел сообщения</b><div style="margin-top:6px">${seenRows}</div></div>`;
+  } else {
+    const back = `<button class="btn btn-soft" data-back="1" style="margin:6px 0 2px">‹ Все разделы</button>`;
+    const cur = secs.find(c => c.k === rlSec) || secs[0];
+    let inner = "";
+    if (rlSec === "priced") {
+      inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "priced", cur.on)}
+        <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.priced?.source || "")}</b></div>
+        ${pf("src-priced", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="priced"`)}
+        ${(r.targets || []).map(targetBlock).join("")}</div>`;
+    } else if (rlSec === "copy") {
+      inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "copy", cur.on)}
+        <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.copy?.source || "")}</b></div>
+        ${pf("src-copy", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="copy"`)}
+        <div style="margin-top:12px">${copyRows}</div>
+        ${pf("copy-add", "Добавить группу без записи (ID, тема, задержка сек)", "Добавить", `id="copy-add-btn"`,
+          `<input id="copy-add-delay" type="number" min="0" max="3600" value="0" style="width:90px">`)}</div>`;
+    } else if (rlSec === "sales") {
+      inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "sales", cur.on)}
+        <div class="hint" style="font-size:12px;margin-top:6px">Тема продаж (BILLZ · 3 в 1): <b>${esc(S.sales?.source || "")}</b></div>
+        ${pf("src-sales", "Изменить тему продаж", "Сохранить", `data-src="sales"`)}
+        <div class="hint" style="font-size:12px;margin-top:10px">Дата пробития по умолчанию (при подтверждении её всё равно выбирают):</div>
+        <div style="display:flex;gap:6px;margin-top:6px"><button class="btn ${S.sales?.date_mode === "confirm" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="confirm">День подтверждения</button><button class="btn ${S.sales?.date_mode === "command" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="command">День команды</button></div>
+        <div class="hint" style="font-size:12px;margin-top:10px">Тема RADI ERP: <b>${esc(S.sales?.erp || "")}</b></div>
+        ${pf("src-erp", "Изменить тему RADI ERP", "Сохранить", `data-src="erp"`)}</div>`;
+    } else {
+      inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "catalog", cur.on)}
+        <div class="hint" style="font-size:12px;margin-top:8px">Ценовые альбомы из раздела 1 попадают в каталог Silver и Bronza. Альбом со словом Test — только руководителю.</div></div>`;
+    }
+    body = back + inner;
+  }
+  box.innerHTML = (r.enabled ? "" : `<div class="hint" style="color:#c0392b;margin-top:8px">Пересылка с ценами сейчас не работает: не указан источник или группы.</div>`) + body;
+  box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { rlSec = b.dataset.open; renderRelay(); });
+  box.querySelectorAll("[data-back]").forEach(b => b.onclick = () => { rlSec = null; renderRelay(); });
   box.querySelectorAll("[data-sec]").forEach(b => b.onclick = () => relayAct({action: "section", section: b.dataset.sec, on: b.dataset.on === "1"}));
   box.querySelectorAll("[data-src]").forEach(b => b.onclick = () => relayAct({action: "source", section: b.dataset.src, ...rlPlaceVal("src-" + b.dataset.src)}));
   box.querySelectorAll("[data-sdm]").forEach(b => b.onclick = () => relayAct({action: "sale_date", mode: b.dataset.sdm}));
@@ -5703,7 +5725,7 @@ function show(v, refresh = false) {
   if (v === "catalog") { if (window.KATALOG_ONLY) delete SUBPAGES.catalog; else SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
   if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
-  if (v === "relay") { SUBPAGES.relay = data.is_employee ? "me" : "team"; loadRelay(); }
+  if (v === "relay") { SUBPAGES.relay = data.is_employee ? "me" : "team"; rlSec = null; loadRelay(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
