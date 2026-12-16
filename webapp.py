@@ -4714,6 +4714,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <button class="card dtile" data-dgo="clients"><div class="f-ic">💎</div><div><b id="d-cl">—</b><span>Клиенты</span></div><i>›</i></button>
       <button class="card dtile" id="d-shop-tile"><div class="f-ic">🧾</div><div><b style="font-size:16px">Продажи</b><span>ERP · касса</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
+      <button class="card dtile hidden" id="go-relay-team" data-dgo="relay"><div class="f-ic">📣</div><div><b style="font-size:16px">Пересылка фото</b><span>группы · задержка · шаблоны</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="crm" style="grid-column:1/-1"><div class="f-ic">💬</div><div><b style="font-size:16px">Чаты · CRM</b><span id="d-crm">переписки рабочих аккаунтов</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="msgr" style="grid-column:1/-1"><div class="f-ic">📱</div><div><b style="font-size:16px">RADI Chat — настройки</b><span>телефоны, доступы, белый список</span></div><i>›</i></button>
@@ -5605,7 +5606,7 @@ function show(v, refresh = false) {
   if (v === "catalog") { if (window.KATALOG_ONLY) delete SUBPAGES.catalog; else SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
   if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
-  if (v === "relay") { SUBPAGES.relay = "me"; loadRelay(); }
+  if (v === "relay") { SUBPAGES.relay = data.is_employee ? "me" : "team"; loadRelay(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
@@ -7254,6 +7255,7 @@ async function load(fresh = false, cached = null) {
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     $("go-catalog-me").classList.toggle("hidden", !data.is_admin);
     $("go-relay-me").classList.toggle("hidden", !data.is_admin);
+    $("go-relay-team").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
     if (ERP_APP && !data.shop_access) { show("shop"); $("view-shop").classList.add("hidden"); $("shop-nav").classList.add("hidden");
