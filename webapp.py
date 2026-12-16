@@ -3756,12 +3756,17 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-desk #view-shop .sh-head, body.erp-desk #shop-body { max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; }
   /* RADI Team: страницы на весь экран (раньше — узкая колонка 560px по центру). ERP не трогаем. */
   body:not(.erp-desk):not(.erp-ui) { min-height: 100vh; }
+  body:not(.erp-desk):not(.erp-ui) #go-relay-team { grid-column: 1 / -1; }
+  /* телефон: без боковых полей у страницы, нижнее меню — от края до края */
+  @media (max-width: 899px) {
+    body:not(.erp-desk):not(.erp-ui) .wrap { padding-left: 6px; padding-right: 6px; }
+    body:not(.erp-desk) .tabbar { left: 0; right: 0; bottom: 0; border-radius: 22px 22px 0 0; }
+  }
   body:not(.erp-desk):not(.erp-ui) .wrap { max-width: none; }
   body:not(.erp-desk) .tabbar { max-width: none; }
   @media (min-width: 900px) {
     body:not(.erp-desk):not(.erp-ui) .wrap { padding-left: 32px; padding-right: 32px; }
     body:not(.erp-desk):not(.erp-ui) .dash { grid-template-columns: repeat(3, 1fr); }
-    body:not(.erp-desk):not(.erp-ui) #go-relay-team { grid-column: 1 / -1; }
   }
   body.erp-desk[data-stab="sell"] #shop-body:not(:has(> .sell2)) { max-width: 680px !important; margin-left: auto !important; margin-right: auto !important; }
   body.erp-desk[data-stab="sell"]:not(:has(.sell2)) #view-shop .sh-head { max-width: 680px !important; margin-left: auto !important; margin-right: auto !important; }
