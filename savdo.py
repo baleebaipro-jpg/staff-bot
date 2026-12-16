@@ -555,7 +555,18 @@ def run(sid: int):
         msg = f"❌ Не пробито (шаг: {step}): {str(e)[:300]}" + (f"\nЧерновик продажи в BILLZ: {order_id}" if order_id else "")
         finish(sid, "fail", msg, order_id)
         return False, msg
-    notes = []
+    date_note = ""
+    try:  # дата пробития задним числом (выбрана руководителем в «3 в 1»): меняем sold_at уже проведённой продажи
+        import sale3
+        bd = ((sale3.get(sid) or {}).get("eplan") or {}).get("date") or ""
+        if bd:
+            _env(erp._api("PATCH", f"/v2/order/{order_id}", params=q, timeout=60,
+                          body={"sold_at": f"{bd} {core.now():%H:%M:%S}"}), "дата")
+            date_note = f"🗓 Дата продажи в BILLZ: {bd[8:10]}.{bd[5:7]}.{bd[:4]}"
+    except Exception as e:  # noqa: BLE001 — сама продажа уже проведена
+        logging.exception("BILLZ: дата продажи, sid %s", sid)
+        date_note = f"⚠️ Дата в BILLZ не поставилась (осталась сегодняшняя): {str(e)[:200]}"
+    notes = [date_note] if date_note else []
     try:  # бонус клиенту — только если «bonus omagan»
         if not p["bonus_add"]:
             raise StopIteration

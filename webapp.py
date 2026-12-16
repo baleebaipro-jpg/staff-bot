@@ -569,6 +569,9 @@ def api_relay(uid, data):
         elif act == "seen":
             title = relay.seen_do(data.get("key"), data.get("do"))
             msg = f"Готово: {title} ✅"
+        elif act == "sale_date":
+            relay.set_sale_date_mode(data.get("mode"))
+            msg = "Дата пробития: " + ("день команды" if data.get("mode") == "command" else "день подтверждения") + " ✅"
     except ValueError as e:
         return jsonify(error=str(e)), 400
     return jsonify(ok=True, msg=msg, **relay.panel_state())
@@ -5622,6 +5625,8 @@ function renderRelay(r, msg) {
     <div class="card" style="margin:10px 0 0">${head("3. Касса и BILLZ", "sales", S.sales?.on)}
       <div class="hint" style="font-size:12px;margin-top:6px">Тема продаж (BILLZ · 3 в 1): <b>${esc(S.sales?.source || "")}</b></div>
       ${pf("src-sales", "Изменить тему продаж", "Сохранить", `data-src="sales"`)}
+      <div class="hint" style="font-size:12px;margin-top:10px">Дата пробития по умолчанию (при подтверждении её всё равно выбирают):</div>
+      <div style="display:flex;gap:6px;margin-top:6px"><button class="btn ${S.sales?.date_mode === "confirm" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="confirm">День подтверждения</button><button class="btn ${S.sales?.date_mode === "command" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="command">День команды</button></div>
       <div class="hint" style="font-size:12px;margin-top:10px">Тема RADI ERP: <b>${esc(S.sales?.erp || "")}</b></div>
       ${pf("src-erp", "Изменить тему RADI ERP", "Сохранить", `data-src="erp"`)}
     </div>
@@ -5633,6 +5638,7 @@ function renderRelay(r, msg) {
     </div>`;
   box.querySelectorAll("[data-sec]").forEach(b => b.onclick = () => relayAct({action: "section", section: b.dataset.sec, on: b.dataset.on === "1"}));
   box.querySelectorAll("[data-src]").forEach(b => b.onclick = () => relayAct({action: "source", section: b.dataset.src, ...rlPlaceVal("src-" + b.dataset.src)}));
+  box.querySelectorAll("[data-sdm]").forEach(b => b.onclick = () => relayAct({action: "sale_date", mode: b.dataset.sdm}));
   box.querySelectorAll("[data-xadd]").forEach(b => b.onclick = () => relayAct({action: "extra_add", name: b.dataset.xadd, ...rlPlaceVal("add-" + b.dataset.xadd)}));
   box.querySelectorAll("[data-xdel]").forEach(b => b.onclick = () => { const [n, c, t] = b.dataset.xdel.split("|"); relayAct({action: "extra_del", name: n, chat_id: c, thread_id: t}); });
   const cadd = document.getElementById("copy-add-btn");

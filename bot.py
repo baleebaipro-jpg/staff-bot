@@ -1531,7 +1531,9 @@ async def _sale_from_message(m, context, text: str) -> None:
         import savdo_erp
         disputed = bool(p.get("problems"))  # спорный случай: бот не нашёл сумму, продавца и т.п.
         try:
-            plan = await asyncio.to_thread(savdo_erp.plan, text, poster)
+            plan = dict(await asyncio.to_thread(savdo_erp.plan, text, poster) or {})
+            from zoneinfo import ZoneInfo  # день команды — день, когда написали продажу (по времени компании)
+            plan["cmd_date"] = m.date.astimezone(ZoneInfo(config.TIMEZONE)).strftime("%Y-%m-%d")
             sale3.save(sid, plan)
             disputed = disputed or bool((plan or {}).get("problems"))
         except Exception as e:  # noqa: BLE001
@@ -1736,10 +1738,36 @@ async def savdo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     raise ApplicationHandlerStop
 
 
+def _date_buttons(sid: int, e: dict):
+    """Сначала дата пробития: сегодня, день команды, последние 6 дней. Пометка ⭐ — по настройке раздела."""
+    import relay
+    today = core.now().date().isoformat()
+    cmd = e.get("cmd_date") or ""
+    mode = relay.sale_date_mode()
+    fmt = lambda d: f"{d[8:10]}.{d[5:7]}"  # noqa: E731
+    star = lambda on: " ⭐" if on else ""  # noqa: E731
+    opts = [(today, f"📅 Сегодня {fmt(today)}{star(mode == 'confirm' or (cmd == today and mode == 'command'))}")]
+    if cmd and cmd != today:
+        opts.append((cmd, f"📅 День команды {fmt(cmd)}{star(mode == 'command')}"))
+    used = {o[0] for o in opts}
+    for k in range(1, 7):
+        d = (core.now().date() - timedelta(days=k)).isoformat()
+        if d not in used:
+            opts.append((d, f"📅 {fmt(d)}"))
+    rows = []
+    for i in range(0, len(opts), 2):
+        rows.append([InlineKeyboardButton(lbl, callback_data=f"s3d:{sid}:{iso}") for iso, lbl in opts[i:i + 2]])
+    rows.append([InlineKeyboardButton("✖️ Отмена", callback_data=f"s3:no:{sid}")])
+    return InlineKeyboardMarkup(rows)
+
+
 def _s3_buttons(sid: int):
     import savdo
     import sale3
     st = sale3.state(sid)
+    e = (sale3.get(sid) or {}).get("eplan") or {}
+    if not e.get("date_set") and not any(v[0] == "ok" for v in st.values()):
+        return _date_buttons(sid, e)
     rows = []
     if st["billz"][0] == "wait" and savdo.can_run(savdo.get(sid).get("plan") or {}):
         rows.append([InlineKeyboardButton("1️⃣ ✅ BILLZ", callback_data=f"s3:b:{sid}")])
@@ -1747,10 +1775,62 @@ def _s3_buttons(sid: int):
         rows.append([InlineKeyboardButton("2️⃣ ✅ RADI ERP", callback_data=f"s3:e:{sid}")])
     if st["fix"][0] in ("wait", "fail"):
         rows.append([InlineKeyboardButton("3️⃣ ✅ Разбор RADI ERP", callback_data=f"s3:f:{sid}")])
+    if not any(v[0] == "ok" for v in st.values()):
+        d = e.get("date") or "сегодня"
+        d = f"{d[8:10]}.{d[5:7]}.{d[:4]}" if e.get("date") else d
+        rows.append([InlineKeyboardButton(f"🗓 Дата: {d} · изменить", callback_data=f"s3dd:{sid}")])
     if all(v[0] in ("wait", "fail", "cancel") for v in st.values()):
         rows.append([InlineKeyboardButton("🔄 Проверить снова", callback_data=f"s3:re:{sid}"),
                      InlineKeyboardButton("✖️ Отмена", callback_data=f"s3:no:{sid}")])
     return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def _sale3_date_refresh(q, sid: int, s: dict) -> None:
+    try:
+        import sale3
+        await q.edit_message_text(sale3.preview(sid, s["poster_name"]), parse_mode="HTML", reply_markup=_s3_buttons(sid))
+    except BadRequest:
+        pass
+
+
+async def sale3_date_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Дата пробития выбрана (сегодня / день команды / 1–6 дней назад). Потом — кнопки BILLZ / RADI ERP."""
+    import savdo
+    import sale3
+    q = update.callback_query
+    if q.from_user.id not in (getattr(config, "SALE_CONFIRMERS", None) or config.ADMINS):
+        return await q.answer("Подтверждать может только " + getattr(config, "SALE_CONFIRM_MENTION", "руководитель"), show_alert=True)
+    _, sid, iso = q.data.split(":")
+    sid = int(sid)
+    s = savdo.get(sid)
+    if not s or not sale3.get(sid):
+        return await q.answer("Продажа не найдена", show_alert=True)
+    if any(v[0] == "ok" for v in sale3.state(sid).values()):
+        return await q.answer("Уже пробито — дату менять нельзя", show_alert=True)
+    today = core.now().date().isoformat()
+    if iso > today or iso < "2000-01-01":
+        return await q.answer("Такая дата не подходит", show_alert=True)
+    sale3.set_date(sid, iso, today)
+    await q.answer("Дата: " + f"{iso[8:10]}.{iso[5:7]}.{iso[:4]}")
+    await _sale3_date_refresh(q, sid, s)
+
+
+async def sale3_date_change(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Вернуть выбор даты (до пробития)."""
+    import savdo
+    import sale3
+    q = update.callback_query
+    if q.from_user.id not in (getattr(config, "SALE_CONFIRMERS", None) or config.ADMINS):
+        return await q.answer("Подтверждать может только " + getattr(config, "SALE_CONFIRM_MENTION", "руководитель"), show_alert=True)
+    sid = int(q.data.split(":")[1])
+    s = savdo.get(sid)
+    if not s or not sale3.get(sid):
+        return await q.answer("Продажа не найдена", show_alert=True)
+    if any(v[0] == "ok" for v in sale3.state(sid).values()):
+        return await q.answer("Уже пробито — дату менять нельзя", show_alert=True)
+    sale3.clear_date(sid)
+    await q.answer()
+    await _sale3_date_refresh(q, sid, s)
 
 
 async def sale3_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1789,7 +1869,7 @@ async def sale3_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return await q.answer("Уже обработана", show_alert=True)
         savdo._cache.clear()
         savdo.update_plan(sid, await asyncio.to_thread(savdo.plan, s["text"], s["poster"]))
-        sale3.update_eplan(sid, await asyncio.to_thread(savdo_erp.plan, s["text"], s["poster"]))
+        sale3.replan(sid, await asyncio.to_thread(savdo_erp.plan, s["text"], s["poster"]))
         await q.answer("Обновлено")
         return await refresh()
     step = {"b": "billz", "e": "erp", "f": "fix"}.get(act)
@@ -2168,6 +2248,8 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.LOCATION, shop_location))
     app.add_handler(CallbackQueryHandler(savdo_button, pattern=r"^sv:(ok|no|re):\d+$"))
     app.add_handler(CallbackQueryHandler(sale3_button, pattern=r"^s3:(b|e|f|re|no):\d+$"))
+    app.add_handler(CallbackQueryHandler(sale3_date_pick, pattern=r"^s3d:\d+:\d{4}-\d{2}-\d{2}$"))
+    app.add_handler(CallbackQueryHandler(sale3_date_change, pattern=r"^s3dd:\d+$"))
     app.add_handler(CallbackQueryHandler(bonus_fix_button, pattern=r"^bf:(ok|no|all):\d+$"))
     app.add_handler(CommandHandler(["bonus_fix", "bonus_fix_itog", "bonus_fix_chat"], bonus_fix_cmd))
     app.add_handler(CommandHandler("billz", billz_cmd))

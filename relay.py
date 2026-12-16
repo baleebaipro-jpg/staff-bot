@@ -104,6 +104,7 @@ def build_caption(target: str, prices: dict, title: str, footer=None) -> str:
 RELAY_CFG_FLAG = "relay_cfg"
 SEEN_FLAG = "relay_seen"
 SECTIONS = ("priced", "copy", "sales", "catalog")
+SALE_DATE_MODES = ("confirm", "command")  # дата пробития: день подтверждения / день команды (по умолчанию — подтверждения)
 MAX_FOOTER = 500
 MAX_DELAY = 3600
 
@@ -124,6 +125,7 @@ def cfg() -> dict:
         "source": dict(c["source"]) if isinstance(c.get("source"), dict) else None,
         "copy": dict(c["copy"]) if isinstance(c.get("copy"), dict) else {},
         "on": {str(k): bool(v) for k, v in (c.get("on") or {}).items() if k in SECTIONS},
+        "sale_date": c.get("sale_date") if c.get("sale_date") in SALE_DATE_MODES else "confirm",
     }
 
 
@@ -140,6 +142,18 @@ def set_section_on(name: str, on: bool) -> None:
         raise ValueError("Нет такого раздела.")
     c = cfg()
     c["on"][name] = bool(on)
+    _save(c)
+
+
+def sale_date_mode() -> str:
+    return cfg()["sale_date"]
+
+
+def set_sale_date_mode(mode: str) -> None:
+    if mode not in SALE_DATE_MODES:
+        raise ValueError("Выберите: день подтверждения или день команды.")
+    c = cfg()
+    c["sale_date"] = mode
     _save(c)
 
 
@@ -565,7 +579,7 @@ def panel_state() -> dict:
         "sections": {
             "priced": {"on": section_on("priced"), "source": _place_label(sc, sth, stitle)},
             "copy": {"on": copy_on(), "source": _place_label(cc, cth, ctitle)},
-            "sales": {"on": sales_on(),
+            "sales": {"on": sales_on(), "date_mode": sale_date_mode(),
                       "source": _place_label(sales_chat, st.get("thread")) if sales_chat else "не выбрано",
                       "erp": _place_label(erp_chat, et.get("thread")) if erp_chat else "не выбрано"},
             "catalog": {"on": catalog_on()},
