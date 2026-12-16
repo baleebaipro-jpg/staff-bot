@@ -1764,6 +1764,7 @@ def _date_buttons(sid: int, e: dict):
 def _s3_buttons(sid: int):
     import savdo
     import sale3
+    sale3.ensure_date(sid)  # дата по умолчанию — день отправки
     st = sale3.state(sid)
     e = (sale3.get(sid) or {}).get("eplan") or {}
     if not e.get("date_set") and not any(v[0] == "ok" for v in st.values()):
