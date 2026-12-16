@@ -178,7 +178,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         webView.loadHTMLString(html, baseURL: Self.server)
     }
 
-    // MARK: камера (фото товара, QR обмена) — только своему серверу
+    // MARK: камера и микрофон (фото товара, QR обмена, видео-подтверждение прихода в RADI Team) — только своему серверу
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,

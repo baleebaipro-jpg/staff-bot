@@ -951,3 +951,9 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 менеджер (владелец), % баллов (право «Менять бонусы»), ⬇ скачать CSV, 🗑 удалить (владелец; с покупками — скрыть).
 Сервер: `/api/shop/clients` action `bulk` — список заново отбирается тем же поиском / фильтром (`clients`, limit 100000),
 `ids` — только из него; `erp_clients.bulk`. Теги — из BILLZ (только чтение), массово не меняются.
+
+## R-Kassa iPhone: вход в RADI Team → «Пришёл» закрывал приложение
+
+Видео-подтверждение прихода просит микрофон, а в `ios-erp/RKassa/Info.plist` не было `NSMicrophoneUsageDescription` —
+iOS закрывает приложение без описания. Добавлены `NSMicrophoneUsageDescription` и `NSLocationWhenInUseUsageDescription`
+(геолокация при приходе / уходе). Нужна новая сборка «iOS R-Kassa → TestFlight».
