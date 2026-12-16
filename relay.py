@@ -32,14 +32,137 @@ WAIT_SECONDS = 3  # сколько ждать остальные фото аль
 _albums: dict = {}
 
 
-def destinations(target: dict) -> list:
-    """Куда слать: список чатов из "chats" (или старый формат с одним chat_id)."""
+# ================= Настройки из кабинета (панель «📣 Пересылка») =================
+# Хранятся в базе (flag "relay_cfg"): выключенные группы, задержка по Silver/Bronza,
+# свой шаблон (подпись внизу) по каждой группе. Пусто — работает как в RELAY_TARGETS.
+RELAY_CFG_FLAG = "relay_cfg"
+MAX_FOOTER = 500
+MAX_DELAY = 3600
+
+
+def cfg() -> dict:
+    try:
+        c = core.flag_json(RELAY_CFG_FLAG) or {}
+    except Exception:
+        c = {}
+    if not isinstance(c, dict):
+        c = {}
+    return {
+        "off": [str(x) for x in c.get("off", []) if x is not None],
+        "delay": {str(k): v for k, v in (c.get("delay") or {}).items()},
+        "footer": {str(k): v for k, v in (c.get("footer") or {}).items()},
+    }
+
+
+def _save(c: dict) -> None:
+    core.flag_json(RELAY_CFG_FLAG, c)
+
+
+def _all_dests(target: dict) -> list:
+    """Все чаты цели, включая выключенные."""
     chats = target.get("chats") or [target]
     return [c for c in chats if c.get("chat_id")]
 
 
+def destinations(target: dict) -> list:
+    """Куда слать: чаты цели, кроме выключенных в панели."""
+    off = set(cfg()["off"])
+    return [c for c in _all_dests(target) if str(c["chat_id"]) not in off]
+
+
+def delay_for(name: str) -> int:
+    """Задержка цели (Silver / Bronza) в секундах: из панели или из config."""
+    v = cfg()["delay"].get(name)
+    if v is None:
+        return int((TARGETS.get(name) or {}).get("delay_seconds", 0) or 0)
+    return int(v)
+
+
+def footer_for(dest: dict):
+    """Свой шаблон группы из панели или None (тогда берётся шаблон цели)."""
+    text = cfg()["footer"].get(str(dest.get("chat_id")))
+    return text.strip() if text and text.strip() else None
+
+
 def enabled() -> bool:
-    return bool(SOURCE_CHAT_ID) and any(destinations(t) for t in TARGETS.values())
+    return bool(SOURCE_CHAT_ID) and any(_all_dests(t) for t in TARGETS.values())
+
+
+def _known_ids() -> dict:
+    out = {}
+    for name, t in TARGETS.items():
+        for d in _all_dests(t):
+            out[str(d["chat_id"])] = (name, d)
+    return out
+
+
+def panel_state() -> dict:
+    c = cfg()
+    targets = []
+    for name, t in TARGETS.items():
+        default_footer = t.get("footer", "") or ""
+        chats = []
+        for d in _all_dests(t):
+            cid = str(d["chat_id"])
+            override = c["footer"].get(cid)
+            chats.append({
+                "chat_id": cid,
+                "title": d.get("title") or name,
+                "on": cid not in c["off"],
+                "footer": override if override and override.strip() else default_footer,
+                "custom": bool(override and override.strip()),
+                "default_footer": default_footer,
+            })
+        targets.append({
+            "name": name,
+            "delay": delay_for(name),
+            "default_delay": int(t.get("delay_seconds", 0) or 0),
+            "chats": chats,
+        })
+    return {"targets": targets, "enabled": enabled()}
+
+
+def set_chat(chat_id, on: bool) -> None:
+    cid = str(chat_id)
+    if cid not in _known_ids():
+        raise ValueError("Такой группы нет в настройках.")
+    c = cfg()
+    off = set(c["off"])
+    if on:
+        off.discard(cid)
+    else:
+        off.add(cid)
+    c["off"] = sorted(off)
+    _save(c)
+
+
+def set_delay(name: str, seconds) -> None:
+    if name not in TARGETS:
+        raise ValueError("Не та группа (Silver или Bronza).")
+    try:
+        sec = int(seconds)
+    except (TypeError, ValueError):
+        raise ValueError("Задержка — число секунд.")
+    if not 0 <= sec <= MAX_DELAY:
+        raise ValueError(f"Задержка от 0 до {MAX_DELAY} секунд.")
+    c = cfg()
+    c["delay"][name] = sec
+    _save(c)
+
+
+def set_footer(chat_id, text: str) -> None:
+    cid = str(chat_id)
+    if cid not in _known_ids():
+        raise ValueError("Такой группы нет в настройках.")
+    text = (text or "").strip()
+    if len(text) > MAX_FOOTER:
+        raise ValueError(f"Шаблон не длиннее {MAX_FOOTER} знаков.")
+    c = cfg()
+    if text:
+        c["footer"][cid] = text
+    else:
+        c["footer"].pop(cid, None)  # пусто — снова шаблон по умолчанию
+    _save(c)
 
 
 CURRENCY = getattr(config, "RELAY_CURRENCY", "so'm")
@@ -79,7 +202,7 @@ def money(n: int) -> str:
     return f"{n:,}".replace(",", ".") + f" {CURRENCY}"
 
 
-def build_caption(target: str, prices: dict, title: str) -> str:
+def build_caption(target: str, prices: dict, title: str, footer=None) -> str:
     s, b = prices.get("silver"), prices.get("bronza")
     if target == "silver":
         if b and b > s:
@@ -88,7 +211,9 @@ def build_caption(target: str, prices: dict, title: str) -> str:
             price_line = f"{money(s)}✅"
     else:
         price_line = f"{money(b)}✅"
-    parts = [title, price_line, (TARGETS.get(target) or {}).get("footer", "")]
+    if footer is None:  # свой шаблон группы (из панели) или шаблон цели
+        footer = (TARGETS.get(target) or {}).get("footer", "")
+    parts = [title, price_line, footer]
     return "\n\n".join(p.strip() for p in parts if p and p.strip())[:1024]
 
 
@@ -224,10 +349,10 @@ async def _send(album, context):
     sent, scheduled = [], []
     for name in prices:
         target = TARGETS.get(name) or {}
-        caption = build_caption(name, prices, title)
-        delay = target.get("delay_seconds", 0)
+        delay = delay_for(name)
         for dest in destinations(target):
             label = dest.get("title") or name
+            caption = build_caption(name, prices, title, footer_for(dest))
             on_sent = _catalog_link_saver(item_ids.get(name) or [])
             if delay:
                 _later(delay, _deliver_album(dest, label, items, caption, context, on_sent))
@@ -311,7 +436,7 @@ async def _deliver_copy(dest, label, ids, first, context) -> bool:
 
 
 async def _copy(ids, first, context):
-    all_dests = [(t.get("delay_seconds", 0), name, d) for name, t in TARGETS.items() for d in destinations(t)]
+    all_dests = [(delay_for(name), name, d) for name, t in TARGETS.items() for d in destinations(t)]
     all_dests += [(d.get("delay_seconds", 0), "copy", d) for d in COPY_ONLY_CHATS if d.get("chat_id")]
     ok = False
     for delay, name, dest in all_dests:

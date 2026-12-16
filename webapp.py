@@ -29,6 +29,7 @@ import autoreply
 import msgr
 import tgnumbers
 import posts
+import relay
 import projects
 import receipts
 import showcase
@@ -502,6 +503,26 @@ def api_catalog(uid, data):
 @need_user(admin=True)
 def api_catalog_admin(uid, data):
     return jsonify(ok=True, items=showcase.admin_items(), tags=showcase.get_tags())
+
+
+@app.post("/api/relay")
+@need_user(admin=True)
+def api_relay(uid, data):
+    """Панель «📣 Пересылка»: группы вкл/выкл, задержка Silver/Bronza, шаблон по группе.
+    action: chat (chat_id, on) · delay (name, seconds) · footer (chat_id, text) · иначе — только список."""
+    act = data.get("action")
+    msg = "Сохранено ✅"
+    try:
+        if act == "chat":
+            relay.set_chat(data.get("chat_id"), bool(data.get("on")))
+            msg = "Группа включена ✅" if data.get("on") else "Группа выключена — сюда пересылки не идут"
+        elif act == "delay":
+            relay.set_delay(data.get("name"), data.get("seconds"))
+        elif act == "footer":
+            relay.set_footer(data.get("chat_id"), data.get("text") or "")
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True, msg=msg, **relay.panel_state())
 
 
 @app.post("/api/catalog_tags")
@@ -3925,6 +3946,11 @@ PAGE = r"""<!doctype html>
       <div style="min-width:0"><b data-sx="posting_title"></b><div class="f-sub" data-sx="posting_sub"></div></div>
       <div class="f-arrow">›</div>
     </button>
+    <button class="card folder hidden" id="go-relay-me">
+      <div class="f-ic">📣</div>
+      <div style="min-width:0"><b>ПЕРЕСЫЛКА · группы фото</b><div class="f-sub">вкл / выкл · задержка · шаблоны</div></div>
+      <div class="f-arrow">›</div>
+    </button>
     <button class="card folder hidden" id="go-catalog-me">
       <div class="f-ic">📚</div>
       <div style="min-width:0"><b>КАТАЛОГ · KATALOG</b><div class="f-sub">Silver · Bronza · фото с ценами</div></div>
@@ -4382,6 +4408,14 @@ PAGE = r"""<!doctype html>
       <div id="cadm-tags"></div>
       <button class="btn btn-soft" id="cadm-add" style="width:100%;margin-top:6px"></button>
       <button class="btn btn-main" id="cadm-save" style="width:100%;margin-top:8px"></button></div>
+  </div>
+
+  <!-- ПЕРЕСЫЛКА ФОТО (только руководитель): группы, задержка, шаблоны -->
+  <div id="view-relay" class="hidden">
+    <div class="card"><h3>📣 Пересылка фото</h3>
+      <div class="hint" style="margin-bottom:10px">Альбомы фотографа с ценами уходят в эти группы. Выключатель — временно не слать в группу. Задержка — через сколько секунд после отправки. Шаблон — подпись внизу поста только для этой группы (пусто — шаблон по умолчанию).</div>
+      <div id="rl-list"></div>
+    </div>
   </div>
 
   <!-- КВИТАНЦИИ О ДОСТАВКЕ (клиент — свои; сотрудник — добавить и последние) -->
@@ -4957,6 +4991,50 @@ $("cadm-save").onclick = async () => {
 };
 $("cl-catalog").onclick = () => show("catalog");
 $("go-catalog-me").onclick = () => show("catalog-admin");
+$("go-relay-me").onclick = () => show("relay");
+
+// ===== Пересылка фото (панель руководителя) =====
+async function loadRelay(msg) {
+  let r; try { r = await api("/api/relay", {}); } catch (e) { toast(e.message); return; }
+  renderRelay(r, msg);
+}
+function renderRelay(r, msg) {
+  const box = $("rl-list");
+  if (!r.targets || !r.targets.length) { box.innerHTML = `<div class="empty">Группы не настроены</div>`; return; }
+  box.innerHTML = (r.enabled ? "" : `<div class="hint" style="color:#c0392b;margin-bottom:8px">Пересылка выключена в настройках сервера (нет источника).</div>`) +
+    r.targets.map(t => `<div class="card" style="margin:10px 0 0">
+      <b style="font-size:15px">${t.name === "silver" ? "🥈 Silver" : "🥉 Bronza"}</b>
+      <div class="hint" style="font-size:12px;margin:6px 0">Задержка, сек (0 — сразу)</div>
+      <div style="display:flex;gap:8px"><input type="number" min="0" max="3600" value="${t.delay}" data-delay="${t.name}" style="flex:1">
+        <button class="btn btn-soft" data-save-delay="${t.name}">Сохранить</button></div>
+      ${t.chats.map(c => `<div style="border-top:1px solid var(--line,#eee);margin-top:12px;padding-top:10px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <b style="font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(c.title)}</b>
+          <button class="btn ${c.on ? "btn-main" : "btn-soft"}" data-chat="${esc(c.chat_id)}" data-on="${c.on ? 0 : 1}">${c.on ? "✅ Вкл" : "⏸ Выкл"}</button>
+        </div>
+        <div class="hint" style="font-size:12px;margin:8px 0 4px">Шаблон внизу поста${c.custom ? " · свой" : " · по умолчанию"}</div>
+        <textarea rows="4" style="width:100%" data-ft="${esc(c.chat_id)}" maxlength="500">${esc(c.footer)}</textarea>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <button class="btn btn-main" style="flex:1" data-save-ft="${esc(c.chat_id)}">Сохранить шаблон</button>
+          ${c.custom ? `<button class="btn btn-soft" data-reset-ft="${esc(c.chat_id)}">По умолчанию</button>` : ""}
+        </div></div>`).join("")}
+    </div>`).join("");
+  box.querySelectorAll("[data-chat]").forEach(b => b.onclick = () => relayAct({action: "chat", chat_id: b.dataset.chat, on: b.dataset.on === "1"}));
+  box.querySelectorAll("[data-save-delay]").forEach(b => b.onclick = () => {
+    const inp = box.querySelector(`[data-delay="${b.dataset.saveDelay}"]`);
+    relayAct({action: "delay", name: b.dataset.saveDelay, seconds: inp.value});
+  });
+  box.querySelectorAll("[data-save-ft]").forEach(b => b.onclick = () => {
+    const ta = box.querySelector(`[data-ft="${b.dataset.saveFt}"]`);
+    relayAct({action: "footer", chat_id: b.dataset.saveFt, text: ta.value});
+  });
+  box.querySelectorAll("[data-reset-ft]").forEach(b => b.onclick = () => relayAct({action: "footer", chat_id: b.dataset.resetFt, text: ""}));
+  if (msg) toast(msg);
+}
+async function relayAct(body) {
+  try { const r = await api("/api/relay", body); renderRelay(r, r.msg); }
+  catch (e) { toast(e.message); loadRelay(); }
+}
 
 const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "invest-admin": "team", clients: "team", staff: "team", shop: "team", emp: "staff", ccard: "clients",
                   projects: "team", project: "projects", posting: "team", earn: "me", "earn-admin": "team", msgr: "team", appsec: "team"};  // страница → куда ведёт «назад»
@@ -4979,12 +5057,13 @@ function show(v, refresh = false) {
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
   teamRender(v);
-  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
+  ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item", "relay"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
   $("seg").classList.toggle("hidden", !(data && data.is_admin && data.is_employee) || v in SUBPAGES);
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "catalog") { if (window.KATALOG_ONLY) delete SUBPAGES.catalog; else SUBPAGES.catalog = data.is_client ? "client" : "me"; cgLabels(); loadCatalog(); }
   if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
+  if (v === "relay") { SUBPAGES.relay = "me"; loadRelay(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
@@ -6630,6 +6709,7 @@ async function load(fresh = false, cached = null) {
     SUBPAGES.invest = data.is_employee ? "me" : "team";
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     $("go-catalog-me").classList.toggle("hidden", !data.is_admin);
+    $("go-relay-me").classList.toggle("hidden", !data.is_admin);
     SUBPAGES.posting = data.is_admin ? "team" : "me";
     if (!data.is_employee && view === "me") view = "team";
     if (ERP_APP && !data.shop_access) { show("shop"); $("view-shop").classList.add("hidden"); $("shop-nav").classList.add("hidden");
