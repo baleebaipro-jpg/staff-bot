@@ -87,6 +87,8 @@
   Кнопка под постом: `t.me/<бот>?start=channel`.
   Без покупок в кабинете — окно `chNoBuy` (и в `erp_testbot.py`) с «✍️ Menejerga yozish»: `managers.client_contact` — менеджер
   из RADI ERP / кабинета, иначе общий `config.CLIENT_DEFAULT_MANAGER` (Omina Sadikova).
+- **«💰 Кэшбэк N%»** в кабинете из ERP (`erp_testbot.me_data` → `cashback`, плашка `.xcb` справа от статуса в шапке): личный % клиента
+  в XUPING — `shop_client_co.loyalty_pct` (company 1), пусто — общий `shop.settings()["loyalty_pct"]`; 0 — плашки нет.
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).
