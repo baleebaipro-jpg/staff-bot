@@ -1144,7 +1144,8 @@ def api_shop_state(uid, data):
     owner_view = me["role"] == "owner" or "settings" in me["perms"]
     source = "billz" if data.get("source") == "billz" and owner_view else "erp"
     args = (data.get("from") or None, data.get("to") or None)
-    erp_rows = shop.sales_list(uid, *args, q=data.get("q") or "", point_id=data.get("point_id") or None)
+    # все продажи периода (без «последних 300»): иначе у продавца на главной терялись ранние продажи длинного периода
+    erp_rows = shop.sales_list(uid, *args, q=data.get("q") or "", point_id=data.get("point_id") or None, limit=100000)
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
     co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
@@ -1167,7 +1168,7 @@ def api_shop_state(uid, data):
         n = max(1, (d1 - d0).days + 1)
         pa = ((d0 - _td(days=n)).isoformat(), (d0 - _td(days=1)).isoformat())
         prow = (shop.billz_sales_list(*pa, point_id=data.get("point_id") or None) if source == "billz"
-                else shop.sales_list(uid, *pa, point_id=data.get("point_id") or None))
+                else shop.sales_list(uid, *pa, point_id=data.get("point_id") or None, limit=100000))
         ps = shop.summary(prow)
         res["prev"] = {"total": ps["total"], "count": ps["count"], "avg": ps["avg"], "from": pa[0], "to": pa[1]}
     except Exception:
@@ -8249,6 +8250,7 @@ const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-shee
   });
 })();
 async function loadShop(quiet) {
+  txShowN = 300;
   const my = ++shopSeq;
   let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
   catch (e) { if (!quiet) $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
@@ -9522,18 +9524,21 @@ function txSummary(list) {
     <div class="card"><div class="ts-h">Баллы клиентов</div><div class="ts-v">${earn - spent < 0 ? "−" : "+"}${sm(Math.abs(earn - spent))} UZS</div>
       <div class="ts-g"><div>Начислено<b>${sm(earn)} UZS</b></div><div>Потрачено<b>${sm(spent)} UZS</b></div>${frz ? `<div>❄︎ Заморожено<b>${sm(frz)} UZS</b></div>` : ""}</div></div></div>`;
 }
+let txShowN = 300;  // транзакции: сколько карточек показано (суммы — по всем)
 function shopList() {
   $("sh-title").textContent = "Транзакции";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = shopS.summary.count; head.onclick = null;
-  const groups = {}, LIST = txFiltered(shopS.sales);
+  const groups = {}, LIST = txFiltered(shopS.sales), dayAll = {};
   head.textContent = LIST.length;
-  LIST.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
+  LIST.forEach(x => { (dayAll[x.date] = dayAll[x.date] || []).push(x); });  // итог дня — по всем продажам дня
+  LIST.slice(0, txShowN).forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });  // карточек — по 300
   $("shop-body").innerHTML = sourceSwitch("ts") + txBar()
     + pointChips("tp") + (Object.keys(groups).length ? (isDesk() ? `<div class="tx-wrap"><div>` : "")
-      + Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</span></div>
-        ${list.map(txCard).join("")}`).join("") + (isDesk() ? `</div>${txSummary(LIST)}</div>` : "")
+      + Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${dayAll[d].length} · ${sm(dayAll[d].reduce((a, x) => a + txNet(x), 0))} UZS</span></div>
+        ${list.map(txCard).join("")}`).join("") + (LIST.length > txShowN ? `<button class="btn btn-soft" style="width:100%;margin:6px 0 14px" id="tx-more">Показать ещё (${LIST.length - txShowN})</button>` : "") + (isDesk() ? `</div>${txSummary(LIST)}</div>` : "")
     : `<div class="card empty">${txFOn() && shopS.sales.length ? "По фильтрам ничего не найдено — нажмите «Сбросить»" : shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + (isDesk() ? "" : dateBar());
   bindPointChips("tp"); if ($("sd-range")) bindDateBar(); bindSourceSwitch("ts"); bindTxBar(LIST);
+  if ($("tx-more")) $("tx-more").onclick = () => { const y = window.scrollY; txShowN += 300; shopList(); window.scrollTo(0, y); };
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = e => {
     if (e.target.closest(".tot")) return;
