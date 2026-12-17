@@ -922,6 +922,12 @@ def set_pct(uid: int, cid: int, value):
         d = shop.settings()["loyalty_pct"]
         f = lambda x: f"{x:g}%" if x is not None else f"как у всех ({d:g}%)"
         _blog(c, int(cid), "pct", f"Процент баллов: {f(old[0])} → {f(v)}", None, uid)
+        if shop.company() == 1:  # XUPING: кэшбэк вырос — сообщить клиенту в XUPING Bonus
+            try:
+                import erp_testbot
+                erp_testbot.notify_cashback_up(c, int(cid), old[0], v)
+            except Exception:
+                logging.exception("XUPING Bonus: сообщение о кэшбэке")
     return True, "✅ Процент сохранён"
 
 

@@ -115,6 +115,38 @@ def frozen(cid: int, co: int) -> list:
     return shop.frozen_bonuses(cid, co)
 
 
+def notify_cashback_up(c, cid: int, old, new) -> int:
+    """XUPING Bonus: личный % кэшбэка клиента (компания XUPING) стал выше — сообщение клиенту в бот с кнопкой кабинета.
+    old / new — личный % до и после (None — общий из настроек). Только при повышении. Возвращает, скольким отправлено."""
+    import shop
+    d = float(shop.settings().get("loyalty_pct") or 0)
+    o = d if old is None else float(old)
+    n = d if new is None else float(new)
+    if n <= o:
+        return 0
+    r = c.execute("SELECT phone, phone2, bot_uid FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+    if not r:
+        return 0
+    uids = set()
+    if r["bot_uid"]:
+        uids.add(int(r["bot_uid"]))
+    for p in (r["phone"], r["phone2"]):
+        t = shop._tail(p) if p else ""
+        if len(t) >= 9:
+            uids.update(int(x[0]) for x in c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + t,)))
+    fmt = lambda x: f"{x:g}".replace(".", ",")
+    sent = 0
+    for uid in uids:
+        cl = c.execute("SELECT lang, step FROM clients WHERE user_id=?", (uid,)).fetchone()
+        if not cl or cl["step"] != "done":
+            continue  # не зарегистрирован в XUPING Bonus
+        import i18n
+        c.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, 'client_cab', 'client')",
+                  (uid, i18n.t(cl["lang"], "cashback_up", old=fmt(o), new=fmt(n))))
+        sent += 1
+    return sent
+
+
 def trial_client(uid: int):
     """XUPING Bonus «пробно из ERP»: клиент ERP с включённой галочкой — по номеру из бота (или привязке bot_uid)."""
     import shop
