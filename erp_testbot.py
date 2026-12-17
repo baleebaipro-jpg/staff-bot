@@ -726,6 +726,17 @@ def me_data(uid: int, main: bool = False) -> dict:
         if tk == "bronza" and getattr(config, "SILVER_UPGRADE_URL", ""):  # «🥈 Стать Silver» — как в старом кабинете XUPING Bonus
             res["upgrade"] = "" if getattr(config, "SILVER_UPGRADE_SOON", False) else config.SILVER_UPGRADE_URL
             res["upgrade_soon"] = bool(getattr(config, "SILVER_UPGRADE_SOON", False))
+    if cl and main:  # «💰 Кэшбэк N%»: личный % клиента в XUPING (shop_client_co.loyalty_pct), пусто — общий из настроек ERP
+        try:
+            import shop
+            with core.db() as c:
+                m = shop.member(c, cid, co) or {}
+            pct = m.get("loyalty_pct")
+            if pct is None:
+                pct = shop.settings().get("loyalty_pct")
+            res["cashback"] = round(float(pct), 1) if pct is not None and float(pct) > 0 else 0
+        except Exception:
+            logging.exception("XUPING Bonus: кэшбэк %s", cid)
     mid = cl["manager_id"] if cl and "manager_id" in cl.keys() else None
     if mid and (core.employee(mid) or core.is_admin(mid)):  # «👤 Ваш менеджер» — из RADI ERP (карточка клиента)
         import managers
@@ -869,6 +880,10 @@ html.xp .tb{position:absolute;right:-2px;bottom:-2px;width:36px;height:36px;bord
 html.xp .hi{color:var(--sub);font-weight:500}html.xp .nm{font-weight:700}
 html.xp .ph{color:var(--sub)}html.xp .bd{color:var(--sub)}html.xp .bd svg{stroke:var(--acc)}
 html.xp .tier{display:inline-flex;gap:6px;padding:5px 14px;font-size:14px;font-weight:700;color:#1a1306;margin:6px 0 4px}
+html.xp .xcb{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;vertical-align:middle;
+ background:linear-gradient(135deg,rgba(255,214,120,.28),rgba(255,170,60,.18));border:1px solid rgba(255,214,120,.6);
+ color:#ffe2a0;font-size:13px;font-weight:800;letter-spacing:.02em;text-transform:none}
+html.xp .xtrow{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:6px 0 4px}html.xp .xtrow .tier{margin:0;padding:5px 11px}html.xp .xtrow .xcb{white-space:nowrap;padding:4px 9px;font-size:12.5px}
 html.xp .tier.t-bronza{background:linear-gradient(90deg,#f0b27a,#b26a32);color:#1a1306}
 html.xp .tier.t-silver{background:linear-gradient(90deg,#fff,#a9b3c2);color:#1a1306}
 html.xp .tier.t-gold{background:linear-gradient(90deg,#fff0a8,#e0a21c);color:#1a1306}
@@ -1194,7 +1209,7 @@ function render() {
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
    <div class="hdr"><div class="ava ${XP && D.tier ? D.tier.key : ""}">${XP ? xpAva() : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
-    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}
+    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
    ${XP ? silverUp(t) : slider(t)}
