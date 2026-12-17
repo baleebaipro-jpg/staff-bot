@@ -325,6 +325,22 @@ def api_msgr_client(dev, data):
     return jsonify(ok=True, **msgr.card(int(data.get("tg_id") or 0), str(data.get("phone") or "")))
 
 
+@app.post("/api/msgr/erp_client")
+@need_device
+def api_msgr_erp_client(dev, data):
+    """💎 Карточка клиента из RADI ERP (приложение RADI Chat на iPhone)."""
+    tg = int(data.get("tg_id") or 0)
+    if data.get("link_phone") is not None:
+        msgr.erp_link(tg, str(data.get("link_phone") or ""), dev)
+    return jsonify(ok=True, **msgr.erp_card(tg, str(data.get("phone") or "")))
+
+
+@app.post("/api/msgr/erp_search")
+@need_device
+def api_msgr_erp_search(dev, data):
+    return jsonify(ok=True, items=msgr.erp_search(str(data.get("q") or "")))
+
+
 @app.post("/api/msgr/search")
 @need_device
 def api_msgr_search(dev, data):

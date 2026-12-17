@@ -48,6 +48,7 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_codes(code TEXT PRIMARY KEY, name TEXT, created_by INTEGER, expires REAL);
             CREATE TABLE IF NOT EXISTS msgr_links(tg_id INTEGER PRIMARY KEY, billz_id TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_kv(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_assign(peer INTEGER PRIMARY KEY, staff_uid INTEGER, at TEXT, how TEXT);
             CREATE TABLE IF NOT EXISTS msgr_groups(peer INTEGER PRIMARY KEY, title TEXT, kind TEXT, seen TEXT);
             CREATE TABLE IF NOT EXISTS msgr_staff(staff_uid INTEGER PRIMARY KEY, perms TEXT, see_others INTEGER DEFAULT 0);
@@ -596,6 +597,73 @@ def link(tg_id: int, billz_id: str, dev: dict) -> None:
                       (tg_id, billz_id, dev_name(dev), _now()))
         else:
             c.execute("DELETE FROM msgr_links WHERE tg_id=?", (tg_id,))
+
+
+# ---------- 💎 карточка клиента RADI ERP (приложение RADI Chat на iPhone) ----------
+
+def _erp_phone(tg_id: int, phone: str = "") -> str:
+    """Номер клиента для RADI ERP: ручная привязка → номер из Telegram → номер из бота XUPING Bonus."""
+    with core.db() as c:
+        r = c.execute("SELECT phone FROM msgr_erp_links WHERE tg_id=?", (int(tg_id or 0),)).fetchone()
+        if r and r["phone"]:
+            return r["phone"]
+        if len(_tail(phone)) == 9:
+            return phone
+        bot = c.execute("SELECT phone FROM clients WHERE user_id=?", (int(tg_id or 0),)).fetchone()
+    return (bot["phone"] if bot and bot["phone"] else "") or ""
+
+
+def erp_card(tg_id: int, phone: str = "") -> dict:
+    """Карточка клиента из RADI ERP: по каждой компании, где он есть, — баллы, замороженные бонусы, долг, покупки."""
+    import shop
+    notes = []
+    with core.db() as c:
+        for r in c.execute("SELECT uid, text, at FROM crm_notes WHERE chat_id=? ORDER BY id DESC LIMIT 20", (int(tg_id or 0),)):
+            notes.append({"text": r["text"], "who": core.name(r["uid"]), "at": (r["at"] or "")[:16]})
+    ph = _erp_phone(tg_id, phone)
+    tail = _tail(ph)
+    row = None
+    if tail:
+        with core.db() as c:
+            row = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ? OR phone2 LIKE ? LIMIT 1",
+                            ("%" + tail, "%" + tail)).fetchone()
+    if not row:
+        return {"found": False, "notes": notes, "phone": ph}
+    with core.db() as c:
+        cos = [r[0] for r in c.execute("SELECT company_id FROM shop_client_co WHERE client_id=? ORDER BY company_id", (row["id"],))]
+        titles = {r["id"]: r["title"] for r in c.execute("SELECT id, title FROM shop_companies")}
+    parts = []
+    for co in cos or [1]:
+        with shop.company_ctx(co):
+            f = shop.find_client(row["phone"])
+            with core.db() as c:
+                s = c.execute("SELECT COUNT(*), COALESCE(SUM(amount - COALESCE(discount, 0)), 0), MIN(created_at), MAX(created_at) "
+                              "FROM shop_sales WHERE client_id=? AND company_id=? AND status='ok'", (row["id"], co)).fetchone()
+        debt = f.get("debt") or {}
+        ln = f.get("last_note") or {}
+        parts.append({"company": titles.get(co, ""), "tier": (f.get("tier_erp") or {}).get("title") or f.get("tier") or "",
+                      "points": f.get("points") or 0, "frozen": f.get("frozen") or 0, "frozen_until": f.get("frozen_until") or "",
+                      "debt": debt.get("left") or 0, "debt_due": debt.get("due") or "", "overdue_days": debt.get("overdue_days") or 0,
+                      "visits": s[0] or 0, "purchases": round(s[1] or 0, 2),
+                      "first_tx": (s[2] or "")[:10], "last_tx": (s[3] or "")[:10],
+                      "last_note": (ln.get("text") or "") + (f" · {ln.get('by')}" if ln.get("by") else "")})
+    return {"found": True, "client_id": row["id"], "name": row["name"] or "Без имени", "phone": shop._phone(row["phone"]),
+            "birth": row["birth"] or "", "note": row["note"] or "", "companies": parts, "notes": notes}
+
+
+def erp_search(q: str) -> list:
+    import shop
+    return [{"phone": x["phone"], "name": x.get("name") or "Без имени", "points": x.get("points") or 0,
+             "erp": "erp" in (x.get("src") or [])} for x in shop.search_clients(q, 20)]
+
+
+def erp_link(tg_id: int, phone: str, dev: dict) -> None:
+    with core.db() as c:
+        if len(_tail(phone)) == 9:
+            c.execute("INSERT OR REPLACE INTO msgr_erp_links(tg_id, phone, by_device, at) VALUES(?, ?, ?, ?)",
+                      (int(tg_id), str(phone)[:30], dev_name(dev), _now()))
+        else:
+            c.execute("DELETE FROM msgr_erp_links WHERE tg_id=?", (int(tg_id),))
 
 
 # ---------- журнал нарушений ----------
