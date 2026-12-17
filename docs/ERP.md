@@ -957,3 +957,10 @@ API: `/api/shop/billz_import` (status / download / set_shop / apply / undo / rem
 Видео-подтверждение прихода просит микрофон, а в `ios-erp/RKassa/Info.plist` не было `NSMicrophoneUsageDescription` —
 iOS закрывает приложение без описания. Добавлены `NSMicrophoneUsageDescription` и `NSLocationWhenInUseUsageDescription`
 (геолокация при приходе / уходе). Нужна новая сборка «iOS R-Kassa → TestFlight».
+
+## Главная и продажи — все продажи периода (без «последних 300»)
+
+`/api/shop/state` брал `shop.sales_list` с `limit=300` по всей компании, а потом отбирал продавца / магазин — у продавца на
+главной терялись ранние продажи длинного периода (Омина: главная 50 / 140 463 000, отчёт 60 / 168 350 000). Теперь
+`limit=100000` (и для прошлого периода). «Все продажи»: карточек — по 300 («Показать ещё», `txShowN`), итоги дня и
+правая панель — по всем.
