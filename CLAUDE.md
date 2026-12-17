@@ -89,6 +89,8 @@
   из RADI ERP / кабинета, иначе общий `config.CLIENT_DEFAULT_MANAGER` (Omina Sadikova).
 - **«💰 Кэшбэк N%»** в кабинете из ERP (`erp_testbot.me_data` → `cashback`, плашка `.xcb` справа от статуса в шапке): личный % клиента
   в XUPING — `shop_client_co.loyalty_pct` (company 1), пусто — общий `shop.settings()["loyalty_pct"]`; 0 — плашки нет.
+  Личный % вырос (RADI ERP → карточка клиента, `erp_clients.set_pct`, только XUPING) — клиенту в XUPING Bonus «🎉 Кэшбэк вырос: 2% → 5%»
+  с кнопкой кабинета (`erp_testbot.notify_cashback_up`, outbox markup `client_cab`). Понижение и смена общего % — без сообщения.
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).

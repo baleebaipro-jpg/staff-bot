@@ -251,6 +251,11 @@ T = {
         "en": "📰 No news yet — stay tuned!",
     },
     "news_title": {"uz": "📰 Yangiliklar", "ru": "📰 Новости", "en": "📰 News"},
+    "cashback_up": {
+        "uz": "🎉 Keshbekingiz oshdi: {old}% → {new}%!\nEndi har bir xaridingizdan {new}% ballar bilan qaytadi 💰",
+        "ru": "🎉 Ваш кэшбэк вырос: {old}% → {new}%!\nТеперь с каждой покупки вам возвращается {new}% баллами 💰",
+        "en": "🎉 Your cashback went up: {old}% → {new}%!\nNow {new}% of every purchase comes back to you as points 💰",
+    },
     "tier_changed": {
         "uz": "🎉 Sizning yangi statusingiz: {tier}",
         "ru": "🎉 Ваш статус клиента: {tier}",
