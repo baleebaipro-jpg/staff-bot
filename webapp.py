@@ -422,7 +422,8 @@ def api_msgr_admin(uid, data):
         msgr.assign(int(data.get("peer") or 0), int(data.get("staff_uid") or 0))
         msg = "✅ Назначено" if data.get("staff_uid") else "Чат снова свободный"
     if a == "staff":
-        msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")))
+        msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")),
+                        data.get("contacts_mode"))
         msg = "✅ Доступы сотрудника сохранены"
     s = msgr.settings()
     fcount = msgr.funnels_count()
@@ -431,8 +432,8 @@ def api_msgr_admin(uid, data):
                    funnels=msgr.funnels(), stages=msgr.stages_all(),
                    whitelist="\n".join(s["whitelist"]), keepalive=s["keepalive"], violations=msgr.violations(50),
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
-                   assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action")},
-                   assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS,
+                   assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action", "contacts_mode")},
+                   assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS, contacts_modes=msgr.CONTACTS_MODES,
                    chats=msgr.chats_admin(str(data.get("q") or "")), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled())
 
@@ -4591,6 +4592,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <div style="display:flex;align-items:center;gap:10px;padding:8px 0">
         <span style="flex:1">👀 Свободные чаты видны всем<div class="hint" style="font-size:12px">выключено — свободных видит только руководитель</div></span>
         <label class="sw"><input type="checkbox" id="ms-unass"><span></span></label></div>
+      <div style="padding:6px 0"><span>📇 Контакты и поиск у менеджера</span>
+        <select id="ms-contacts" style="width:100%;margin-top:6px"></select></div>
       <div style="display:flex;align-items:center;gap:8px;padding:6px 0;flex-wrap:wrap">
         <span style="flex:1;min-width:150px">⏱ Нет ответа клиенту, мин<div class="hint" style="font-size:12px">0 — не следить</div></span>
         <input id="ms-tmin" type="number" min="0" max="1440" style="width:80px">
@@ -11590,21 +11593,27 @@ function msgrRender(r) {
   $("ms-mode").innerHTML = Object.entries(r.assign_modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
   $("ms-mode").value = r.assign.assign_mode;
   $("ms-unass").checked = !!r.assign.unassigned_visible;
+  const CM = r.contacts_modes || {};
+  $("ms-contacts").innerHTML = Object.entries(CM).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
+  $("ms-contacts").value = r.assign.contacts_mode || "mine";
   $("ms-tmin").value = r.assign.timeout_min || 0;
   $("ms-tact").innerHTML = Object.entries(r.timeout_actions).map(([k, t]) => `<option value="${k}">затем: ${esc(t)}</option>`).join("");
   $("ms-tact").value = r.assign.timeout_action;
   const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)"];
   $("ms-staff-list").innerHTML = r.staff.map(x => `<details style="padding:8px 0;border-bottom:1px solid var(--line)">
-      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">🔑 воронок: ${x.funnels || 0}${x.custom ? " · свои доступы" : ""}${x.see_others ? " · видит чужие" : ""}</span></summary>
+      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">🔑 воронок: ${x.funnels || 0}${x.custom ? " · свои доступы" : ""}${x.see_others ? " · видит чужие" : ""}${x.contacts_own ? " · контакты: " + esc(CM[x.contacts_own] || "") : ""}</span></summary>
       <div style="padding:6px 0">${Object.entries(r.perm_titles).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0">
         <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-sp="${x.uid}" data-k="${k}" ${x.perms[k] ? "checked" : ""}><span></span></label></div>`).join("")}
         <select data-see="${x.uid}" style="width:100%;margin:6px 0">${SEE.map((t, i) => `<option value="${i}" ${x.see_others === i ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="hint" style="font-size:12px">📇 Контакты и поиск</div>
+        <select data-cm="${x.uid}" style="width:100%;margin:4px 0 6px"><option value="">как у всех (${esc(CM[r.assign.contacts_mode] || "")})</option>${Object.entries(CM).map(([k, t]) => `<option value="${k}" ${x.contacts_own === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
         <div style="display:flex;gap:8px"><button class="btn btn-main" data-sp-save="${x.uid}" style="flex:1">💾 Сохранить</button>
         <button class="btn btn-soft" data-sp-reset="${x.uid}" style="flex:1">↩️ Как у всех</button></div></div></details>`).join("");
   document.querySelectorAll("[data-sp-save]").forEach(b => b.onclick = () => {
     const uid = b.dataset.spSave, perms = {};
     document.querySelectorAll(`[data-sp="${uid}"]`).forEach(i => perms[i.dataset.k] = i.checked);
-    msgrApi({action: "staff", staff_uid: Number(uid), perms, see_others: Number(document.querySelector(`[data-see="${uid}"]`).value)});
+    msgrApi({action: "staff", staff_uid: Number(uid), perms, see_others: Number(document.querySelector(`[data-see="${uid}"]`).value),
+             contacts_mode: document.querySelector(`[data-cm="${uid}"]`).value});
   });
   document.querySelectorAll("[data-sp-reset]").forEach(b => b.onclick = () =>
     msgrApi({action: "staff", staff_uid: Number(b.dataset.spReset), reset: true,
@@ -11714,7 +11723,7 @@ $("ms-owner-save").onclick = () => {
 $("ms-save").onclick = () => {
   const perms = {}; document.querySelectorAll("[data-ms-perm]").forEach(i => perms[i.dataset.msPerm] = i.checked);
   msgrApi({action: "save", perms, whitelist: $("ms-wl").value, keepalive: $("ms-keep").checked,
-           assign: {assign_mode: $("ms-mode").value, unassigned_visible: $("ms-unass").checked,
+           assign: {assign_mode: $("ms-mode").value, unassigned_visible: $("ms-unass").checked, contacts_mode: $("ms-contacts").value,
                     timeout_min: Number($("ms-tmin").value) || 0, timeout_action: $("ms-tact").value}});
 };
 let msQTimer = null;

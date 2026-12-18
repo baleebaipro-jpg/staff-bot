@@ -27,7 +27,8 @@ PERMS = {  # ключ → подпись в кабинете (порядок = �
     "stories": "📖 Смотреть сторис",
     "archive": "🗄 Папка «Архив»",
     "delete_chats": "🗑 Удалять чаты целиком",
-    "others_contacts": "👀 Видеть контакты других менеджеров (контакты и поиск)",
+    "move_stage": "🔀 Переносить клиента с этапа на этап (и в другую воронку)",
+    "switch_funnel": "🗂 Переключать воронку (вверху «Новые ▾»)",
     "settings": "⚙️ Вкладка «Настройки» (профиль, добавить аккаунт)",
 }
 ASSIGN_MODES = {
@@ -35,13 +36,16 @@ ASSIGN_MODES = {
     "round": "Раздаёт бот по очереди (кто на смене)",
     "manual": "Назначает руководитель",
 }
+PERMS_ON = {"move_stage", "switch_funnel"}        # эти по умолчанию разрешены
+CONTACTS_MODES = {"mine": "Только назначенные ему", "none": "Никто", "all": "Все"}
 TIMEOUT_ACTIONS = {"keep": "остаётся у менеджера", "queue": "уходит в общие «Новые»", "notify": "уведомление руководителю"}
 FUNNELS = ["Новые", "Повторные", "Постоянные"]   # воронки — категории клиента (фиксированные)
 FUNNEL_COUNT = len(FUNNELS)
 STAGE_MAX = 10                                     # этапов в каждой воронке — до 10, задаёт руководитель
 STAGES_DEFAULT = ["Новый"]                         # по умолчанию один этап
-DEFAULTS = {"perms": {k: False for k in PERMS}, "whitelist": [], "keepalive": True,
-            "assign_mode": "first", "unassigned_visible": True, "timeout_min": 0, "timeout_action": "keep"}
+DEFAULTS = {"perms": {k: k in PERMS_ON for k in PERMS}, "whitelist": [], "keepalive": True,
+            "assign_mode": "first", "unassigned_visible": True, "timeout_min": 0, "timeout_action": "keep",
+            "contacts_mode": "mine"}
 
 
 def init() -> None:
@@ -67,9 +71,9 @@ def init() -> None:
                 PRIMARY KEY(staff_uid, peer));
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
-                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage")):
+                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
-                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col == 'funnels' else 'INTEGER'}")
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col in ('funnels', 'contacts_mode') else 'INTEGER'}")
 
 
 def staff() -> list:
@@ -105,6 +109,7 @@ def settings() -> dict:
     out["unassigned_visible"] = bool(s.get("unassigned_visible", True))
     out["timeout_min"] = max(0, min(1440, int(s.get("timeout_min") or 0)))
     out["timeout_action"] = s.get("timeout_action") if s.get("timeout_action") in TIMEOUT_ACTIONS else "keep"
+    out["contacts_mode"] = s.get("contacts_mode") if s.get("contacts_mode") in CONTACTS_MODES else "mine"
     return out
 
 
@@ -119,7 +124,7 @@ def save_settings(perms: dict = None, whitelist=None, keepalive=None, assign: di
     if keepalive is not None:
         s["keepalive"] = bool(keepalive)
     for k, v in (assign or {}).items():
-        if k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action"):
+        if k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action", "contacts_mode"):
             s[k] = v
     with core.db() as c:
         c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES('settings', ?)", (json.dumps(s, ensure_ascii=False),))
@@ -398,6 +403,8 @@ def set_chat_funnel(dev: dict, peer: int, funnel: int) -> dict:
     me = (dev or {}).get("staff_uid") or 0
     if not me:
         return {"ok": False, "error": "Нет сотрудника."}
+    if not staff_perms(me)["perms"].get("move_stage"):
+        return {"ok": False, "error": "Переносить клиентов запрещено руководителем."}
     peer = int(peer or 0)
     _set_chat(me, peer, funnel, 1)
     return {"ok": True, "funnel": _clamp_funnel(funnel)}
@@ -408,6 +415,8 @@ def set_chat_stage(dev: dict, peer: int, stage: int) -> dict:
     me = (dev or {}).get("staff_uid") or 0
     if not me:
         return {"ok": False, "error": "Нет сотрудника."}
+    if not staff_perms(me)["perms"].get("move_stage"):
+        return {"ok": False, "error": "Переносить клиентов запрещено руководителем."}
     peer = int(peer or 0)
     cur = chat_funnels(me).get(str(peer), 1)
     _set_chat(me, peer, cur, stage)
@@ -725,25 +734,32 @@ def deleted(chat_id: int, limit: int = 100) -> list:
 
 def staff_perms(staff_uid: int) -> dict:
     """Доступы сотрудника: свои (если заданы) поверх общих «по умолчанию»; see_others: 0 — не видит чужие, 1 — только чтение."""
-    base = settings()["perms"]
+    s = settings()
+    base = s["perms"]
     with core.db() as c:
         r = c.execute("SELECT * FROM msgr_staff WHERE staff_uid=?", (staff_uid or 0,)).fetchone()
     own = json.loads(r["perms"]) if r and r["perms"] else None
     out = dict(base)
     if own is not None:
         out.update({k: bool(v) for k, v in own.items() if k in PERMS})
-    return {"perms": out, "custom": own is not None, "see_others": int(r["see_others"] or 0) if r else 0}
+    own_contacts = r["contacts_mode"] if r and r["contacts_mode"] in CONTACTS_MODES else ""
+    return {"perms": out, "custom": own is not None, "see_others": int(r["see_others"] or 0) if r else 0,
+            "contacts_own": own_contacts, "contacts_mode": own_contacts or s["contacts_mode"]}
 
 
-def save_staff(staff_uid: int, perms=None, see_others=None, reset: bool = False) -> None:
+def save_staff(staff_uid: int, perms=None, see_others=None, reset: bool = False, contacts_mode=None) -> None:
+    """contacts_mode: None — не менять, "" — как у всех, mine / none / all — свой выбор."""
     cur = staff_perms(staff_uid)
+    contacts = "" if reset else (cur["contacts_own"] if contacts_mode is None
+                                 else (contacts_mode if contacts_mode in CONTACTS_MODES else ""))
     own = None if reset else ({k: bool(v) for k, v in (perms or {}).items() if k in PERMS} if perms is not None
                               else (cur["perms"] if cur["custom"] else None))
     see = int(see_others) if see_others is not None else cur["see_others"]
     with core.db() as c:
-        c.execute("INSERT INTO msgr_staff(staff_uid, perms, see_others) VALUES(?, ?, ?) "
-                  "ON CONFLICT(staff_uid) DO UPDATE SET perms=excluded.perms, see_others=excluded.see_others",
-                  (staff_uid, json.dumps(own) if own is not None else None, see))
+        c.execute("INSERT INTO msgr_staff(staff_uid, perms, see_others, contacts_mode) VALUES(?, ?, ?, ?) "
+                  "ON CONFLICT(staff_uid) DO UPDATE SET perms=excluded.perms, see_others=excluded.see_others, "
+                  "contacts_mode=excluded.contacts_mode",
+                  (staff_uid, json.dumps(own) if own is not None else None, see, contacts or None))
 
 
 def assign(peer: int, staff_uid: int, how: str = "admin") -> None:
@@ -784,6 +800,7 @@ def assignments_for(dev: dict) -> dict:
     sp = staff_perms(me)
     return {"enabled": bool(me), "mode": s["assign_mode"], "unassigned_visible": s["unassigned_visible"],
             "see_others": sp["see_others"],
+            "contacts": sp["contacts_mode"],         # контакты и поиск: mine / none / all
             "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
             "others": [r["peer"] for r in rows if r["staff_uid"] != me],
             "funnels": funnels(),                   # 3 воронки (категории клиента)
