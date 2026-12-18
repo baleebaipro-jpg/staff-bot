@@ -352,6 +352,17 @@ def _hit(q: str, r: dict, extra: str, tbot, tstore) -> bool:
     return len(digits) >= 3 and digits in phones and all(w in hay for w in words)
 
 
+def _contract_eq(q: str, ct: str) -> bool:
+    """Поиск = номер договора рассрочки: «1169» = «№ 1169» = «UN-1169»; знаки, пробелы и регистр не важны."""
+    qf, cf = _norm(q).replace(" ", ""), _norm(ct).replace(" ", "")
+    if not qf or not cf:
+        return False
+    if qf == cf:
+        return True
+    qd, cd = "".join(ch for ch in qf if ch.isdigit()), "".join(ch for ch in cf if ch.isdigit())
+    return qd == qf and len(qd) >= 2 and qd.lstrip("0") == cd.lstrip("0") and qd.lstrip("0") != ""
+
+
 _BX_INFO = {"key": None, "map": {}}
 
 # ---------- 4 поля клиента (раньше — «Группы» в BILLZ): город, тип магазина, чей клиент, тип оплаты ----------
@@ -614,13 +625,24 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             cos_of.setdefault(cid_, set()).add(co_ or 1)
         co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
         in_bot = _bot_tails(c)
-        hay_extra = {}
+        hay_extra, con_hit = {}, {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes WHERE COALESCE(company_id, 1)=?", (shop.company(),)):
                 hay_extra[n[0]] = hay_extra.get(n[0], "") + " " + (n[1] or "")
             for s in sales:
                 hay_extra[s["client_id"]] = (hay_extra.get(s["client_id"], "") + f" #{s['id']} {s['id']} "
                                              f"{s.get('contract') or ''} {s.get('note') or ''}")
+            # номера договоров рассрочки (продажи + замороженные бонусы) — точное совпадение ставится первым
+            cons = [(s["client_id"], s.get("contract")) for s in sales]
+            sids_ = {s["id"] for s in sales}
+            cons += [(b[0], b[1]) for b in c.execute("SELECT client_id, contract, sale_id FROM shop_bonus WHERE COALESCE(contract, '')<>''")
+                     if not b[2] or b[2] in sids_]
+            for cid_, ct_ in cons:
+                if ct_ and _contract_eq(q, ct_):
+                    con_hit.setdefault(cid_, [])
+                    if str(ct_).strip() not in con_hit[cid_]:
+                        con_hit[cid_].append(str(ct_).strip())
+                    hay_extra[cid_] = hay_extra.get(cid_, "") + " " + str(ct_)
     owner = _owner_view(uid)
     out, mgr_ids, shops = [], set(), set()
     for r in rows:
@@ -652,9 +674,10 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                     "last": _dmy(a["last"]), "debt": round(a["debt"], 2), "points": round(bal.get(r["id"]) or 0, 2),
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
                     "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": shop_n,
-                    "cf": {k: r.get("cf_" + k) or "" for k, _t, _i in CF_KEYS},
+                    "cf": {k: r.get("cf_" + k) or "" for k, _t, _i in CF_KEYS}, "contracts": con_hit.get(r["id"]) or [],
                     "_reg": reg, "_id": r["id"]})
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
+    out.sort(key=lambda x: not x["contracts"])  # найден по № договора рассрочки — первым
     for o in out:
         o.pop("_reg"); o.pop("_id")
     mgrs = sorted(({"id": m, "name": manager_name(m)} for m in mgr_ids if manager_name(m)), key=lambda x: x["name"])
