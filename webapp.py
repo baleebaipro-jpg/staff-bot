@@ -4114,6 +4114,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .cf-row .ra { font-weight: 600; font-size: 13.5px; }
   .cf-x { font-style: normal; margin-left: 6px; color: var(--hint); padding: 2px 4px; }
   .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
+  .cl-bd.con { background: rgba(245,158,11,.16); color: #c27803; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   /* Транзакции как в BILLZ: карточки, панель продажи сбоку, итоги справа (компьютер) */
@@ -9903,7 +9904,8 @@ const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дне�
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
 const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
   + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "")
-  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "");
+  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "")
+  + (x.contracts || []).map(c => `<span class="cl-bd con">📄 Договор №${esc(c)}</span>`).join("");
 function cliFList() {  // выбранные условия — короткими подписями
   const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
   if ((f.tier || []).length) out.push(f.tier.map(t => (CLI_TIERS.find(x => x[0] === t) || [, t])[1]).join(", "));
@@ -9986,7 +9988,7 @@ async function shopClients(more) {
   const typing = !more && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
   const my = ++cliSeq;
   const fl = cliFList();
-  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
+  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, № договора, № чека, заметка…" value="${esc(cliQ)}" style="margin:0">
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button>
       ${can ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}</div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
