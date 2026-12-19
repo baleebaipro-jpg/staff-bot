@@ -50,6 +50,7 @@ def _signed_by(token: str, check: str, received: str) -> bool:
 
 
 ERP_APP_PATHS = ("/api/me", "/api/shop/", "/api/app/")
+RADICHAT_APP_PATHS = ("/api/me", "/api/msgr/admin", "/api/app/logout")
 
 
 def telegram_user_id():
@@ -61,6 +62,9 @@ def telegram_user_id():
         uid = appauth.session_user(body["appToken"])
         if uid and appauth.session_platform(body["appToken"]).startswith("erp") \
                 and not request.path.startswith(ERP_APP_PATHS):  # приложение RADI ERP — только раздел ERP
+            return None
+        if uid and appauth.session_platform(body["appToken"]) == "radichat" \
+                and not request.path.startswith(RADICHAT_APP_PATHS):  # RADI Chat (главный аккаунт) — только настройки RADI Chat
             return None
         if uid:
             g.via = "staff"
@@ -434,6 +438,7 @@ def api_msgr_admin(uid, data):
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
                    assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action", "contacts_mode")},
                    assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS, contacts_modes=msgr.CONTACTS_MODES,
+                   peer_owner=(msgr.owner_of(int(data.get("peer") or 0)) if data.get("peer") else None),
                    chats=msgr.chats_admin(str(data.get("q") or "")), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled())
 
@@ -5009,6 +5014,8 @@ const APP = new URLSearchParams(location.search).get("app") || (window.RadiApp ?
 const realTg = window.Telegram && window.Telegram.WebApp;
 const IS_APP = !!APP && !(realTg && realTg.initData);
 const ERP_APP = IS_APP && APP === "erp";  // приложение RADI ERP — только раздел «Продажи» (ERP)
+// ?app=radichat — «Настройки → RADI Chat» в приложении RADI Chat (главный аккаунт, вход по номеру): только раздел RADI Chat
+const RC_APP = IS_APP && APP === "radichat";
 // ?app=team — кабинет RADI Team, открытый из приложения RADI ERP (свой вход, выданный по входу в ERP)
 const TOK_KEY = APP === "team" ? "radi_team_token" : "radi_app_token";
 const appToken = { get: () => { try { return localStorage.getItem(TOK_KEY) || ""; } catch (e) { return ""; } },
@@ -5845,7 +5852,7 @@ const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat
 const APP_SEC_BTN = {"go-shop": "shop", "d-shop-tile": "shop", "go-clients": "clients", "go-staff": "staff",
   "go-projects": "projects", "go-posting": "posting", "go-posting-me": "posting", "go-earn": "earn",
   "go-earn-admin": "earn-admin", "go-inv": "invest", "go-inv-own": "invest", "go-inv-admin": "invest", "all-btn": "history"};
-const appHiddenSec = sec => IS_APP && !!data && (data.app_hidden || []).includes(sec);
+const appHiddenSec = sec => IS_APP && !RC_APP && !!data && (data.app_hidden || []).includes(sec);
 function applyAppSections() {
   if (!IS_APP) return;
   document.querySelectorAll("[data-dgo], #tabbar [data-tab]").forEach(b =>
@@ -5855,6 +5862,7 @@ function applyAppSections() {
 function show(v, refresh = false) {
   if (window.KATALOG_ONLY && !["catalog", "catalog-item"].includes(v)) v = "catalog";  // /katalog — только каталог
   if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
+  if (RC_APP && v !== "msgr") v = "msgr";  // RADI Chat: только настройки RADI Chat
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
@@ -5868,7 +5876,7 @@ function show(v, refresh = false) {
   if (v === "relay") { SUBPAGES.relay = data.is_employee ? "me" : "team"; rlSec = null; loadRelay(); }
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
-  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
+  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP || RC_APP);
   document.body.classList.toggle("crm-open", v === "crmchat");
   const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
   $("tabbar").classList.toggle("hidden", !tabs);
@@ -7560,6 +7568,7 @@ async function load(fresh = false, cached = null) {
     }
     document.body.classList.toggle("team-ui", !ERP_APP && !data.is_client);  // кабинет RADI Team — шрифт как в ERP (см. docs/ERP.md)
     applyBranding(); hideSplash(ERP_APP);
+    if (RC_APP) { if (view !== "msgr") show("msgr"); return; }  // RADI Chat: сразу настройки RADI Chat
     if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
       if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
       else if (view !== "shop") { view = "shop"; show(view); }
@@ -7604,6 +7613,11 @@ async function load(fresh = false, cached = null) {
 async function appLogin() {
   hideSplash();
   $("loading").classList.remove("hidden");
+  if (RC_APP) {  // пропуск выдаёт само приложение по коду руководителя — здесь вход не делаем
+    $("loading").innerHTML = `<div style="text-align:center;padding:40px 16px;line-height:1.5">🔒 Вход истёк.<br>Закройте окно и снова откройте<br>«Настройки → RADI Chat» — приложение спросит код.</div>`;
+    try { window.webkit.messageHandlers.radi.postMessage("relogin"); } catch (e) {}
+    return;
+  }
   $("loading").innerHTML = `<div style="text-align:center;padding:30px 10px">
     <img src="/static/radi-logo.png" alt="RADI &amp; CO." style="width:78%;max-width:320px;margin:10px auto 18px;display:block;animation:spIn 1s ease both">
     <div class="hint" style="margin:6px 0 22px">Kirish / Вход</div>
