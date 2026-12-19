@@ -8346,6 +8346,40 @@ const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-shee
     setTimeout(() => { busy = false; reset(); }, Math.max(0, 450 - (Date.now() - t0)));
   });
 })();
+/* RADI Team (приложение): потянуть экран вниз — обновить данные; остаёмся на том же экране */
+(function () {
+  if (!IS_APP || ERP_APP) return;
+  document.documentElement.style.overscrollBehaviorY = "contain";  // обычный «обновить» браузера не нужен — есть свой
+  const ind = document.createElement("div"); ind.id = "ptr"; ind.innerHTML = "<i></i>"; document.body.appendChild(ind);
+  let y0 = null, d = 0, busy = false;
+  const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+  const reset = () => { ind.classList.remove("ready", "spin"); ind.style.transform = ""; ind.style.opacity = "0"; };
+  const sheetOpen = () => !$("inv-sheet-bg").classList.contains("hidden") || (typeof cfOpen !== "undefined" && cfOpen)
+    || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
+  document.addEventListener("touchstart", e => {
+    y0 = null;
+    if (busy || e.touches.length !== 1 || !atTop() || sheetOpen()) return;
+    if (e.target.closest && e.target.closest("input, textarea, select, .wcol, [data-noptr]")) return;
+    y0 = e.touches[0].clientY; d = 0;
+  }, {passive: true});
+  document.addEventListener("touchmove", e => {
+    if (y0 === null) return;
+    const dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || !atTop()) { d = 0; reset(); if (dy < -6) y0 = null; return; }
+    d = Math.min(dy * 0.5, 96);
+    ind.style.transform = `translate(-50%, ${d - 46}px)`; ind.style.opacity = String(Math.min(1, d / 50));
+    ind.firstChild.style.transform = `rotate(${d * 5}deg)`; ind.classList.toggle("ready", d >= 64);
+  }, {passive: true});
+  document.addEventListener("touchend", async () => {
+    if (y0 === null) return; y0 = null;
+    if (d < 64) { reset(); return; }
+    busy = true; ind.classList.add("spin"); ind.style.transform = "translate(-50%, 22px)";
+    try { tg.HapticFeedback.impactOccurred("light"); } catch (e) {}
+    const t0 = Date.now();
+    try { await load(true); } catch (e) {}
+    setTimeout(() => { busy = false; reset(); }, Math.max(0, 450 - (Date.now() - t0)));
+  });
+})();
 async function loadShop(quiet) {
   txShowN = 300;
   const my = ++shopSeq;
