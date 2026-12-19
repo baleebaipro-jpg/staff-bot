@@ -24,19 +24,28 @@ PERMS = {  # ключ → подпись в кабинете (порядок = �
     "secret_chats": "🔒 Секретные чаты",
     "create_groups": "👥 Создавать группы и каналы",
     "save_restricted": "📥 Сохранять/пересылать из закрытых каналов (где запрещено)",
+    "stories": "📖 Смотреть сторис",
+    "archive": "🗄 Папка «Архив»",
+    "delete_chats": "🗑 Удалять чаты целиком",
+    "move_stage": "🔀 Переносить клиента с этапа на этап (и в другую воронку)",
+    "switch_funnel": "🗂 Переключать воронку (вверху «Новые ▾»)",
+    "settings": "⚙️ Вкладка «Настройки» (профиль, добавить аккаунт)",
 }
 ASSIGN_MODES = {
     "first": "Кто первым ответил — тот и ведёт",
     "round": "Раздаёт бот по очереди (кто на смене)",
     "manual": "Назначает руководитель",
 }
+PERMS_ON = {"move_stage", "switch_funnel"}        # эти по умолчанию разрешены
+CONTACTS_MODES = {"mine": "Только назначенные ему", "none": "Никто", "all": "Все"}
 TIMEOUT_ACTIONS = {"keep": "остаётся у менеджера", "queue": "уходит в общие «Новые»", "notify": "уведомление руководителю"}
 FUNNELS = ["Новые", "Повторные", "Постоянные"]   # воронки — категории клиента (фиксированные)
 FUNNEL_COUNT = len(FUNNELS)
 STAGE_MAX = 10                                     # этапов в каждой воронке — до 10, задаёт руководитель
 STAGES_DEFAULT = ["Новый"]                         # по умолчанию один этап
-DEFAULTS = {"perms": {k: False for k in PERMS}, "whitelist": [], "keepalive": True,
-            "assign_mode": "first", "unassigned_visible": True, "timeout_min": 0, "timeout_action": "keep"}
+DEFAULTS = {"perms": {k: k in PERMS_ON for k in PERMS}, "whitelist": [], "keepalive": True,
+            "assign_mode": "first", "unassigned_visible": True, "timeout_min": 0, "timeout_action": "keep",
+            "contacts_mode": "mine"}
 
 
 def init() -> None:
@@ -48,6 +57,7 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_codes(code TEXT PRIMARY KEY, name TEXT, created_by INTEGER, expires REAL);
             CREATE TABLE IF NOT EXISTS msgr_links(tg_id INTEGER PRIMARY KEY, billz_id TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_kv(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_assign(peer INTEGER PRIMARY KEY, staff_uid INTEGER, at TEXT, how TEXT);
             CREATE TABLE IF NOT EXISTS msgr_groups(peer INTEGER PRIMARY KEY, title TEXT, kind TEXT, seen TEXT);
             CREATE TABLE IF NOT EXISTS msgr_staff(staff_uid INTEGER PRIMARY KEY, perms TEXT, see_others INTEGER DEFAULT 0);
@@ -61,9 +71,9 @@ def init() -> None:
                 PRIMARY KEY(staff_uid, peer));
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
-                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage")):
+                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
-                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col == 'funnels' else 'INTEGER'}")
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col in ('funnels', 'contacts_mode') else 'INTEGER'}")
 
 
 def staff() -> list:
@@ -99,6 +109,7 @@ def settings() -> dict:
     out["unassigned_visible"] = bool(s.get("unassigned_visible", True))
     out["timeout_min"] = max(0, min(1440, int(s.get("timeout_min") or 0)))
     out["timeout_action"] = s.get("timeout_action") if s.get("timeout_action") in TIMEOUT_ACTIONS else "keep"
+    out["contacts_mode"] = s.get("contacts_mode") if s.get("contacts_mode") in CONTACTS_MODES else "mine"
     return out
 
 
@@ -113,7 +124,7 @@ def save_settings(perms: dict = None, whitelist=None, keepalive=None, assign: di
     if keepalive is not None:
         s["keepalive"] = bool(keepalive)
     for k, v in (assign or {}).items():
-        if k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action"):
+        if k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action", "contacts_mode"):
             s[k] = v
     with core.db() as c:
         c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES('settings', ?)", (json.dumps(s, ensure_ascii=False),))
@@ -392,6 +403,8 @@ def set_chat_funnel(dev: dict, peer: int, funnel: int) -> dict:
     me = (dev or {}).get("staff_uid") or 0
     if not me:
         return {"ok": False, "error": "Нет сотрудника."}
+    if not staff_perms(me)["perms"].get("move_stage"):
+        return {"ok": False, "error": "Переносить клиентов запрещено руководителем."}
     peer = int(peer or 0)
     _set_chat(me, peer, funnel, 1)
     return {"ok": True, "funnel": _clamp_funnel(funnel)}
@@ -402,6 +415,8 @@ def set_chat_stage(dev: dict, peer: int, stage: int) -> dict:
     me = (dev or {}).get("staff_uid") or 0
     if not me:
         return {"ok": False, "error": "Нет сотрудника."}
+    if not staff_perms(me)["perms"].get("move_stage"):
+        return {"ok": False, "error": "Переносить клиентов запрещено руководителем."}
     peer = int(peer or 0)
     cur = chat_funnels(me).get(str(peer), 1)
     _set_chat(me, peer, cur, stage)
@@ -598,6 +613,73 @@ def link(tg_id: int, billz_id: str, dev: dict) -> None:
             c.execute("DELETE FROM msgr_links WHERE tg_id=?", (tg_id,))
 
 
+# ---------- 💎 карточка клиента RADI ERP (приложение RADI Chat на iPhone) ----------
+
+def _erp_phone(tg_id: int, phone: str = "") -> str:
+    """Номер клиента для RADI ERP: ручная привязка → номер из Telegram → номер из бота XUPING Bonus."""
+    with core.db() as c:
+        r = c.execute("SELECT phone FROM msgr_erp_links WHERE tg_id=?", (int(tg_id or 0),)).fetchone()
+        if r and r["phone"]:
+            return r["phone"]
+        if len(_tail(phone)) == 9:
+            return phone
+        bot = c.execute("SELECT phone FROM clients WHERE user_id=?", (int(tg_id or 0),)).fetchone()
+    return (bot["phone"] if bot and bot["phone"] else "") or ""
+
+
+def erp_card(tg_id: int, phone: str = "") -> dict:
+    """Карточка клиента из RADI ERP: по каждой компании, где он есть, — баллы, замороженные бонусы, долг, покупки."""
+    import shop
+    notes = []
+    with core.db() as c:
+        for r in c.execute("SELECT uid, text, at FROM crm_notes WHERE chat_id=? ORDER BY id DESC LIMIT 20", (int(tg_id or 0),)):
+            notes.append({"text": r["text"], "who": core.name(r["uid"]), "at": (r["at"] or "")[:16]})
+    ph = _erp_phone(tg_id, phone)
+    tail = _tail(ph)
+    row = None
+    if tail:
+        with core.db() as c:
+            row = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ? OR phone2 LIKE ? LIMIT 1",
+                            ("%" + tail, "%" + tail)).fetchone()
+    if not row:
+        return {"found": False, "notes": notes, "phone": ph}
+    with core.db() as c:
+        cos = [r[0] for r in c.execute("SELECT company_id FROM shop_client_co WHERE client_id=? ORDER BY company_id", (row["id"],))]
+        titles = {r["id"]: r["title"] for r in c.execute("SELECT id, title FROM shop_companies")}
+    parts = []
+    for co in cos or [1]:
+        with shop.company_ctx(co):
+            f = shop.find_client(row["phone"])
+            with core.db() as c:
+                s = c.execute("SELECT COUNT(*), COALESCE(SUM(amount - COALESCE(discount, 0)), 0), MIN(created_at), MAX(created_at) "
+                              "FROM shop_sales WHERE client_id=? AND company_id=? AND status='ok'", (row["id"], co)).fetchone()
+        debt = f.get("debt") or {}
+        ln = f.get("last_note") or {}
+        parts.append({"company": titles.get(co, ""), "tier": (f.get("tier_erp") or {}).get("title") or f.get("tier") or "",
+                      "points": f.get("points") or 0, "frozen": f.get("frozen") or 0, "frozen_until": f.get("frozen_until") or "",
+                      "debt": debt.get("left") or 0, "debt_due": debt.get("due") or "", "overdue_days": debt.get("overdue_days") or 0,
+                      "visits": s[0] or 0, "purchases": round(s[1] or 0, 2),
+                      "first_tx": (s[2] or "")[:10], "last_tx": (s[3] or "")[:10],
+                      "last_note": (ln.get("text") or "") + (f" · {ln.get('by')}" if ln.get("by") else "")})
+    return {"found": True, "client_id": row["id"], "name": row["name"] or "Без имени", "phone": shop._phone(row["phone"]),
+            "birth": row["birth"] or "", "note": row["note"] or "", "companies": parts, "notes": notes}
+
+
+def erp_search(q: str) -> list:
+    import shop
+    return [{"phone": x["phone"], "name": x.get("name") or "Без имени", "points": x.get("points") or 0,
+             "erp": "erp" in (x.get("src") or [])} for x in shop.search_clients(q, 20)]
+
+
+def erp_link(tg_id: int, phone: str, dev: dict) -> None:
+    with core.db() as c:
+        if len(_tail(phone)) == 9:
+            c.execute("INSERT OR REPLACE INTO msgr_erp_links(tg_id, phone, by_device, at) VALUES(?, ?, ?, ?)",
+                      (int(tg_id), str(phone)[:30], dev_name(dev), _now()))
+        else:
+            c.execute("DELETE FROM msgr_erp_links WHERE tg_id=?", (int(tg_id),))
+
+
 # ---------- журнал нарушений ----------
 
 def dev_funnel(dev: dict) -> str:
@@ -652,25 +734,32 @@ def deleted(chat_id: int, limit: int = 100) -> list:
 
 def staff_perms(staff_uid: int) -> dict:
     """Доступы сотрудника: свои (если заданы) поверх общих «по умолчанию»; see_others: 0 — не видит чужие, 1 — только чтение."""
-    base = settings()["perms"]
+    s = settings()
+    base = s["perms"]
     with core.db() as c:
         r = c.execute("SELECT * FROM msgr_staff WHERE staff_uid=?", (staff_uid or 0,)).fetchone()
     own = json.loads(r["perms"]) if r and r["perms"] else None
     out = dict(base)
     if own is not None:
         out.update({k: bool(v) for k, v in own.items() if k in PERMS})
-    return {"perms": out, "custom": own is not None, "see_others": int(r["see_others"] or 0) if r else 0}
+    own_contacts = r["contacts_mode"] if r and r["contacts_mode"] in CONTACTS_MODES else ""
+    return {"perms": out, "custom": own is not None, "see_others": int(r["see_others"] or 0) if r else 0,
+            "contacts_own": own_contacts, "contacts_mode": own_contacts or s["contacts_mode"]}
 
 
-def save_staff(staff_uid: int, perms=None, see_others=None, reset: bool = False) -> None:
+def save_staff(staff_uid: int, perms=None, see_others=None, reset: bool = False, contacts_mode=None) -> None:
+    """contacts_mode: None — не менять, "" — как у всех, mine / none / all — свой выбор."""
     cur = staff_perms(staff_uid)
+    contacts = "" if reset else (cur["contacts_own"] if contacts_mode is None
+                                 else (contacts_mode if contacts_mode in CONTACTS_MODES else ""))
     own = None if reset else ({k: bool(v) for k, v in (perms or {}).items() if k in PERMS} if perms is not None
                               else (cur["perms"] if cur["custom"] else None))
     see = int(see_others) if see_others is not None else cur["see_others"]
     with core.db() as c:
-        c.execute("INSERT INTO msgr_staff(staff_uid, perms, see_others) VALUES(?, ?, ?) "
-                  "ON CONFLICT(staff_uid) DO UPDATE SET perms=excluded.perms, see_others=excluded.see_others",
-                  (staff_uid, json.dumps(own) if own is not None else None, see))
+        c.execute("INSERT INTO msgr_staff(staff_uid, perms, see_others, contacts_mode) VALUES(?, ?, ?, ?) "
+                  "ON CONFLICT(staff_uid) DO UPDATE SET perms=excluded.perms, see_others=excluded.see_others, "
+                  "contacts_mode=excluded.contacts_mode",
+                  (staff_uid, json.dumps(own) if own is not None else None, see, contacts or None))
 
 
 def assign(peer: int, staff_uid: int, how: str = "admin") -> None:
@@ -711,6 +800,7 @@ def assignments_for(dev: dict) -> dict:
     sp = staff_perms(me)
     return {"enabled": bool(me), "mode": s["assign_mode"], "unassigned_visible": s["unassigned_visible"],
             "see_others": sp["see_others"],
+            "contacts": sp["contacts_mode"],         # контакты и поиск: mine / none / all
             "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
             "others": [r["peer"] for r in rows if r["staff_uid"] != me],
             "funnels": funnels(),                   # 3 воронки (категории клиента)

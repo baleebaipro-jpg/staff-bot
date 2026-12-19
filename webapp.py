@@ -325,6 +325,22 @@ def api_msgr_client(dev, data):
     return jsonify(ok=True, **msgr.card(int(data.get("tg_id") or 0), str(data.get("phone") or "")))
 
 
+@app.post("/api/msgr/erp_client")
+@need_device
+def api_msgr_erp_client(dev, data):
+    """💎 Карточка клиента из RADI ERP (приложение RADI Chat на iPhone)."""
+    tg = int(data.get("tg_id") or 0)
+    if data.get("link_phone") is not None:
+        msgr.erp_link(tg, str(data.get("link_phone") or ""), dev)
+    return jsonify(ok=True, **msgr.erp_card(tg, str(data.get("phone") or "")))
+
+
+@app.post("/api/msgr/erp_search")
+@need_device
+def api_msgr_erp_search(dev, data):
+    return jsonify(ok=True, items=msgr.erp_search(str(data.get("q") or "")))
+
+
 @app.post("/api/msgr/search")
 @need_device
 def api_msgr_search(dev, data):
@@ -406,7 +422,8 @@ def api_msgr_admin(uid, data):
         msgr.assign(int(data.get("peer") or 0), int(data.get("staff_uid") or 0))
         msg = "✅ Назначено" if data.get("staff_uid") else "Чат снова свободный"
     if a == "staff":
-        msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")))
+        msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")),
+                        data.get("contacts_mode"))
         msg = "✅ Доступы сотрудника сохранены"
     s = msgr.settings()
     fcount = msgr.funnels_count()
@@ -415,8 +432,8 @@ def api_msgr_admin(uid, data):
                    funnels=msgr.funnels(), stages=msgr.stages_all(),
                    whitelist="\n".join(s["whitelist"]), keepalive=s["keepalive"], violations=msgr.violations(50),
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
-                   assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action")},
-                   assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS,
+                   assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action", "contacts_mode")},
+                   assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS, contacts_modes=msgr.CONTACTS_MODES,
                    chats=msgr.chats_admin(str(data.get("q") or "")), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled())
 
@@ -1159,7 +1176,8 @@ def api_shop_state(uid, data):
     owner_view = me["role"] == "owner" or "settings" in me["perms"]
     source = "billz" if data.get("source") == "billz" and owner_view else "erp"
     args = (data.get("from") or None, data.get("to") or None)
-    erp_rows = shop.sales_list(uid, *args, q=data.get("q") or "", point_id=data.get("point_id") or None)
+    # все продажи периода (без «последних 300»): иначе у продавца на главной терялись ранние продажи длинного периода
+    erp_rows = shop.sales_list(uid, *args, q=data.get("q") or "", point_id=data.get("point_id") or None, limit=100000)
     rows = shop.billz_sales_list(*args, q=data.get("q") or "", point_id=data.get("point_id") or None) if source == "billz" else erp_rows
     co = shop.company()
     res = {"me": {"id": uid, "role": me["role"], "role_title": shop.ROLES[me["role"]], "perms": me["perms"],
@@ -1182,7 +1200,7 @@ def api_shop_state(uid, data):
         n = max(1, (d1 - d0).days + 1)
         pa = ((d0 - _td(days=n)).isoformat(), (d0 - _td(days=1)).isoformat())
         prow = (shop.billz_sales_list(*pa, point_id=data.get("point_id") or None) if source == "billz"
-                else shop.sales_list(uid, *pa, point_id=data.get("point_id") or None))
+                else shop.sales_list(uid, *pa, point_id=data.get("point_id") or None, limit=100000))
         ps = shop.summary(prow)
         res["prev"] = {"total": ps["total"], "count": ps["count"], "avg": ps["avg"], "from": pa[0], "to": pa[1]}
     except Exception:
@@ -4112,6 +4130,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .cf-row .ra { font-weight: 600; font-size: 13.5px; }
   .cf-x { font-style: normal; margin-left: 6px; color: var(--hint); padding: 2px 4px; }
   .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
+  .cl-bd.con { background: rgba(245,158,11,.16); color: #c27803; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   /* Транзакции как в BILLZ: карточки, панель продажи сбоку, итоги справа (компьютер) */
@@ -4589,6 +4608,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <div style="display:flex;align-items:center;gap:10px;padding:8px 0">
         <span style="flex:1">👀 Свободные чаты видны всем<div class="hint" style="font-size:12px">выключено — свободных видит только руководитель</div></span>
         <label class="sw"><input type="checkbox" id="ms-unass"><span></span></label></div>
+      <div style="padding:6px 0"><span>📇 Контакты и поиск у менеджера</span>
+        <select id="ms-contacts" style="width:100%;margin-top:6px"></select></div>
       <div style="display:flex;align-items:center;gap:8px;padding:6px 0;flex-wrap:wrap">
         <span style="flex:1;min-width:150px">⏱ Нет ответа клиенту, мин<div class="hint" style="font-size:12px">0 — не следить</div></span>
         <input id="ms-tmin" type="number" min="0" max="1440" style="width:80px">
@@ -8326,6 +8347,7 @@ const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-shee
   });
 })();
 async function loadShop(quiet) {
+  txShowN = 300;
   const my = ++shopSeq;
   let st; try { st = await api("/api/shop/state", Object.assign(shopDay ? {from: shopDay.from, to: shopDay.to} : {}, {q: shopQ, point_id: shopPoint, source: shopSource})); }
   catch (e) { if (!quiet) $("shop-body").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
@@ -9599,18 +9621,21 @@ function txSummary(list) {
     <div class="card"><div class="ts-h">Баллы клиентов</div><div class="ts-v">${earn - spent < 0 ? "−" : "+"}${sm(Math.abs(earn - spent))} UZS</div>
       <div class="ts-g"><div>Начислено<b>${sm(earn)} UZS</b></div><div>Потрачено<b>${sm(spent)} UZS</b></div>${frz ? `<div>❄︎ Заморожено<b>${sm(frz)} UZS</b></div>` : ""}</div></div></div>`;
 }
+let txShowN = 300;  // транзакции: сколько карточек показано (суммы — по всем)
 function shopList() {
   $("sh-title").textContent = "Транзакции";
   const head = $("sh-head-btn"); head.style.visibility = "visible"; head.textContent = shopS.summary.count; head.onclick = null;
-  const groups = {}, LIST = txFiltered(shopS.sales);
+  const groups = {}, LIST = txFiltered(shopS.sales), dayAll = {};
   head.textContent = LIST.length;
-  LIST.forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });
+  LIST.forEach(x => { (dayAll[x.date] = dayAll[x.date] || []).push(x); });  // итог дня — по всем продажам дня
+  LIST.slice(0, txShowN).forEach(x => { (groups[x.date] = groups[x.date] || []).push(x); });  // карточек — по 300
   $("shop-body").innerHTML = sourceSwitch("ts") + txBar()
     + pointChips("tp") + (Object.keys(groups).length ? (isDesk() ? `<div class="tx-wrap"><div>` : "")
-      + Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${list.length} · ${sm(list.reduce((a, x) => a + txNet(x), 0))} UZS</span></div>
-        ${list.map(txCard).join("")}`).join("") + (isDesk() ? `</div>${txSummary(LIST)}</div>` : "")
+      + Object.entries(groups).map(([d, list]) => `<div class="tx-date"><span>${d}</span><span class="hint" style="font-size:13px">${dayAll[d].length} · ${sm(dayAll[d].reduce((a, x) => a + txNet(x), 0))} UZS</span></div>
+        ${list.map(txCard).join("")}`).join("") + (LIST.length > txShowN ? `<button class="btn btn-soft" style="width:100%;margin:6px 0 14px" id="tx-more">Показать ещё (${LIST.length - txShowN})</button>` : "") + (isDesk() ? `</div>${txSummary(LIST)}</div>` : "")
     : `<div class="card empty">${txFOn() && shopS.sales.length ? "По фильтрам ничего не найдено — нажмите «Сбросить»" : shopS.source === "billz" ? "В копии BILLZ за этот период продаж нет — нажмите «🔄 Обновить» в сверке на Главной" : "Продаж за этот период нет"}</div>`) + (isDesk() ? "" : dateBar());
   bindPointChips("tp"); if ($("sd-range")) bindDateBar(); bindSourceSwitch("ts"); bindTxBar(LIST);
+  if ($("tx-more")) $("tx-more").onclick = () => { const y = window.scrollY; txShowN += 300; shopList(); window.scrollTo(0, y); };
   let t = null; $("tx-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { shopQ = e.target.value; loadShop().then(() => { const q = $("tx-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); }, 350); };
   document.querySelectorAll("[data-tx]").forEach(r => r.onclick = e => {
     if (e.target.closest(".tot")) return;
@@ -9959,7 +9984,8 @@ const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дне�
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
 const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
   + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "")
-  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "");
+  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "")
+  + (x.contracts || []).map(c => `<span class="cl-bd con">📄 Договор №${esc(c)}</span>`).join("");
 function cliFList() {  // выбранные условия — короткими подписями
   const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
   if ((f.tier || []).length) out.push(f.tier.map(t => (CLI_TIERS.find(x => x[0] === t) || [, t])[1]).join(", "));
@@ -10042,7 +10068,7 @@ async function shopClients(more) {
   const typing = !more && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
   const my = ++cliSeq;
   const fl = cliFList();
-  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, заметка, № чека, менеджер…" value="${esc(cliQ)}" style="margin:0">
+  if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, № договора, № чека, заметка…" value="${esc(cliQ)}" style="margin:0">
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button>
       ${can ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}</div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
@@ -11646,21 +11672,27 @@ function msgrRender(r) {
   $("ms-mode").innerHTML = Object.entries(r.assign_modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
   $("ms-mode").value = r.assign.assign_mode;
   $("ms-unass").checked = !!r.assign.unassigned_visible;
+  const CM = r.contacts_modes || {};
+  $("ms-contacts").innerHTML = Object.entries(CM).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
+  $("ms-contacts").value = r.assign.contacts_mode || "mine";
   $("ms-tmin").value = r.assign.timeout_min || 0;
   $("ms-tact").innerHTML = Object.entries(r.timeout_actions).map(([k, t]) => `<option value="${k}">затем: ${esc(t)}</option>`).join("");
   $("ms-tact").value = r.assign.timeout_action;
   const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)"];
   $("ms-staff-list").innerHTML = r.staff.map(x => `<details style="padding:8px 0;border-bottom:1px solid var(--line)">
-      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">🔑 воронок: ${x.funnels || 0}${x.custom ? " · свои доступы" : ""}${x.see_others ? " · видит чужие" : ""}</span></summary>
+      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">🔑 воронок: ${x.funnels || 0}${x.custom ? " · свои доступы" : ""}${x.see_others ? " · видит чужие" : ""}${x.contacts_own ? " · контакты: " + esc(CM[x.contacts_own] || "") : ""}</span></summary>
       <div style="padding:6px 0">${Object.entries(r.perm_titles).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0">
         <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-sp="${x.uid}" data-k="${k}" ${x.perms[k] ? "checked" : ""}><span></span></label></div>`).join("")}
         <select data-see="${x.uid}" style="width:100%;margin:6px 0">${SEE.map((t, i) => `<option value="${i}" ${x.see_others === i ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="hint" style="font-size:12px">📇 Контакты и поиск</div>
+        <select data-cm="${x.uid}" style="width:100%;margin:4px 0 6px"><option value="">как у всех (${esc(CM[r.assign.contacts_mode] || "")})</option>${Object.entries(CM).map(([k, t]) => `<option value="${k}" ${x.contacts_own === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
         <div style="display:flex;gap:8px"><button class="btn btn-main" data-sp-save="${x.uid}" style="flex:1">💾 Сохранить</button>
         <button class="btn btn-soft" data-sp-reset="${x.uid}" style="flex:1">↩️ Как у всех</button></div></div></details>`).join("");
   document.querySelectorAll("[data-sp-save]").forEach(b => b.onclick = () => {
     const uid = b.dataset.spSave, perms = {};
     document.querySelectorAll(`[data-sp="${uid}"]`).forEach(i => perms[i.dataset.k] = i.checked);
-    msgrApi({action: "staff", staff_uid: Number(uid), perms, see_others: Number(document.querySelector(`[data-see="${uid}"]`).value)});
+    msgrApi({action: "staff", staff_uid: Number(uid), perms, see_others: Number(document.querySelector(`[data-see="${uid}"]`).value),
+             contacts_mode: document.querySelector(`[data-cm="${uid}"]`).value});
   });
   document.querySelectorAll("[data-sp-reset]").forEach(b => b.onclick = () =>
     msgrApi({action: "staff", staff_uid: Number(b.dataset.spReset), reset: true,
@@ -11770,7 +11802,7 @@ $("ms-owner-save").onclick = () => {
 $("ms-save").onclick = () => {
   const perms = {}; document.querySelectorAll("[data-ms-perm]").forEach(i => perms[i.dataset.msPerm] = i.checked);
   msgrApi({action: "save", perms, whitelist: $("ms-wl").value, keepalive: $("ms-keep").checked,
-           assign: {assign_mode: $("ms-mode").value, unassigned_visible: $("ms-unass").checked,
+           assign: {assign_mode: $("ms-mode").value, unassigned_visible: $("ms-unass").checked, contacts_mode: $("ms-contacts").value,
                     timeout_min: Number($("ms-tmin").value) || 0, timeout_action: $("ms-tact").value}});
 };
 let msQTimer = null;

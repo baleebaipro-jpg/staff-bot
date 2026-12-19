@@ -1328,6 +1328,9 @@ async def outbox_loop(app: Application, client_app: Application = None) -> None:
                         markup = keyboard(m["chat_id"])
                     elif m.get("markup") == "client_kb":
                         markup = client_keyboard(m["chat_id"])
+                    elif m.get("markup") == "client_cab":  # кнопка кабинета клиента (inline — передаёт данные)
+                        cl = core.get_client(m["chat_id"]) or {}
+                        markup = cabinet_button(i18n.t(cl.get("lang"), "open_cabinet_btn"))
                     elif m.get("markup"):
                         markup = InlineKeyboardMarkup([[
                             InlineKeyboardButton(t, url=d[4:]) if d.startswith("url:") else InlineKeyboardButton(t, callback_data=d)
