@@ -1304,6 +1304,10 @@ async def outbox_loop(app: Application, client_app: Application = None) -> None:
                     await app.bot.send_message(uid, st.s(L, "proof_expired_bot", btn=st.s(L, "btn_in")))
             except Exception:
                 logging.exception("Ошибка фоновых проверок")
+            try:  # авто-закрытие смен по правилу (ЧЧ:ММ или N часов)
+                await asyncio.to_thread(core.autoclose_tick)
+            except Exception:
+                logging.exception("Ошибка авто-закрытия смен")
         try:
             await auto_backup(app.bot)
         except Exception:

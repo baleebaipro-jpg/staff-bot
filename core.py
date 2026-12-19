@@ -711,6 +711,156 @@ def admin_checkout(uid: int, hhmm: str = ""):
     return True, f"🚪 Смена {emp['name']} закрыта в {out:%H:%M} · отработано {fmt_min(worked)}"
 
 
+# ---------- авто-закрытие смены и часы за период ----------
+# Правило: {"mode": "time", "value": "18:00"} — закрыть в это время (по дате прихода)
+#          {"mode": "hours", "value": 10}     — закрыть через N часов после прихода
+#          {"mode": "off"}                    — не закрывать автоматически
+# Флаг «autoclose»: {"default": правило|None, "emp": {uid: правило}}; у сотрудника своё правило главнее общего.
+
+AUTOCLOSE_FLAG = "autoclose"
+AUTOCLOSE_HOURS_MAX = 16
+
+
+def _ac_rules():
+    v = flag_json(AUTOCLOSE_FLAG) or {}
+    return v.get("default"), (v.get("emp") or {})
+
+
+def _ac_pick(default, emps, uid: int):
+    rule = emps[str(uid)] if str(uid) in emps else default
+    return None if not rule or rule.get("mode") == "off" else rule
+
+
+def autoclose_rule(uid: int):
+    """Действующее правило для сотрудника (None — не закрывать автоматически)."""
+    return _ac_pick(*_ac_rules(), uid)
+
+
+def autoclose_text(rule) -> str:
+    if not rule or rule.get("mode") == "off":
+        return "выключено"
+    if rule["mode"] == "hours":
+        return f"через {rule['value']} ч после прихода"
+    return f"в {rule['value']}"
+
+
+def autoclose_view(uid: int) -> dict:
+    default, emps = _ac_rules()
+    own = emps.get(str(uid)) or {"mode": "inherit"}
+    return {"own": own.get("mode", "inherit"), "own_value": own.get("value", ""),
+            "eff": autoclose_text(_ac_pick(default, emps, uid)), "default": autoclose_text(default)}
+
+
+def set_autoclose(uid: int, mode: str, value: str = "") -> tuple:
+    """uid 0 — общее правило для всех; иначе — правило сотрудника (mode «inherit» — вернуть общее)."""
+    mode, value = (mode or "").strip(), (value or "").strip()
+    if mode not in ("inherit", "off", "time", "hours"):
+        return False, "Неизвестный режим авто-закрытия."
+    if uid == 0 and mode == "inherit":
+        return False, "Для всех нужно выбрать: выключено, в точное время или через N часов."
+    emp = employee(uid) if uid else None
+    if uid and not emp:
+        return False, "Сотрудник не найден."
+    rule = None
+    if mode == "time":
+        try:
+            h, m = map(int, value.split(":"))
+            if not (0 <= h <= 23 and 0 <= m <= 59):
+                raise ValueError
+        except ValueError:
+            return False, "Время в формате ЧЧ:ММ, например 18:00."
+        rule = {"mode": "time", "value": f"{h:02d}:{m:02d}"}
+    elif mode == "hours":
+        try:
+            n = int(value)
+        except ValueError:
+            n = 0
+        if not 1 <= n <= AUTOCLOSE_HOURS_MAX:
+            return False, f"Укажите число часов от 1 до {AUTOCLOSE_HOURS_MAX}."
+        rule = {"mode": "hours", "value": n}
+    elif mode == "off":
+        rule = {"mode": "off"}
+    v = flag_json(AUTOCLOSE_FLAG) or {}
+    if uid == 0:
+        v["default"] = rule
+        who = "для всех (по умолчанию)"
+    else:
+        emps = v.setdefault("emp", {})
+        if mode == "inherit":
+            emps.pop(str(uid), None)
+        else:
+            emps[str(uid)] = rule
+        who = emp["name"]
+    flag_json(AUTOCLOSE_FLAG, v)
+    return True, f"⏱ Авто-закрытие · {who}: {autoclose_text(rule) if rule else 'как для всех'}"
+
+
+def autoclose_tick() -> int:
+    """Закрывает открытые смены сотрудников, у которых наступил срок правила. Возвращает число закрытых."""
+    t = now()
+    default, emps = _ac_rules()
+    if not default and not emps:
+        return 0
+    with db() as c:
+        rows = c.execute("SELECT * FROM sessions WHERE check_out IS NULL").fetchall()
+    todo = []
+    for s in rows:
+        uid = s["user_id"]
+        rule = _ac_pick(default, emps, uid)
+        if not rule or not employee(uid):
+            continue
+        cin = parse(s["check_in"])
+        if rule["mode"] == "hours":
+            end = cin + timedelta(hours=int(rule["value"]))
+        else:
+            end = at(cin.date(), rule["value"])
+            if end <= cin:  # пришёл позже назначенного времени — сегодня не трогаем
+                continue
+        if t < end:
+            continue
+        todo.append((s["id"], uid, cin, end, rule))
+    if not todo:
+        return 0
+    with db() as c:
+        for sid, uid, cin, end, rule in todo:
+            c.execute("UPDATE sessions SET check_out=?, auto_closed=3 WHERE id=? AND check_out IS NULL",
+                      (end.strftime(FMT), sid))
+            worked = int((end - cin).total_seconds() // 60)
+            notify(c, uid, f"⏱ Смена закрыта автоматически в {end:%H:%M} · отработано {fmt_min(worked)}.\n"
+                           "Если забыли отметить уход — это уже учтено. Вопросы — руководителю.")
+            notify_admins(c, f"⏱ {name(uid)}: смена закрыта автоматически в {end:%H:%M} · {fmt_min(worked)} "
+                             f"(правило: {autoclose_text(rule)})")
+    return len(todo)
+
+
+def hours_period(uid: int, d_from: str, d_to: str) -> dict:
+    """Часы сотрудника за период (даты YYYY-MM-DD, включительно). Открытая смена считается до текущего времени."""
+    try:
+        a = datetime.strptime(d_from, "%Y-%m-%d").date()
+        b = datetime.strptime(d_to, "%Y-%m-%d").date()
+    except ValueError:
+        return {"ok": False, "msg": "Выберите даты «с» и «по»."}
+    if b < a:
+        a, b = b, a
+    t = now()
+    with db() as c:
+        rows = c.execute(
+            "SELECT * FROM sessions WHERE user_id=? AND substr(check_in, 1, 10) >= ? AND substr(check_in, 1, 10) <= ? "
+            "ORDER BY check_in", (uid, a.isoformat(), b.isoformat())).fetchall()
+    total, days, out = 0.0, {}, []
+    for r in rows:
+        cin = parse(r["check_in"])
+        end = parse(r["check_out"]) if r["check_out"] else t
+        h = max(0.0, (end - cin).total_seconds()) / 3600
+        total += h
+        days[cin.date()] = days.get(cin.date(), 0.0) + h
+        out.append({"day": f"{cin:%d.%m}", "in": f"{cin:%H:%M}", "out": f"{end:%H:%M}" if r["check_out"] else "",
+                    "h": round(h, 2), "open": not r["check_out"], "auto": r["auto_closed"] or 0})
+    return {"ok": True, "from": f"{a:%d.%m.%Y}", "to": f"{b:%d.%m.%Y}", "hours": round(total, 2),
+            "days": len(days), "avg": round(total / len(days), 2) if days else 0.0,
+            "sessions": out}
+
+
 def check_out(uid: int):
     emp = _self_emp(uid)
     L = staff_lang(uid)
@@ -2428,6 +2578,7 @@ def team() -> list:
                 "penalties_total": penalties_total(c, uid),
                 "penalties_active": penalties_active(c, uid),
                 "on_site_since": s["check_in"] if s else "",
+                "autoclose": autoclose_view(uid),
                 "penalties_history": penalties_list(c, uid, history=True),
                 "total_hours": round(_hours(c, uid) + emp.get("hours_before", 0), 1),
                 "tasks": [{"id": r["id"], "title": r["title"], "status": r["status"],

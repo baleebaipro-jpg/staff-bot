@@ -1106,6 +1106,21 @@ def api_cancel_late_fines(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+@app.post("/api/emp_hours")
+@need_user(admin=True)
+def api_emp_hours(uid, data):
+    """Руководитель: часы сотрудника за период (даты «с» и «по»)."""
+    return jsonify(core.hours_period(int(data.get("user_id") or 0), str(data.get("from") or ""), str(data.get("to") or "")))
+
+
+@app.post("/api/emp_autoclose")
+@need_user(admin=True)
+def api_emp_autoclose(uid, data):
+    """Руководитель: авто-закрытие смены — у сотрудника (user_id) или общее для всех (user_id 0)."""
+    ok, msg = core.set_autoclose(int(data.get("user_id") or 0), str(data.get("mode") or ""), str(data.get("value") or ""))
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/admin_checkout")
 @need_user(admin=True)
 def api_admin_checkout(uid, data):
@@ -6209,6 +6224,59 @@ function restSheet(e) {
     catch (err) { toast(err.message); }
   });
 }
+/* ⏱ Часы сотрудника за период (как в RADI ERP) */
+function hoursSheet(e) {
+  const p2 = n => String(n).padStart(2, "0"), iso = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  const now = new Date();
+  invSheet(`<h3>⏱ Часы — ${esc(e.name)}</h3>
+    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Выберите период. Например, с 1 по 15 — сколько часов отработал(а). Открытая смена считается до текущего времени.</div>
+    <div class="f-lbl">С</div><input type="date" id="hr-from" value="${iso(new Date(now.getFullYear(), now.getMonth(), 1))}">
+    <div class="f-lbl">По</div><input type="date" id="hr-to" value="${iso(now)}">
+    <div id="hr-res"></div>
+    ${sheetBtns("Показать")}`);
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = async () => {
+    try {
+      const r = await api("/api/emp_hours", {user_id: e.id, from: $("hr-from").value, to: $("hr-to").value});
+      if (!r.ok) { toast(r.msg); return; }
+      $("hr-res").innerHTML = `<div class="menu-grid" style="grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0">
+          <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${num(r.hours)}</b><div class="hint" style="font-size:12px">часов</div></div>
+          <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${r.days}</b><div class="hint" style="font-size:12px">дней</div></div>
+          <div class="card" style="padding:10px;text-align:center"><b style="font-size:20px">${num(r.avg)}</b><div class="hint" style="font-size:12px">в день</div></div></div>
+        <div class="hint" style="font-size:12.5px;margin-bottom:6px">${esc(r.from)} — ${esc(r.to)}</div>
+        <div style="max-height:260px;overflow:auto">${r.sessions.length ? r.sessions.map(x => `<div class="prow" style="justify-content:space-between">
+          <span>${x.day} · ${x.in}–${x.open ? "сейчас" : x.out}${x.auto ? ` <span class="hint" style="font-size:12px">⏱ авто</span>` : ""}</span><b>${num(x.h)} ч</b></div>`).join("") : `<div class="empty">За этот период смен нет</div>`}</div>`;
+    } catch (err) { toast(err.message); }
+  };
+}
+/* ⏱ Авто-закрытие смены: у сотрудника или общее для всех */
+function autocloseSheet(e) {
+  const ac = e.autoclose || {own: "inherit", own_value: "", eff: "", default: ""};
+  const st = {scope: "emp", mode: ac.own || "inherit", time: ac.own === "time" ? ac.own_value : "18:00", hours: ac.own === "hours" ? +ac.own_value : 10};
+  const draw = () => {
+    const all = st.scope === "all";
+    if (all && st.mode === "inherit") st.mode = "off";
+    const modes = [...(all ? [] : [["inherit", "Как для всех"]]), ["off", "Выключено"], ["time", "В точное время"], ["hours", "Через N часов"]];
+    invSheet(`<h3>⏱ Авто-закрытие смены</h3>
+      <div class="hint" style="font-size:13px;margin:-6px 0 10px">Если сотрудник забыл нажать «Ушёл», смена закроется сама. Сотрудник и руководитель получат уведомление.</div>
+      <div class="kpi-seg" id="ac-scope"><button data-s="emp" class="${all ? "" : "on"}">${esc(e.name)}</button><button data-s="all" class="${all ? "on" : ""}">Для всех</button></div>
+      <div class="kpi-seg" id="ac-mode" style="margin-top:8px">${modes.map(([k, l]) => `<button data-m="${k}" class="${st.mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      ${st.mode === "time" ? `<div class="f-lbl">Закрыть в</div><input type="time" id="ac-time" value="${st.time}">` : ""}
+      ${st.mode === "hours" ? `<div class="f-lbl">Через сколько часов после прихода</div><select id="ac-hours">${[...Array(16)].map((_, i) => `<option value="${i + 1}" ${i + 1 === st.hours ? "selected" : ""}>${i + 1}</option>`).join("")}</select>` : ""}
+      <div class="hint" style="font-size:12.5px;margin-top:10px">Сейчас для ${esc(e.name)}: <b>${esc(ac.eff || "выключено")}</b> · для всех: ${esc(ac.default || "выключено")}</div>
+      ${sheetBtns("Сохранить")}`);
+    $("is-cancel").onclick = invSheetClose;
+    document.querySelectorAll("#ac-scope [data-s]").forEach(b => b.onclick = () => { st.scope = b.dataset.s; draw(); });
+    document.querySelectorAll("#ac-mode [data-m]").forEach(b => b.onclick = () => { st.mode = b.dataset.m; draw(); });
+    $("is-ok").onclick = () => {
+      const value = st.mode === "time" ? ($("ac-time") ? $("ac-time").value : st.time) : st.mode === "hours" ? String($("ac-hours").value) : "";
+      const user_id = st.scope === "all" ? 0 : e.id, mode = st.mode;
+      invSheetClose();
+      action("/api/emp_autoclose", {user_id, mode, value});
+    };
+  };
+  draw();
+}
 /* 🔗 Ссылка менеджера для клиентов (XUPING Bonus → «👤 Мой менеджер» → кнопка «Написать») */
 function linkSheet(e) {
   invSheet(`<h3>🔗 Ссылка для клиентов — ${esc(e.name)}</h3>
@@ -6513,6 +6581,13 @@ function renderEmp() {
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button>
       <button class="card" id="ec-rest" style="grid-column:1/-1"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rest_stats || {}).month_days || 0} в этом месяце · штрафов отменено: ${(e.rest_stats || {}).month_fines || 0}</div></button></div>
     ${secBox("🗓 График на неделю", `<div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>`)}
+    ${secBox("⏱ Часы и авто-закрытие", `<div class="card"><div class="head"><h3>⏱ Часы и авто-закрытие</h3></div>
+      <button class="kpi-row" id="ec-hours" style="width:100%;background:none;border:0;color:inherit;cursor:pointer">
+        <div class="tt" style="text-align:left">📊 Часы за период <span class="hint" style="font-size:13px">(например, с 1 по 15)</span></div><span class="link" style="font-size:13px">Посчитать ›</span></button>
+      <button class="kpi-row" id="ec-ac" style="width:100%;background:none;border:0;border-top:1px solid var(--line);color:inherit;cursor:pointer">
+        <div class="tt" style="text-align:left">⏱ Авто-закрытие смены: <b>${esc((e.autoclose || {}).eff || "выключено")}</b>
+          <div class="hint" style="font-size:12.5px">${(e.autoclose || {}).own && (e.autoclose || {}).own !== "inherit" ? "своё правило" : "как для всех"} · для всех: ${esc((e.autoclose || {}).default || "выключено")}</div></div>
+        <span class="link" style="font-size:13px">Изменить ›</span></button></div>`, true)}
     ${secBox("👥 Команда", teamCardAdmin(e))}
     ${secBox("📦 Упаковка", packCardAdmin(e))}
     ${secBox("🧾 Касса · KPI", kpiCardAdmin(e))}
@@ -6544,6 +6619,8 @@ function renderEmp() {
   bindPackAdmin(e);
   $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
   $("ec-link").onclick = () => linkSheet(e);
+  $("ec-hours").onclick = () => hoursSheet(e);
+  $("ec-ac").onclick = () => autocloseSheet(e);
   $("ec-team").onclick = () => teamSheet(e);
   document.querySelectorAll("#emp-body [data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; renderEmp(); window.scrollTo(0, 0); });
   $("ec-billz").onclick = () => billzPick(e.id, e.name);
