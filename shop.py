@@ -587,6 +587,16 @@ def _tail(p) -> str:
     return re.sub(r"\D", "", str(p or ""))[-9:]
 
 
+def by_phone(c, phone, cols: str = "*"):
+    """Клиент R-Kassa по номеру: сначала основной номер, потом второй (у клиента бывает два номера —
+    по второму не заводить нового). None — нет."""
+    tail = _tail(phone)
+    if len(tail) < 9:
+        return None
+    return (c.execute(f"SELECT {cols} FROM shop_clients WHERE phone LIKE ? ORDER BY id LIMIT 1", ("%" + tail,)).fetchone()
+            or c.execute(f"SELECT {cols} FROM shop_clients WHERE phone2 LIKE ? ORDER BY id LIMIT 1", ("%" + tail,)).fetchone())
+
+
 def loyalty_balance(client_id: int, co=None) -> float:
     """Баллы клиента в компании (у каждой компании свои; co не указан — текущая)."""
     with core.db() as c:
@@ -606,8 +616,7 @@ def find_client(phone: str) -> dict:
     if len(tail) < 9:
         return {"found": False, "error": "Введите номер полностью"}
     with core.db() as c:
-        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone() or \
-            c.execute("SELECT * FROM shop_clients WHERE phone2 LIKE ?", ("%" + tail,)).fetchone()
+        r = by_phone(c, tail)
         if r:  # нашли по второму номеру — дальше работаем с основным
             phone, tail = r["phone"], _tail(r["phone"])
         m = member(c, r["id"]) if r else None
@@ -739,7 +748,7 @@ def recent_clients(uid: int, limit: int = 30) -> list:
 
 def _client_id(c, phone: str, name: str) -> int:
     tail = _tail(phone)
-    r = c.execute("SELECT id, name FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
+    r = by_phone(c, tail, "id, name")  # и по второму номеру — не заводить дубль
     bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
     if r:
         c.execute("UPDATE shop_clients SET hidden=0 WHERE id=? AND hidden=1", (r["id"],))  # снова купил — снова в списке
@@ -953,7 +962,7 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
         return False, why, None
     birth = birth_iso(d.get("birth"))
     with core.db() as c:
-        known = c.execute("SELECT id, birth FROM shop_clients WHERE phone LIKE ?", ("%" + _tail(phone),)).fetchone()
+        known = by_phone(c, phone, "id, birth")
     with core.db() as c:
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
         if birth and not (known and known["birth"]):
@@ -1451,7 +1460,7 @@ def client_card(bot_id=None, store_id=None) -> dict:
             billz_id = r["id"] if r else None
         if not store and billz_id:
             store = c.execute("SELECT * FROM billz_clients WHERE id=?", (billz_id,)).fetchone()
-        sc = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone() if tail else None
+        sc = by_phone(c, tail) if tail else None
         stier = c.execute("SELECT tier FROM store_tiers WHERE billz_id=?", (billz_id,)).fetchone() if billz_id else None
         sales = [dict(r) for r in c.execute("SELECT * FROM billz_sales WHERE customer_id=? ORDER BY date DESC LIMIT 200",
                                             (billz_id,))] if billz_id else []
