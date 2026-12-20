@@ -8746,7 +8746,7 @@ function padKey(k) {
   else if (k === "+") { if (snum(cart.amount)) { cart.parts.push(snum(cart.amount)); cart.amount = ""; } }
   else if (cart.amount.length < 11) cart.amount = (cart.amount === "0" ? "" : cart.amount) + k;
 }
-/* Быстрые клавиши продажи (docs/ERP.md, «Быстрые клавиши продажи»): F1 — продавец; в открытом списке продавцов 1–9 — отметить,
+/* Быстрые клавиши продажи (docs/ERP.md, «Быстрые клавиши продажи»): в открытом списке продавцов 1–9 — отметить,
    Enter — выбрать; на оплате 1–9 — тип оплаты, Enter — «Оплатить». Пока список не открыт — цифры вводят сумму (обработчик ниже). */
 let hkSel = 0;
 function hkMark(sel) { document.querySelectorAll(sel).forEach((b, i) => b.classList.toggle("hk-on", i === hkSel)); }
@@ -8763,11 +8763,6 @@ document.addEventListener("keydown", e => {
   }
   if (sheet && $("dn-ok") && (e.key === "Enter" || e.key === "Escape")) {  // «Продажа проведена»: Enter / Esc — «Продолжить»
     e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) $("dn-ok").click(); return;
-  }
-  if (e.key === "F1") {  // продавец — с любого шага до оплаты
-    if (sheet || !$("sd-seller")) return;
-    e.preventDefault(); $("sd-seller").click();
-    return;
   }
   if (cart.step === "pay" && !sheet && !typing && !document.querySelector(".dk-modal, .dk-drawer")) {  // оплата: цифра — тип оплаты, Enter — оплатить
     const tiles = [...document.querySelectorAll("[data-tile]")];
@@ -8888,6 +8883,17 @@ function deskNav(e) {
   cfOpen = false; catEdit = null; if (cart.step === "client") cart.step = "details";
   shopGo();
 }
+/* F1–F5 — разделы R-Kassa на компьютере: Каталог, Новая продажа, Все продажи, Все клиенты, Долги клиентов */
+const FKEYS = {F1: "catalog", F2: "sell", F3: "list", F4: "clients", F5: "debts"};
+document.addEventListener("keydown", e => {
+  const k = FKEYS[e.key];
+  if (!k || e.ctrlKey || e.metaKey || e.altKey || !document.body.classList.contains("erp-ui")) return;
+  e.preventDefault();  // F5 — не обновлять страницу (обновить — Ctrl+R)
+  const b = document.querySelector(`[data-dk="${k}"]`);
+  if (!b || e.repeat) return;
+  if (!$("inv-sheet-bg").classList.contains("hidden")) invSheetClose();
+  b.click();
+}, true);
 document.addEventListener("keydown", e => {  // «/» — поиск товара (как в BILLZ)
   if (!isDesk() || e.key !== "/" || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
   const q = $("cat-q"); if (q) { e.preventDefault(); q.focus(); }
@@ -9302,7 +9308,7 @@ function sellDetails() {
       ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
     ${c && c.last_note ? `<div class="card" style="padding:12px 16px"><div class="hint" style="font-size:12px;margin-bottom:3px">Заметка о клиенте · ${esc(c.last_note.date)}${c.last_note.by ? " · " + esc(c.last_note.by) : ""}</div>
       <div style="white-space:pre-line;font-size:14.5px">${esc(c.last_note.text)}</div></div>` : ""}
-    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", (seller ? "Изменить ›" : "Выбрать ›") + '<i class="hk hk-k">F1</i>', !!seller)}
+    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", (seller ? "Изменить ›" : "Выбрать ›"), !!seller)}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
