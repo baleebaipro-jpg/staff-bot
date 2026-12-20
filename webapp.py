@@ -8761,6 +8761,9 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); invSheetClose(); return; }
     return;
   }
+  if (sheet && $("dn-ok") && (e.key === "Enter" || e.key === "Escape")) {  // «Продажа проведена»: Enter / Esc — «Продолжить»
+    e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) $("dn-ok").click(); return;
+  }
   if (e.key === "F1") {  // продавец — с любого шага до оплаты
     if (sheet || !$("sd-seller")) return;
     e.preventDefault(); $("sd-seller").click();
