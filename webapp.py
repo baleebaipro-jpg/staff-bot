@@ -2217,7 +2217,7 @@ def api_client_card(uid, data):
         started = erp.history_backfill()
         return jsonify(ok=True, msg="📥 Загружаю историю продаж из BILLZ за год — это займёт несколько минут." if started
                        else "Загрузка истории уже идёт…")
-    if erp.enabled() and not (core.flag_json("billz_history") or {}).get("from"):
+    if erp.enabled() and erp.sync_on() and not (core.flag_json("billz_history") or {}).get("from"):
         erp.history_backfill()  # первый раз — история продаж за год загрузится сама (в фоне)
     import managers
     card = shop.client_card(data.get("bot_id") or None, data.get("store_id") or None)
