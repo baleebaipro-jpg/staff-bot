@@ -62,7 +62,10 @@
 
 - **Без BILLZ** (решение владельца): `config.CLIENT_BILLZ=False` (`core.client_billz()`) — бот клиентов и его кабинет в BILLZ
   не ходят: регистрация, меню, кабинет, долг, «📢 Канал» (покупки — `core.erp_purchases`, RADI ERP), «спасибо за покупку» и
-  «оплата долга» из BILLZ не шлются (`erp._notify_*`, `check_cards`). Копия продаж BILLZ для ERP (`mirror_sales`) работает как раньше.
+  «оплата долга» из BILLZ не шлются (`erp._notify_*`, `check_cards`). **«Спасибо за покупку» — из RADI ERP всем клиентам XUPING в боте**
+  (`shop.create_sale` → `erp_testbot.xp_bot_uid` → `shop._notify_sale`, сразу через outbox; покупка в долг — с блоком долга `debt_block`).
+  **Фоновая связь с BILLZ выключена** (`config.BILLZ_SYNC=False`, `erp.sync_on()`; в BILLZ больше не пробивают): проверка продаж
+  каждые 30 с (`start_purchase_watch`), копия продаж (`mirror_sales`), ежедневная копия клиентов (`import_due`), авто-история — не идут.
 - **Закрытый вход:** `client_invite_gate` (group −3). Новый человек — бот просит номер, пускает, только если номер есть
   в **RADI ERP** (`config.CLIENT_ACCESS="erp"`, `core.erp_client`, `core.client_allowed`; уже пущенные с `billz_id` — входят;
   `"billz"` — старый режим через BILLZ). Секретная ссылка `/invite` (бот сотрудников)

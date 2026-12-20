@@ -1011,7 +1011,9 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
                 sco = c.execute("SELECT company_id FROM shop_sales WHERE id=?", (sid,)).fetchone()[0]
             erp_testbot.mark_new(cid, sco)  # «все клиенты XUPING → ERP» — и новый клиент тоже
             if sco == erp_testbot.XUPING_CO:
-                tuid = erp_testbot.trial_bot_uid(cid, manual_only=True)
+                # без BILLZ (config.CLIENT_BILLZ=False) — всем клиентам XUPING в боте; иначе — только «пробно» вручную
+                tuid = (erp_testbot.xp_bot_uid(cid) if not core.client_billz()
+                        else erp_testbot.trial_bot_uid(cid, manual_only=True))
                 if tuid:
                     _notify_sale(tuid, sid, erp_testbot.XUPING_CO)
         except Exception:  # noqa: BLE001 — продажа уже сохранена
@@ -1298,6 +1300,15 @@ def _notify_sale(bot_uid: int, sid: int, co: int = None) -> None:
                             b["unfreeze_at"][5:7] + "." + b["unfreeze_at"][:4]))
     if extra:
         text += "\n" + "\n".join(extra)
+    if co and (s["debt_amount"] or 0) > 0:  # покупка в долг — сразу общий долг и по покупкам (как при оплате долга)
+        try:
+            import erp_testbot
+            L = lang if lang in erp_testbot.T else ("ru" if lang == "en" else "uz")
+            block = re.sub(r"</?(b|i|code)>", "", erp_testbot.debt_block(s["client_id"], L, co) or "")
+            if block:
+                text += "\n\n" + block
+        except Exception:  # noqa: BLE001 — «спасибо» уйдёт и без долга
+            logging.exception("XUPING Bonus: долг в «спасибо за покупку»")
     with core.db() as c:
         c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (bot_uid, text))
 

@@ -52,6 +52,11 @@ def enabled() -> bool:
     return bool(_secret())
 
 
+def sync_on() -> bool:
+    """Фоновая связь с BILLZ (проверка продаж, копии продаж и клиентов). Выкл. — config.BILLZ_SYNC=False."""
+    return bool(getattr(config, "BILLZ_SYNC", True))
+
+
 def _http(method: str, path: str, params: dict = None, body: dict = None, token: str = None, timeout: int = TIMEOUT):
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     headers = {"platform-id": PLATFORM_ID, "Accept": "application/json",
@@ -409,7 +414,7 @@ def start_import() -> bool:
 
 def import_due() -> None:
     """Из цикла бота: раз в сутки (после IMPORT_HOUR) и сразу, если базы ещё нет."""
-    if not enabled() or _import["running"]:
+    if not enabled() or _import["running"] or not sync_on():
         return
     st = core.flag_json("billz_import") or {}
     today = core.now().strftime("%Y-%m-%d")
@@ -744,7 +749,7 @@ def watch_status() -> str:
 
 def start_purchase_watch() -> None:
     """Фоновая проверка новых покупок каждые WATCH_SECONDS (запускается один раз из цикла бота)."""
-    if _watch["started"] or not enabled() or not getattr(config, "THANK_AFTER_PURCHASE", False):
+    if _watch["started"] or not enabled() or not sync_on() or not getattr(config, "THANK_AFTER_PURCHASE", False):
         return
     _watch["started"] = True
 
