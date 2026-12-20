@@ -14,6 +14,7 @@ import secrets
 import time
 from datetime import timedelta
 
+import config
 import core
 
 CODE_MINUTES = 10
@@ -27,6 +28,7 @@ PERMS = {  # ключ → подпись в кабинете (порядок = �
     "stories": "📖 Смотреть сторис",
     "archive": "🗄 Папка «Архив»",
     "delete_chats": "🗑 Удалять чаты целиком",
+    "archive_chats": "🗄 Убирать чаты в архив",
     "move_stage": "🔀 Переносить клиента с этапа на этап (и в другую воронку)",
     "switch_funnel": "🗂 Переключать воронку (вверху «Новые ▾»)",
     "settings": "⚙️ Вкладка «Настройки» (профиль, добавить аккаунт)",
@@ -477,7 +479,9 @@ def check_owner_code(code: str) -> dict:
     if not (r and r["value"]):
         return {"ok": True, "open": True}  # код не задан — вход по номеру разрешён
     if _hash((code or "").strip()) == r["value"]:
-        return {"ok": True}
+        # Главный аккаунт (вход по номеру): пропуск в «Настройки → RADI Chat» приложения — только этот раздел кабинета.
+        import appauth
+        return {"ok": True, "owner_token": appauth.new_session(config.ADMINS[0], "radichat")}
     _gate_fails.append(now)
     return {"ok": False, "error": "Неверный код."}
 
