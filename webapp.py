@@ -1609,6 +1609,8 @@ def api_shop_billz_import(uid, data):
         ok, msg = bi.apply(uid)
     elif act == "undo":
         ok, msg = bi.undo(uid)
+    elif act == "debt_history":
+        ok, msg = bi.debt_history(uid)
     elif act == "remind":
         core.flag_json("billz_debt_remind", bool(data.get("on")))
         msg = "🔔 Напоминания по долгам из BILLZ включены" if data.get("on") else "🔕 Напоминания по долгам из BILLZ выключены"
@@ -11065,6 +11067,13 @@ async function shopBxImport(r) {
       ${st.result ? `<div style="white-space:pre-line;font-size:13px;margin-top:8px">${esc(st.result)}</div>` : ""}
       <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-ap" ${st.running || !h.orders ? "disabled" : ""}>📦 Разложить по ERP</button>
       ${d.sales || d.clients ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="bx-un">↩️ Отменить перенос</button>` : ""}</div>
+    <div class="card"><b>📜 История долгов из BILLZ</b>
+      <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Полная сумма каждого долга и все погашения (дата, магазин, способ оплаты) — как в BILLZ «История погашений». Погашенные долги — тоже. Остаток долга не меняется. Повторно — без дублей.</div>
+      ${st.hist_step ? `<div class="hint" style="font-size:13px">${esc(st.hist_step)}</div>` : ""}
+      ${st.hist_error ? `<div style="color:#fca5a5;font-size:12.5px;margin-top:6px">${esc(st.hist_error)}</div>` : ""}
+      ${st.hist_result ? `<div style="white-space:pre-line;font-size:13px;margin-top:6px">${esc(st.hist_result)}</div>` : ""}
+      ${st.hist_at ? kv("Последний раз", esc(st.hist_at)) : ""}
+      <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-dh" ${st.running || st.hist_running || !r.billz_on || !d.sales ? "disabled" : ""}>${st.hist_running ? "⏳ Идёт…" : "📜 Перенести историю долгов"}</button></div>
     <div class="card"><b>🔔 Напоминания по долгам из BILLZ</b>
       <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Пока выключены — сначала проверьте долги. Включите, когда всё верно.</div>
       <button class="btn btn-soft" style="width:100%" id="bx-rm">${r.remind ? "🔕 Выключить" : "🔔 Включить"}</button></div>`;
@@ -11072,8 +11081,9 @@ async function shopBxImport(r) {
   $("bx-ap").onclick = () => post({action: "apply"}, "Разложить данные BILLZ по ERP? Клиентам ничего не придёт.");
   if ($("bx-un")) $("bx-un").onclick = () => post({action: "undo"}, "Убрать всё, что перенесено из BILLZ?");
   $("bx-rm").onclick = () => post({action: "remind", on: !r.remind});
+  $("bx-dh").onclick = () => post({action: "debt_history"}, "Перенести полную историю долгов из BILLZ? Остатки не изменятся, клиентам ничего не придёт.");
   document.querySelectorAll("[data-bxs]").forEach(el => el.onchange = () => post({action: "set_shop", shop_id: el.dataset.bxs, point_id: el.value ? +el.value : null}));
-  if (st.running) bxTimer = setTimeout(() => shopSub === "bximport" && shopBxImport(), 5000);
+  if (st.running || st.hist_running) bxTimer = setTimeout(() => shopSub === "bximport" && shopBxImport(), 5000);
 }
 /* --- отчёты --- */
 async function shopReport(kind) {

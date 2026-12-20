@@ -856,7 +856,8 @@ def client(uid: int, cid: int):
             "debts": debts,
             "pays": [{"id": p["id"], "sale_id": p["sale_id"], "amount": p["amount"], "date": _dmy(p["created_at"]),
                       "time": p["created_at"][11:16], "type": f"{p['icon'] or ''} {p['title'] or ''}".strip() or ("🔁 BILLZ" if "BILLZ" in (p["note"] or "") else "—"),
-                      "by": core.name(p["by_uid"]) if p["by_uid"] else ""} for p in pays]}
+                      "by": core.name(p["by_uid"]) if p["by_uid"] else
+                      ((p["note"] or "").replace("Погашение в ", "") if p.get("billz_tx") else "")} for p in pays]}
 
 
 # ---------- бонусы клиента: баланс баллов, замороженные бонусы, свой % (владелец или право «Менять бонусы клиентов») ----------
