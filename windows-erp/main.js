@@ -86,10 +86,10 @@ if (!gotLock) {
     const loadApp = () => win.loadURL(START_URL);
     loadApp();
 
-    // F5 / Ctrl+R — обновить страницу без закрытия программы.
+    // Ctrl+R — обновить страницу без закрытия программы (F1–F5 — разделы R-Kassa, их ловит страница).
     win.webContents.on("before-input-event", (e, inp) => {
       if (inp.type !== "keyDown") return;
-      if (inp.key === "F5" || (inp.control && (inp.key === "r" || inp.key === "R"))) {
+      if (inp.control && (inp.key === "r" || inp.key === "R")) {
         e.preventDefault();
         if (win.webContents.getURL().startsWith("data:")) loadApp(); else win.webContents.reload();
       }
