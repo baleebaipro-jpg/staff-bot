@@ -914,8 +914,8 @@ def api_me(uid, data):
             res["invest_admin"] = invest.overview()
         res["news"] = core.news_list(10)
         res["clients"] = core.clients_stats()
-        base = core.billz_base("", 0, 0)  # единый список: бот + база магазина без дублей
-        res["clients"].update(all=base["total"], store_at=(base["status"] or {}).get("at"))
+        base = shop.clients_page("", 0, 0)  # клиенты RADI Kassa (shop_clients)
+        res["clients"].update(all=base["total"], store_at=None)
         res["client_list"] = core.clients_list()
         res["tiers"] = {k: v["title"] for k, v in core.CLIENT_TIERS.items()}
         res["shifts"] = {k: v["title"] for k, v in core.SHIFTS.items()}
@@ -2190,17 +2190,8 @@ def api_task_review(uid, data):
 @app.post("/api/billz_base")
 @need_user(admin=True)
 def api_billz_base(uid, data):
-    """Клиентская база BILLZ (копия): поиск и постраничный список; action=refresh — обновить сейчас."""
-    if data.get("action") == "refresh":
-        if not erp.enabled():
-            return jsonify(ok=False, msg="BILLZ не подключён: нет BILLZ_SECRET_TOKEN в Railway.")
-        started = erp.start_import()
-        return jsonify(ok=True, msg="🔄 Загружаю базу из BILLZ — это займёт до пары минут." if started
-                       else "Загрузка уже идёт…")
-    res = core.billz_base(data.get("q", ""), max(0, int(data.get("offset") or 0)))
-    res["status"]["running"] = erp.import_running()
-    res["enabled"] = erp.enabled()
-    return jsonify(res)
+    """Вкладка «Клиенты»: клиенты RADI Kassa (shop_clients), поиск и постраничный список."""
+    return jsonify(shop.clients_page(data.get("q", ""), max(0, int(data.get("offset") or 0))))
 
 
 @app.post("/api/export_clients")
@@ -8138,16 +8129,13 @@ async function loadClients(more = false) {
   bzLoaded = r.loaded_store;
   const st = r.status || {};
   $("cl-total").textContent = `всего: ${r.total}`;
-  const line = !r.enabled ? "" : st.running
+  const line = r.src === "erp" ? `🛒 RADI Kassa · в боте: ${r.in_bot}` : !r.enabled ? "" : st.running
     ? `⏳ Загружается база магазина… ${st.loaded || 0}${st.total ? " из " + st.total : ""}`
     : st.error ? `⚠️ База магазина не загрузилась: ${esc(st.error)}`
     : st.at ? `🤖 в боте: ${r.in_bot} · база магазина: ${st.at}` : "База магазина ещё не загружалась";
-  $("bz-status").innerHTML = line ? `<span style="flex:1">${line}</span>` +
-    (!st.running ? `<button class="btn btn-soft btn-sm" id="bz-refresh">🔄</button>` : "") : "";
+  $("bz-status").innerHTML = line ? `<span style="flex:1">${line}</span>` : "";
   $("bz-status").classList.toggle("hidden", !line);
-  if ($("bz-refresh")) $("bz-refresh").onclick = async () => { await action("/api/billz_base", {action: "refresh"}); loadClients(); };
   clearTimeout(bzPoll);
-  if (st.running) bzPoll = setTimeout(() => view === "clients" && loadClients(), 3000);
   const money = v => Math.round(v || 0).toLocaleString("ru-RU");
   const tiers = data.tiers || {};
   $("cl-list").innerHTML = bzItems.length ? bzItems.map(c => {
@@ -8159,14 +8147,14 @@ async function loadClients(more = false) {
     // статус — только по подписке на каналы (subs.py): здесь только показ
     const right = `<span class="badge" style="white-space:nowrap">${esc(tiers[c.tier] || tiers.bronza || "")}</span>`;
     const bonus = c.balance ? `<span style="color:var(--green);font-weight:700">🎁 ${money(c.balance)}</span>` : "";
-    return `<div class="cl-row" data-cc="${c.bot_id ? "b:" + c.bot_id : "s:" + esc(c.store_id || "")}" style="cursor:pointer"><div style="font-size:20px">${TIER_EMOJI[c.tier] || (c.bot_id ? "🤖" : "👤")}</div>
+    return `<div class="cl-row" data-cc="${c.bot_id ? "b:" + c.bot_id : (c.store_id ? "s:" + esc(c.store_id) : "")}" style="cursor:pointer"><div style="font-size:20px">${TIER_EMOJI[c.tier] || (c.bot_id ? "🤖" : "👤")}</div>
       <div style="flex:1;min-width:0"><b>${esc(c.name)}</b>${c.bot_id ? ` <span class="chip active" style="font-size:10.5px;padding:2px 7px">в боте</span>` : ""}
         <div class="hint" style="font-size:12px">${meta.join(" · ")}</div>${bonus ? `<div style="font-size:12.5px;margin-top:2px">${bonus}</div>` : ""}</div>
       ${right}</div>`;
   }).join("") + (r.more ? `<button class="btn btn-soft" style="width:100%;margin-top:10px" id="bz-more">Показать ещё (${r.more})</button>` : "")
     : `<div class="empty">${$("cl-search").value.trim() ? "Никого не нашли" : "Клиентов пока нет"}</div>`;
   if ($("bz-more")) $("bz-more").onclick = () => loadClients(true);
-  document.querySelectorAll("#cl-list [data-cc]").forEach(r => r.onclick = e => {
+  document.querySelectorAll("#cl-list [data-cc]:not([data-cc=\"\"])").forEach(r => r.onclick = e => {
     if (e.target.closest("select")) return;
     const [k, v] = r.dataset.cc.split(":"); ccKey = k === "b" ? {bot_id: +v} : {store_id: v}; show("ccard"); loadCard();
   });
