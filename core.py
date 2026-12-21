@@ -337,6 +337,129 @@ def db():
         conn.close()
 
 
+# ---------- смена Telegram ID сотрудника ----------
+# config.EMPLOYEES и списки руководителей — в памяти; при смене ID переименовываем их в процессе
+# и помним в флаге «emp_ids» (исходный ID из config → текущий). При старте — снова, от исходных значений.
+import copy as _copy
+
+_CFG_SNAP = {k: _copy.deepcopy(v) for k, v in vars(config).items()
+             if k.isupper() and isinstance(v, (list, set, tuple, dict))}  # до любых переименований
+_ID_SKIP_TOKENS = {"amount", "sum", "price", "total", "qty", "count", "hours", "h", "min", "pct", "lat", "lon",
+                   "acc", "bonus", "money", "cost", "debt", "days", "num", "value", "late", "early", "wd"}
+
+
+def _remap_config(m: dict) -> None:
+    """m: {исходный ID из config: текущий ID}. Меняет config на месте (модули держат ссылки на те же объекты)."""
+    f = lambda x: m.get(x, x) if isinstance(x, int) and not isinstance(x, bool) else x
+    for k, orig in _CFG_SNAP.items():
+        cur = getattr(config, k)
+        if isinstance(orig, dict):
+            items = [(f(kk), copy_val) for kk, copy_val in orig.items()]
+            cur.clear()
+            cur.update(items)
+        elif isinstance(cur, list):
+            cur[:] = [f(x) for x in orig]
+        elif isinstance(cur, set):
+            cur.clear()
+            cur.update(f(x) for x in orig)
+        elif isinstance(cur, tuple):
+            setattr(config, k, tuple(f(x) for x in orig))
+    _cache["t"] = 0.0  # графики / должности из базы — перечитать
+
+
+def _emp_ids_map() -> dict:
+    return {int(k): int(v) for k, v in (flag_json("emp_ids") or {}).items()}
+
+
+def _apply_emp_ids() -> None:
+    try:
+        _remap_config(_emp_ids_map())
+    except Exception:  # noqa: BLE001
+        logging.exception("Не удалось применить новые Telegram ID сотрудников")
+
+
+def _tgid_problem(old: int, new: int):
+    """Текст ошибки или None, если смена возможна (без изменений базы)."""
+    if not employee(old):
+        return "Сотрудник не найден."
+    if not isinstance(new, int) or not (100000 <= new <= 9999999999999):
+        return "Telegram ID — число из 6–13 цифр. Попросите сотрудника написать боту-справочнику, он покажет свой ID."
+    if new == old:
+        return "Это уже его ID."
+    if new in config.EMPLOYEES:
+        return f"Этот ID уже у сотрудника: {config.EMPLOYEES[new]['name']}."
+    if new in config.ADMINS:
+        return "Этот ID — руководитель. Сотрудника на него переводить нельзя."
+    return None
+
+
+def check_emp_tgid(old: int, new: int) -> tuple:
+    msg = _tgid_problem(old, new)
+    return (False, msg) if msg else (True, f"ID {new} свободен. Можно менять.")
+
+
+def _id_columns(conn) -> list:
+    out = []
+    for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+        for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall():
+            col, ty = r[1], (r[2] or "").upper()
+            if ty not in ("INTEGER", "TEXT", "") or col == "id" or set(col.lower().split("_")) & _ID_SKIP_TOKENS:
+                continue
+            out.append((t, col, ty))
+    return out
+
+
+def change_emp_tgid(old: int, new: int) -> tuple:
+    """Переносит все данные сотрудника на новый Telegram ID (одной транзакцией). Перед этим — копия базы."""
+    msg = _tgid_problem(old, new)
+    if msg:
+        return False, msg
+    try:
+        backup = make_backup()
+    except Exception:  # noqa: BLE001
+        logging.exception("Копия перед сменой ID")
+        return False, "Не удалось сделать копию базы — ID не менял. Попробуйте позже."
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for t, col, ty in _id_columns(conn):
+            val = str(old) if ty == "TEXT" else old
+            new_val = str(new) if ty == "TEXT" else new
+            conn.execute(f'UPDATE "{t}" SET "{col}"=? WHERE "{col}"=?', (new_val, val))
+        for name, value in conn.execute("SELECT name, value FROM flags WHERE name<>'emp_ids'").fetchall():
+            nv = re.sub(rf"(?<!\d){old}(?!\d)", str(new), value or "")
+            if nv != value:
+                conn.execute("UPDATE flags SET value=? WHERE name=?", (nv, name))
+        conn.execute("COMMIT")
+    except sqlite3.IntegrityError as e:
+        conn.execute("ROLLBACK")
+        table = str(e).replace("UNIQUE constraint failed: ", "").split(".")[0]
+        return False, f"Нельзя: у нового ID уже есть запись ({table}). Ничего не изменено."
+    except sqlite3.Error as e:
+        conn.execute("ROLLBACK")
+        logging.exception("Смена ID сотрудника")
+        return False, f"Ошибка базы, ничего не изменено: {e}"
+    finally:
+        conn.close()
+    name_ = config.EMPLOYEES[old]["name"]
+    m = _emp_ids_map()
+    cfg = next((k for k, v in m.items() if v == old), old)  # исходный ID из config
+    if new == cfg:
+        m.pop(cfg, None)
+    else:
+        m[cfg] = new
+    flag_json("emp_ids", {str(k): v for k, v in m.items()})
+    _remap_config(m)
+    with db() as c:
+        notify(c, new, "🔐 Ваш вход в RADI Team обновлён: теперь вы входите с этого Telegram-аккаунта.\n"
+                       "Все ваши данные — часы, задачи, штрафы, KPI — сохранены.\n\n"
+                       "🔐 RADI Team’dagi kirishingiz yangilandi: endi shu Telegram hisobi orqali kirasiz.\n"
+                       "Barcha ma’lumotlaringiz saqlandi.")
+        notify_admins(c, f"🆔 {name_}: Telegram ID изменён {old} → {new}. Копия базы до смены: {os.path.basename(backup)}")
+    return True, f"🆔 {name_}: ID изменён на {new}. Все данные перенесены."
+
+
 def make_backup() -> str:
     """Согласованная копия базы (sqlite backup API, без остановки бота), сжатая в zip. Возвращает путь к файлу."""
     import zipfile
@@ -521,6 +644,7 @@ def init_db():
     _penalty_migrate()  # штрафы: «с пеней» / «без пени» (колонки добавляются один раз)
     _task_pen_migrate()  # штраф, привязанный к задаче (тип, сумма, выписан ли)
     _pins_migrate()  # закрепления (сотрудники, задачи, проекты) — личные для каждого руководителя
+    _apply_emp_ids()  # Telegram ID сотрудников, которые меняли в кабинете
     import savdo  # продажи из чата в BILLZ
     savdo.init()
     import packing  # упаковка: выдал → сдала → проверка → оплата за штуку
