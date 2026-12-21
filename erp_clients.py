@@ -67,6 +67,28 @@ def notes(cid: int) -> list:
              "by": core.name(r["by_uid"]) if r["by_uid"] else (r["by_name"] or ""), "by_uid": r["by_uid"], "billz": r["src"] == "billz"} for r in rows]
 
 
+def card_extra(bot_id=None, phone: str = "") -> dict:
+    """Карточка клиента в кабинете: заметки и покупки из RADI Kassa (найти по боту или по номеру)."""
+    empty = {"rk_client": None, "rk_notes": [], "rk_sales": []}
+    with core.db() as c:
+        if not phone and bot_id:
+            r = c.execute("SELECT phone FROM clients WHERE user_id=?", (int(bot_id),)).fetchone()
+            phone = (r["phone"] if r else "") or ""
+        sc = shop.by_phone(c, phone, "id, name") if shop._tail(phone) else None
+        if not sc and bot_id:
+            sc = c.execute("SELECT id, name FROM shop_clients WHERE bot_uid=?", (int(bot_id),)).fetchone()
+        if not sc:
+            return empty
+        cid = sc["id"]
+        sales = [dict(r) for r in c.execute(
+            "SELECT id, created_at, amount, status, debt_amount FROM shop_sales WHERE client_id=? AND company_id=? "
+            "ORDER BY id DESC LIMIT 200", (cid, shop.company()))]
+    return {"rk_client": {"id": cid, "name": sc["name"] or ""}, "rk_notes": notes(cid),
+            "rk_sales": [{"id": x["id"], "date": _dmy(x["created_at"]), "time": (x["created_at"] or "")[11:16],
+                          "amount": round(x["amount"] or 0), "status": x["status"] or "ok",
+                          "debt": round(x["debt_amount"] or 0)} for x in sales]}
+
+
 def _merge_notes(nl: list, sale_notes: list) -> list:
     """Все заметки клиента: свои + из продаж, новые сверху."""
     key = lambda d, t: f"{d[6:10]}-{d[3:5]}-{d[0:2]} {t or ''}" if len(d or "") >= 10 else ""

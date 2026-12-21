@@ -597,6 +597,46 @@ def by_phone(c, phone, cols: str = "*"):
             or c.execute(f"SELECT {cols} FROM shop_clients WHERE phone2 LIKE ? ORDER BY id LIMIT 1", ("%" + tail,)).fetchone())
 
 
+def clients_page(q: str = "", offset: int = 0, limit: int = 50) -> dict:
+    """Вкладка «Клиенты» в кабинете: клиенты RADI Kassa (shop_clients), поиск по номеру / имени, постранично."""
+    q = str(q or "").strip()
+    digits = re.sub(r"\D", "", q)
+    where, args = ["1=1"], []
+    if len(digits) >= 3:
+        where.append("REPLACE(REPLACE(REPLACE(COALESCE(phone,''), ' ', ''), '-', ''), '+', '') LIKE ?")
+        args.append("%" + digits[-9:] + "%")
+    elif q:
+        where.append("LOWER(COALESCE(name,'')) LIKE ?")
+        args.append("%" + q.lower() + "%")
+    W = " AND ".join(where)
+    tier_keys = set(core.CLIENT_TIERS)
+    with core.db() as c:
+        total = c.execute("SELECT COUNT(*) FROM shop_clients").fetchone()[0]
+        in_bot = c.execute("SELECT COUNT(*) FROM shop_clients WHERE bot_uid IS NOT NULL").fetchone()[0]
+        found = c.execute(f"SELECT COUNT(*) FROM shop_clients WHERE {W}", args).fetchone()[0]
+        rows = c.execute(f"SELECT * FROM shop_clients WHERE {W} ORDER BY id DESC LIMIT ? OFFSET ?",
+                         args + [limit, offset]).fetchall()
+        ids = [r["id"] for r in rows]
+        bal, last = {}, {}
+        if ids:
+            ph = ",".join("?" * len(ids))
+            bal = {r[0]: r[1] for r in c.execute(
+                f"SELECT client_id, COALESCE(SUM(amount), 0) FROM shop_loyalty WHERE COALESCE(company_id, 1)=1 "
+                f"AND client_id IN ({ph}) GROUP BY client_id", ids)}
+            last = {r[0]: r[1] for r in c.execute(
+                f"SELECT client_id, MAX(created_at) FROM shop_sales WHERE client_id IN ({ph}) GROUP BY client_id", ids)}
+    items = []
+    for r in rows:
+        tier = r["tier"] if r["tier"] in tier_keys else next(iter(tier_keys))
+        items.append({"name": r["name"] or "Без имени", "phone": r["phone"] or "", "birth": core._bday(r["birth"]),
+                      "balance": round(bal.get(r["id"], 0) or 0), "last_tx": (last.get(r["id"]) or "")[:10],
+                      "in_store": True, "store_id": None, "bot_id": r["bot_uid"], "tier": tier,
+                      "since": (r["created_at"] or "")[:10] and core.parse(r["created_at"]).strftime("%d.%m.%Y")
+                      if r["created_at"] else "", "lang": "", "imported": False})
+    return {"items": items, "more": max(0, found - offset - len(rows)), "loaded_store": offset + len(rows),
+            "total": total, "in_bot": in_bot, "src": "erp", "enabled": True, "status": {}}
+
+
 def loyalty_balance(client_id: int, co=None) -> float:
     """Баллы клиента в компании (у каждой компании свои; co не указан — текущая)."""
     with core.db() as c:
