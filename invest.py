@@ -84,6 +84,8 @@ CURRENCIES = getattr(config, "INVEST_CURRENCIES", {
 })
 DEFAULT_CUR = next(iter(CURRENCIES))
 DAY = "%Y-%m-%d"
+UZ_MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"]
+UZ_LEVELS = {"weak": "sust", "mid": "o'rtacha", "good": "yaxshi"}
 MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь",
           "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"]
 
@@ -184,11 +186,33 @@ def person(uid: int) -> str:
     return f"{nm} (клиент{', ' + cl['phone'] if cl.get('phone') else ''})"
 
 
-def tell(c, uid: int, text: str) -> None:
-    """Сообщение инвестору: клиенту — в XUPING Bonus, сотруднику — в RADI TEAM."""
+def is_client(c, uid: int) -> bool:
     r = c.execute("SELECT kind FROM invest_access WHERE user_id=?", (uid,)).fetchone()
-    if r and r["kind"] == "client":
-        c.execute("INSERT INTO outbox(chat_id, text, via) VALUES(?, ?, 'client')", (uid, text))
+    return bool(r and r["kind"] == "client")
+
+
+def uz(uid: int) -> bool:
+    """Клиент XUPING Bonus с узбекским языком — сообщения и ответы ему по-узбекски."""
+    if listed(uid) != "client":
+        return False
+    try:
+        return ((core.get_client(uid) or {}).get("lang") or "uz") == "uz"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def T(uid: int, ru: str, uz_text: str) -> str:
+    return uz_text.replace(" сум", " so'm") if uz(uid) else ru
+
+
+def tell(c, uid: int, text: str, uz_text: str = None, photo: str = None) -> None:
+    """Сообщение инвестору: клиенту — в XUPING Bonus (по-узбекски, если язык uz), сотруднику — в RADI TEAM."""
+    if is_client(c, uid):
+        if uz_text and uz(uid):
+            text = uz_text.replace(" сум", " so'm")
+        c.execute("INSERT INTO outbox(chat_id, text, via, photo) VALUES(?, ?, 'client', ?)", (uid, text, photo))
+    elif photo:
+        c.execute("INSERT INTO outbox(chat_id, text, photo) VALUES(?, ?, ?)", (uid, text, photo))
     else:
         core.notify(c, uid, text)
 
@@ -479,25 +503,25 @@ def _parse_amount(amount, cur):
 
 def request(uid: int, amount, currency: str = None):
     if not can_invest(uid):
-        return False, "Инвестиции доступны только по приглашению руководителя."
+        return False, T(uid, "Инвестиции доступны только по приглашению руководителя.", "Investitsiya faqat rahbar taklifi bilan ochiladi.")
     if access_status(uid) != "approved":
         return False, "Сначала подайте заявку на участие — руководитель откроет доступ."
     cur = cur_of(currency)
     if currency and currency not in CURRENCIES:
-        return False, "Выберите валюту."
+        return False, T(uid, "Выберите валюту.", "Valyutani tanlang.")
     try:
         amount = _parse_amount(amount, cur)
     except (ValueError, OverflowError):
-        return False, "Введите сумму числом."
+        return False, T(uid, "Введите сумму числом.", "Summani raqam bilan yozing.")
     cfg = CURRENCIES[cur]
     if amount < cfg["min"]:
-        return False, f"Минимальная сумма — {money(cfg['min'], cur)}."
+        return False, T(uid, f"Минимальная сумма — {money(cfg['min'], cur)}.", f"Eng kam summa — {money(cfg['min'], cur)}.")
     if amount > cfg["max"]:
-        return False, f"Максимальная сумма — {money(cfg['max'], cur)}."
+        return False, T(uid, f"Максимальная сумма — {money(cfg['max'], cur)}.", f"Eng ko'p summa — {money(cfg['max'], cur)}.")
     kind = listed(uid) or "staff"
     with core.db() as c:
         if c.execute("SELECT COUNT(*) FROM investments WHERE user_id=? AND status='pending'", (uid,)).fetchone()[0]:
-            return False, "У вас уже есть заявка на рассмотрении. Дождитесь ответа или отмените её."
+            return False, T(uid, "У вас уже есть заявка на рассмотрении. Дождитесь ответа или отмените её.", "Sizda ko'rib chiqilayotgan ariza bor. Javobni kuting yoki uni bekor qiling.")
         cr = c.execute(
             "INSERT INTO investments(user_id, amount, months, status, created_at, currency, kind) "
             "VALUES(?, ?, ?, 'pending', ?, ?, ?)",
@@ -513,7 +537,7 @@ def request(uid: int, amount, currency: str = None):
             f"Подтвердите, когда получите деньги.",
             [[("✅ Деньги получил", f"inv:ok:{inv_id}"), ("✕ Отклонить", f"inv:no:{inv_id}")]],
         )
-    return True, "📨 Заявка отправлена руководителю. Передайте ему деньги — после подтверждения ваш капитал начнёт работать в товаре."
+    return True, T(uid, "📨 Заявка отправлена руководителю. Передайте ему деньги — после подтверждения ваш капитал начнёт работать в товаре.", "📨 Ariza rahbarga yuborildi. Pulni unga topshiring — tasdiqlangach kapitalingiz tovarda ishlay boshlaydi.")
 
 
 def cancel(uid: int, inv_id: int):
@@ -526,7 +550,7 @@ def cancel(uid: int, inv_id: int):
         c.execute("UPDATE investments SET status='cancelled', decided_at=? WHERE id=?",
                   (core.now().strftime(core.FMT), inv_id))
         notify_team(c, f"↩️ {person(uid)} отменил(а) заявку на инвестицию №{inv_id} ({money(r['amount'], r['currency'])}).")
-    return True, "Заявка отменена."
+    return True, T(uid, "Заявка отменена.", "Ariza bekor qilindi.")
 
 
 def mine(uid: int) -> dict:
@@ -568,7 +592,8 @@ def decide(inv_id: int, approve: bool):
         cur = cur_of(r["currency"])
         if not approve:
             c.execute("UPDATE investments SET status='rejected', decided_at=? WHERE id=?", (now, inv_id))
-            tell(c, r["user_id"], f"✕ Заявка на инвестицию {money(r['amount'], cur)} отклонена руководителем.")
+            tell(c, r["user_id"], f"✕ Заявка на инвестицию {money(r['amount'], cur)} отклонена руководителем.",
+                 f"✕ {money(r['amount'], cur)} investitsiya arizasi rahbar tomonidan rad etildi.")
             return True, f"✕ Заявка отклонена: {who}, {money(r['amount'], cur)}"
         start = _today()
         end = add_months(start, r["months"])
@@ -581,7 +606,13 @@ def decide(inv_id: int, approve: bool):
                     f"Срок: {start:%d.%m.%Y} — {end:%d.%m.%Y}\n"
                     f"Ваша доля прибыли зависит от итогов продаж каждого месяца. "
                     f"Ожидаемо: {money(a * ANNUAL_MIN / 100, cur)} – {money(a * ANNUAL_MAX / 100, cur)} (не гарантируется).\n"
-                    f"Доля прибыли за каждый месяц будет видна в кабинете.")
+                    f"Доля прибыли за каждый месяц будет видна в кабинете.",
+             f"✅ Tovarga investitsiya qabul qilindi!\n"
+             f"Kapital: {money(a, cur)}\n"
+             f"Muddat: {start:%d.%m.%Y} — {end:%d.%m.%Y}\n"
+             f"Foyda ulushingiz har oyning savdo natijasiga bog'liq. "
+             f"Kutilmoqda: {money(a * ANNUAL_MIN / 100, cur)} – {money(a * ANNUAL_MAX / 100, cur)} (kafolatlanmaydi).\n"
+             f"Har oy uchun foyda ulushi kabinetda ko'rinadi.")
     return True, f"✅ Инвестиция принята: {who}, {money(r['amount'], cur)} до {end:%d.%m.%Y}"
 
 
@@ -626,7 +657,9 @@ def set_level(ym: str, level: str):
         verb = "изменена" if old else "подведён"
         for uid, earned in per_user.items():
             tell(c, uid, f"📊 Итог месяца {verb}: {month_title(ym).lower()} — {lv['emoji']} {lv['title'].lower()} месяц\n"
-                         f"Ваша доля прибыли за месяц: +{money_multi(earned)}")
+                         f"Ваша доля прибыли за месяц: +{money_multi(earned)}",
+                 f"📊 Oy natijasi: {UZ_MONTHS[int(ym[5:]) - 1]} {ym[:4]} — {lv['emoji']} {UZ_LEVELS.get(level, '')} oy\n"
+                 f"Shu oy uchun foyda ulushingiz: +{money_multi(earned)}")
     return True, f"{lv['emoji']} {month_title(ym)}: {lv['title'].lower()} месяц"
 
 
@@ -647,7 +680,9 @@ def mark_paid(inv_id: int):
         notify_team(c, f"💸 Выплачено: инвестиция №{inv_id}, {person(r['user_id'])} — {money(row['payout'], cur)}", kind="payout")
         tell(c, r["user_id"], f"💸 Инвестиция №{inv_id} выплачена: {money(row['payout'], cur)} "
                                      f"(капитал {money(r['amount'], cur)} + доля прибыли {money(row['accrued'], cur)}). "
-                                     f"Спасибо, что инвестируете в команду!")
+                                     f"Спасибо, что инвестируете в команду!",
+             f"💸 №{inv_id} investitsiya to'landi: {money(row['payout'], cur)} "
+             f"(kapital {money(r['amount'], cur)} + foyda ulushi {money(row['accrued'], cur)}). Ishonchingiz uchun rahmat!")
     return True, f"💸 Выплачено: {person(r['user_id'])}, {money(row['payout'], cur)}"
 
 
@@ -667,11 +702,11 @@ def early_request(uid: int, inv_id: int, full_name: str = "", phone: str = "", r
     full_name, requisites = str(full_name or "").strip()[:100], str(requisites or "").strip()[:300]
     phone = str(phone or "").strip()[:30]
     if len(full_name) < 3:
-        return False, "Укажите ФИО полностью."
+        return False, T(uid, "Укажите ФИО полностью.", "F.I.Sh. ni to'liq yozing.")
     if not 9 <= len(_digits(phone)) <= 15:
-        return False, "Укажите номер телефона, например +998 90 123 45 67."
+        return False, T(uid, "Укажите номер телефона, например +998 90 123 45 67.", "Telefon raqamini yozing, masalan +998 90 123 45 67.")
     if len(requisites) < 4:
-        return False, "Укажите реквизиты: номер карты или банк и счёт."
+        return False, T(uid, "Укажите реквизиты: номер карты или банк и счёт.", "Rekvizitlarni yozing: karta raqami yoki bank va hisob raqami.")
     today, rated = _today(), ratings()
     with core.db() as c:
         r = c.execute("SELECT * FROM investments WHERE id=? AND user_id=?", (inv_id, uid)).fetchone()
@@ -682,7 +717,7 @@ def early_request(uid: int, inv_id: int, full_name: str = "", phone: str = "", r
         if row["status"] != "active":
             return False, "Срок инвестиции уже закончился — вам выплатят капитал и долю прибыли."
         if r["early_at"]:
-            return False, "Заявка на досрочный выход уже отправлена."
+            return False, T(uid, "Заявка на досрочный выход уже отправлена.", "Muddatidan oldin chiqish arizasi allaqachon yuborilgan.")
         info = json.dumps({"name": full_name, "phone": phone, "requisites": requisites}, ensure_ascii=False)
         c.execute("UPDATE investments SET early_at=?, early_info=? WHERE id=?",
                   (core.now().strftime(core.FMT), info, inv_id))
@@ -698,7 +733,7 @@ def early_request(uid: int, inv_id: int, full_name: str = "", phone: str = "", r
             f"Реквизиты: {requisites}",
             [[("✅ Выплатить", f"inv_early:ok:{inv_id}"), ("✕ Отклонить", f"inv_early:no:{inv_id}")]],
             kind="early")
-    return True, f"📨 Заявка на досрочный выход отправлена. Вам вернут капитал {money(r['amount'], cur)}."
+    return True, T(uid, f"📨 Заявка на досрочный выход отправлена. Вам вернут капитал {money(r['amount'], cur)}.", f"📨 Muddatidan oldin chiqish arizasi yuborildi. Sizga kapital {money(r['amount'], cur)} qaytariladi.")
 
 
 def early_cancel(uid: int, inv_id: int):
@@ -709,7 +744,7 @@ def early_cancel(uid: int, inv_id: int):
         c.execute("UPDATE investments SET early_at=NULL WHERE id=?", (inv_id,))
         notify_team(c, f"↩️ {person(uid)} передумал(а) выходить из инвестиции №{inv_id} — она продолжает работать.",
                     kind="early")
-    return True, "Заявка отменена — инвестиция продолжает работать."
+    return True, T(uid, "Заявка отменена — инвестиция продолжает работать.", "Ariza bekor qilindi — investitsiya ishlashda davom etadi.")
 
 
 def early_reject(inv_id: int):
@@ -718,7 +753,8 @@ def early_reject(inv_id: int):
         if not r or r["status"] != "active" or not r["early_at"]:
             return False, "Заявки на досрочный выход уже нет."
         c.execute("UPDATE investments SET early_at=NULL WHERE id=?", (inv_id,))
-        tell(c, r["user_id"], f"✕ Досрочный выход из инвестиции №{inv_id} отклонён — она продолжает работать.")
+        tell(c, r["user_id"], f"✕ Досрочный выход из инвестиции №{inv_id} отклонён — она продолжает работать.",
+             f"✕ №{inv_id} investitsiyadan muddatidan oldin chiqish rad etildi — u ishlashda davom etadi.")
     return True, f"✕ Отклонено: {person(r['user_id'])}, инвестиция продолжает работать"
 
 
@@ -742,9 +778,11 @@ def early_pay(inv_id: int, method: str, report: str, post_to_group: bool = True)
         if post_to_group:
             notify_team(c, caption, kind="early", photo=report)
         tell(c, r["user_id"], f"↩️ Досрочный выход из инвестиции №{inv_id}: вам возвращён капитал {money(r['amount'], cur)} "
-                                     f"({PAY_METHODS[method]}). Фото-отчёт ниже.")
-        c.execute("INSERT INTO outbox(chat_id, text, photo) VALUES(?, ?, ?)",
-                  (r["user_id"], f"📸 Отчёт о выплате по инвестиции №{inv_id}", report))
+                                     f"({PAY_METHODS[method]}). Фото-отчёт ниже.",
+             f"↩️ №{inv_id} investitsiyadan muddatidan oldin chiqish: kapital {money(r['amount'], cur)} qaytarildi. "
+             f"Foto-hisobot pastda.")
+        tell(c, r["user_id"], f"📸 Отчёт о выплате по инвестиции №{inv_id}", f"📸 №{inv_id} investitsiya bo'yicha to'lov hisoboti",
+             photo=report)
     return True, f"↩️ Капитал возвращён досрочно: {who}, {money(r['amount'], cur)} ({PAY_METHODS[method]})"
 
 
@@ -780,6 +818,41 @@ def waiting_report(admin_id: int):
 def stop_waiting(admin_id: int) -> None:
     with core.db() as c:
         c.execute("DELETE FROM flags WHERE name=?", (f"inv_pay:{admin_id}",))
+
+
+def person_info(uid: int) -> dict:
+    """Для карточки сотрудника / клиента: открыт ли раздел, итоги, заявки, ближайшая выплата и вся история."""
+    today, rated = _today(), ratings()
+    with core.db() as c:
+        acc = c.execute("SELECT status, kind FROM invest_access WHERE user_id=?", (uid,)).fetchone()
+        rows = [_row(r, today, rated) for r in c.execute(
+            "SELECT * FROM investments WHERE user_id=? AND status!='cancelled' ORDER BY id DESC", (uid,))]
+    name = person(uid)
+    for r in rows:
+        r["name"], r["kind"] = name, r.get("kind") or "staff"
+    live = [r for r in rows if r["status"] in ("active", "rating", "matured")]
+    nxt = min(live, key=lambda r: (r["end_date"] or "")) if live else None
+    return {
+        "on": bool(acc and acc["status"] == "approved"),
+        "kind": (acc["kind"] or "staff") if acc else None,
+        "busy": any(r["status"] in ("pending", "active", "rating", "matured") for r in rows),
+        "invested": by_cur(live, "amount"),
+        "accrued": by_cur(live, "accrued"),
+        "payout": by_cur(live, "payout"),
+        "earned": by_cur([r for r in rows if r["status"] == "paid"], "accrued"),
+        "pending": [r for r in rows if r["status"] == "pending"],
+        "next": {"date": nxt["end"], "amount": nxt["payout"], "currency": nxt["currency"], "id": nxt["id"],
+                 "status": nxt["status"]} if nxt else None,
+        "history": rows,
+    }
+
+
+def people_map() -> dict:
+    """{uid: person_info} — у кого доступ открыт или есть инвестиции (для карточек сотрудников)."""
+    with core.db() as c:
+        ids = {r[0] for r in c.execute("SELECT user_id FROM invest_access WHERE status='approved'")}
+        ids |= {r[0] for r in c.execute("SELECT DISTINCT user_id FROM investments WHERE status!='cancelled'")}
+    return {str(u): person_info(u) for u in ids}
 
 
 def overview() -> dict:
@@ -858,7 +931,10 @@ def check_matured() -> None:
         with core.db() as c:
             tell(c, r["user_id"], f"🎉 Срок вашей инвестиции №{r['id']} закончился!\n"
                                          f"К выплате: {money(row['payout'], cur)} (капитал {money(r['amount'], cur)} + "
-                                         f"доля прибыли {money(row['accrued'], cur)}). Руководитель получил уведомление.")
+                                         f"доля прибыли {money(row['accrued'], cur)}). Руководитель получил уведомление.",
+                 f"🎉 №{r['id']} investitsiyangiz muddati tugadi!\n"
+                 f"To'lovga: {money(row['payout'], cur)} (kapital {money(r['amount'], cur)} + "
+                 f"foyda ulushi {money(row['accrued'], cur)}). Rahbarga xabar berildi.")
             notify_team(c, f"⏰ Пора выплатить инвестицию №{r['id']}: {person(r['user_id'])} — "
                                   f"{money(row['payout'], cur)}.\nПосле выплаты отметьте в кабинете → Инвестиции.",
                         kind="payout")
