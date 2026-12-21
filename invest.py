@@ -430,6 +430,11 @@ def access_remove(uid: int):
                          (uid,)).fetchone()[0]
         if busy:
             return False, "Есть работающая инвестиция или заявка — убрать из списка можно после выплаты."
+        if (r["kind"] or "staff") == "client":
+            tell(c, uid, "🔒 Раздел «Инвестиции» в XUPING Bonus для вас закрыт. Подробности — у вашего менеджера.",
+                 "🔒 XUPING Bonus'dagi «Investitsiyalar» bo'limi siz uchun yopildi. Batafsil — menejeringizdan.")
+        else:
+            tell(c, uid, "🔒 Раздел «Инвестиции» для вас закрыт. Подробности — у руководителя.")
         c.execute("UPDATE invest_access SET status='removed', decided_at=? WHERE user_id=?",
                   (core.now().strftime(core.FMT), uid))
     return True, f"Убран(а) из списка: {person(uid)}"
