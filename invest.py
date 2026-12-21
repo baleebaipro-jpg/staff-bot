@@ -67,6 +67,9 @@ def listed(uid):
     return r["kind"] or "staff"
 SOON_TEXT = "💰 Раздел «Инвестиции» скоро появится ⏳"
 TERM = getattr(config, "INVEST_TERM_MONTHS", 12)
+# Виды инвестиций — срок в месяцах. Ориентиры прибыли, суммы и досрочный выход у всех одинаковые.
+TERMS = list(getattr(config, "INVEST_TERMS", [6, 12, 24]))
+TERMS_TEXT = ", ".join(map(str, TERMS[:-1])) + (" или " + str(TERMS[-1]) if len(TERMS) > 1 else str(TERMS[0]))
 LEVELS = getattr(config, "INVEST_LEVELS", {
     "weak": {"title": "Слабый", "emoji": "🟠", "annual": 18.0},
     "mid": {"title": "Средний", "emoji": "🟡", "annual": 20.5},
@@ -506,11 +509,17 @@ def _parse_amount(amount, cur):
     return int(s.replace(".", "").replace(",", ""))
 
 
-def request(uid: int, amount, currency: str = None):
+def request(uid: int, amount, currency: str = None, months=None):
     if not can_invest(uid):
         return False, T(uid, "Инвестиции доступны только по приглашению руководителя.", "Investitsiya faqat rahbar taklifi bilan ochiladi.")
     if access_status(uid) != "approved":
         return False, "Сначала подайте заявку на участие — руководитель откроет доступ."
+    try:
+        months = int(months or TERM)
+    except (TypeError, ValueError):
+        months = 0
+    if months not in TERMS:
+        return False, T(uid, "Выберите срок инвестиции.", "Investitsiya muddatini tanlang.")
     cur = cur_of(currency)
     if currency and currency not in CURRENCIES:
         return False, T(uid, "Выберите валюту.", "Valyutani tanlang.")
@@ -530,14 +539,14 @@ def request(uid: int, amount, currency: str = None):
         cr = c.execute(
             "INSERT INTO investments(user_id, amount, months, status, created_at, currency, kind) "
             "VALUES(?, ?, ?, 'pending', ?, ?, ?)",
-            (uid, amount, TERM, core.now().strftime(core.FMT), cur, kind))
+            (uid, amount, months, core.now().strftime(core.FMT), cur, kind))
         inv_id = cr.lastrowid
-        lo, hi = amount * ANNUAL_MIN / 100, amount * ANNUAL_MAX / 100
+        lo, hi = amount * ANNUAL_MIN / 100 * months / 12, amount * ANNUAL_MAX / 100 * months / 12
         notify_team(
             c,
             f"💰 Заявка на инвестицию №{inv_id}" + (" · 👤 клиент" if kind == "client" else "") + "\n"
             f"👤 {person(uid)}\n"
-            f"Капитал: {money(amount, cur)} в товар на {TERM} мес.\n"
+            f"Капитал: {money(amount, cur)} в товар на {months} мес.\n"
             f"Ожидаемая доля прибыли: {money(lo, cur)} – {money(hi, cur)} (не гарантируется)\n\n"
             f"Подтвердите, когда получите деньги.",
             [[("✅ Деньги получил", f"inv:ok:{inv_id}"), ("✕ Отклонить", f"inv:no:{inv_id}")]],
@@ -576,7 +585,7 @@ def mine(uid: int) -> dict:
 
 def cfg_info() -> dict:
     """Настройки для кабинета (без ориентиров прибыли в тексте — только для расчёта)."""
-    return {"levels": levels_info(), "term": TERM, "min": MIN_AMOUNT, "max": MAX_AMOUNT, "currency": CURRENCY,
+    return {"levels": levels_info(), "term": TERM, "terms": TERMS, "min": MIN_AMOUNT, "max": MAX_AMOUNT, "currency": CURRENCY,
             "currencies": [{"key": k, "title": v["title"], "sign": v["sign"], "min": v["min"], "max": v["max"],
                             "cents": bool(v.get("cents"))} for k, v in CURRENCIES.items()],
             "annual_min": ANNUAL_MIN, "annual_max": ANNUAL_MAX, "history": history_public()}
@@ -610,13 +619,15 @@ def decide(inv_id: int, approve: bool):
                     f"Капитал: {money(a, cur)}\n"
                     f"Срок: {start:%d.%m.%Y} — {end:%d.%m.%Y}\n"
                     f"Ваша доля прибыли зависит от итогов продаж каждого месяца. "
-                    f"Ожидаемо: {money(a * ANNUAL_MIN / 100, cur)} – {money(a * ANNUAL_MAX / 100, cur)} (не гарантируется).\n"
+                    f"Ожидаемо за {r['months']} мес.: {money(a * ANNUAL_MIN / 100 * r['months'] / 12, cur)} – "
+                    f"{money(a * ANNUAL_MAX / 100 * r['months'] / 12, cur)} (не гарантируется).\n"
                     f"Доля прибыли за каждый месяц будет видна в кабинете.",
              f"✅ Tovarga investitsiya qabul qilindi!\n"
              f"Kapital: {money(a, cur)}\n"
              f"Muddat: {start:%d.%m.%Y} — {end:%d.%m.%Y}\n"
              f"Foyda ulushingiz har oyning savdo natijasiga bog'liq. "
-             f"Kutilmoqda: {money(a * ANNUAL_MIN / 100, cur)} – {money(a * ANNUAL_MAX / 100, cur)} (kafolatlanmaydi).\n"
+             f"{r['months']} oyda kutilmoqda: {money(a * ANNUAL_MIN / 100 * r['months'] / 12, cur)} – "
+             f"{money(a * ANNUAL_MAX / 100 * r['months'] / 12, cur)} (kafolatlanmaydi).\n"
              f"Har oy uchun foyda ulushi kabinetda ko'rinadi.")
     return True, f"✅ Инвестиция принята: {who}, {money(r['amount'], cur)} до {end:%d.%m.%Y}"
 

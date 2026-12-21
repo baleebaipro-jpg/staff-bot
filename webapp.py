@@ -2422,7 +2422,7 @@ def api_proj(uid, data):
 @app.post("/api/invest_request")
 @need_user()
 def api_invest_request(uid, data):
-    ok, msg = invest.request(uid, data.get("amount", ""), data.get("currency") or None)
+    ok, msg = invest.request(uid, data.get("amount", ""), data.get("currency") or None, data.get("months") or None)
     return jsonify(ok=ok, msg=msg)
 
 
@@ -4519,6 +4519,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <details class="inv-form" id="inv-form">
         <summary class="btn btn-main" id="inv-open" style="display:block;text-align:center;margin-top:10px">➕ Инвестировать в товар</summary>
         <div style="margin-top:12px">
+          <div class="quick hidden" id="inv-terms" style="margin:0 0 8px"></div>
           <div class="quick hidden" id="inv-curs" style="margin:0 0 10px"></div>
           <input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="Сумма">
           <div class="inv-calc" id="inv-calc"></div>
@@ -6827,7 +6828,7 @@ function invItem(r, admin) {
   }
   const bar = ["active", "rating", "matured"].includes(r.status)
     ? `<div class="bar mini-bar"><div style="width:${r.progress}%"></div></div>` : "";
-  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)}</b>
+  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)} <span class="hint" style="font-size:13px;font-weight:500">· ${r.months} ${IL("мес.", "oy")}</span></b>
     <span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span></div>
     ${bar}<div class="inv-sub hint">${sub}</div>${months}${act}</div>`;
 }
@@ -6967,6 +6968,17 @@ function payForm(d) {
 }
 
 let invCurSel = null;  // валюта новой заявки (UZS / USD)
+let invTermSel = null;  // срок новой заявки: 6 / 12 / 24 мес.
+const invTerms = () => (data.invest_cfg.terms && data.invest_cfg.terms.length) ? data.invest_cfg.terms : [data.invest_cfg.term];
+const invTermNow = () => invTerms().includes(invTermSel) ? invTermSel : (invTerms().includes(data.invest_cfg.term) ? data.invest_cfg.term : invTerms()[0]);
+const termsText = () => { const t = invTerms(); return t.length > 1 ? t.slice(0, -1).join(", ") + IL(" или ", " yoki ") + t[t.length - 1] : String(t[0]); };
+function renderInvTerms() {
+  const list = invTerms(); invTermSel = invTermNow();
+  $("inv-terms").classList.toggle("hidden", list.length < 2);
+  $("inv-terms").innerHTML = list.map(t => `<button data-it="${t}" class="${t === invTermSel ? "on" : ""}">📅 ${t} ${IL("мес.", "oy")}</button>`).join("");
+  document.querySelectorAll("#inv-terms [data-it]").forEach(b => b.onclick = () => {
+    invTermSel = +b.dataset.it; renderInvTerms(); renderInvCalc(); });
+}
 const invCurNow = () => invCur(invCurSel).key;
 const invAmount = () => invCur(invCurSel).cents
   ? (+$("inv-amount").value.replace(/[^\d.,]/g, "").replace(",", ".") || 0)
@@ -6976,7 +6988,7 @@ function renderInvCurs() {
   $("inv-curs").classList.toggle("hidden", list.length < 2);
   if (!list.some(c => c.key === invCurSel)) invCurSel = (list[0] || {}).key;
   const uzT = {UZS: "So'm", USD: "Dollar"};
-  $("inv-curs").innerHTML = list.map(c => `<button data-ic="${c.key}" class="${c.key === invCurSel ? "on" : ""}">${esc(invUz() && c.key === "UZS" ? "So'm" : (invUz() ? (uzT[c.key] || c.title) : c.title) + " · " + invSum(0, c.key).replace(/^0 /, ""))}</button>`).join("");
+  $("inv-curs").innerHTML = list.map(c => `<button data-ic="${c.key}" class="${c.key === invCurSel ? "on" : ""}">${esc(c.key === "UZS" ? IL("Сум", "So'm") : (invUz() ? (uzT[c.key] || c.title) : c.title) + " · " + invSum(0, c.key).replace(/^0 /, ""))}</button>`).join("");
   $("inv-amount").placeholder = `${IL("Сумма", "Summa")}, ${invSum(0, invCurSel).replace(/^0 /, "")}`;
   document.querySelectorAll("#inv-curs [data-ic]").forEach(b => b.onclick = () => {
     if (invCurSel === b.dataset.ic) return;
@@ -6990,12 +7002,13 @@ function addMonths(d, m) {
 function renderInvCalc() {
   const cfg = data.invest_cfg, a = invAmount(), k = invCurNow(), cc = invCur(k), sum = n => invSum(n, k);
   if (!a) { $("inv-calc").innerHTML = IL(`Сумма от ${sum(cc.min)} до ${sum(cc.max)}`, `Summa ${sum(cc.min)} dan ${sum(cc.max)} gacha`); return; }
-  const lo = a * cfg.annual_min / 100 * cfg.term / 12, hi = a * cfg.annual_max / 100 * cfg.term / 12;
-  const end = addMonths(new Date(), cfg.term).toLocaleDateString("ru-RU");
-  $("inv-calc").innerHTML = IL(`Ожидаемая доля прибыли за ${cfg.term} мес.: <b>+${sum(lo)} – ${sum(hi)}</b><br>
+  const term = invTermNow();
+  const lo = a * cfg.annual_min / 100 * term / 12, hi = a * cfg.annual_max / 100 * term / 12;
+  const end = addMonths(new Date(), term).toLocaleDateString("ru-RU");
+  $("inv-calc").innerHTML = IL(`Ожидаемая доля прибыли за ${term} мес.: <b>+${sum(lo)} – ${sum(hi)}</b><br>
     Ожидается к выплате: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · примерно ${end}<br>
     <span class="hint" style="font-size:12.5px">Прибыль зависит от продаж и не гарантируется</span>`,
-    `${cfg.term} oyda kutilayotgan foyda ulushi: <b>+${sum(lo)} – ${sum(hi)}</b><br>
+    `${term} oyda kutilayotgan foyda ulushi: <b>+${sum(lo)} – ${sum(hi)}</b><br>
     To'lovga kutilmoqda: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · taxminan ${end}<br>
     <span class="hint" style="font-size:12.5px">Foyda savdoga bog'liq va kafolatlanmaydi</span>`) +
     (a < cc.min ? `<br><span style="color:var(--orange)">${IL("Мин. сумма", "Eng kam summa")} — ${sum(cc.min)}</span>` : "") +
@@ -7023,29 +7036,30 @@ function renderInvestMe() {
   $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, IL("вложено", "kiritilgan")], ["+" + sumM(m.accrued).replace(/ · /g, "<br>+"), IL("доля прибыли", "foyda ulushi"), "var(--green)"],
       [m.payout, IL("капитал + прибыль", "kapital + foyda")]]) : "")
     + (m.items.length ? m.items.slice(0, 10).map(r => invItem(r, false)).join("")
-       : `<div class="empty">${IL(`Инвестируйте в товар компании на ${cfg.term} мес. и получайте долю прибыли от продаж 📈`,
-           `Kompaniya tovariga ${cfg.term} oyga investitsiya qiling va savdo foydasidan ulush oling 📈`)}</div>`)
+       : `<div class="empty">${IL(`Инвестируйте в товар компании на ${termsText()} мес. и получайте долю прибыли от продаж 📈`,
+           `Kompaniya tovariga ${termsText()} oyga investitsiya qiling va savdo foydasidan ulush oling 📈`)}</div>`)
     + (hist.length ? `<div class="inv-h">${IL("Как прошли месяцы", "Oylar qanday o'tdi")}</div><div class="mchips">${hist.map(h =>
         `<span>${esc(invMonth(h.month, h.title))} ${lvlTag(h.level)}</span>`).join("")}</div>` : "")
     + (Object.values(m.earned || {}).some(v => v) ? `<div class="hint" style="font-size:13px;margin-top:8px">${IL("Всего получено прибыли", "Jami olingan foyda")}: <b style="color:var(--green)">${sumM(m.earned)}</b></div>` : "");
   const lv = cfg.levels.map(l => lvlTag(l.key)).join(", ");
   $("inv-rules").innerHTML = IL(`Это не вклад и не проценты: ваш капитал работает в товаре компании, а вы получаете долю прибыли от продаж. ` +
     `Каждый месяц руководитель подводит итог продаж — ${lv} месяц — от него зависит ваша доля прибыли.<br>` +
-    `Деньги передаются руководителю лично, капитал начинает работать со дня подтверждения. Через ${cfg.term} мес. вы получаете капитал и долю прибыли. ` +
+    `Деньги передаются руководителю лично, капитал начинает работать со дня подтверждения. В конце срока (${termsText()} мес. — на выбор) вы получаете капитал и долю прибыли. ` +
     `Досрочный выход — по заявке: возвращается только капитал, доля прибыли не выплачивается.`,
     `Bu omonat ham, foiz ham emas: kapitalingiz kompaniya tovarida ishlaydi, siz esa savdo foydasidan ulush olasiz. ` +
     `Har oy rahbar savdo natijasini belgilaydi — ${lv} oy — foyda ulushingiz shunga bog'liq.<br>` +
-    `Pul rahbarga shaxsan topshiriladi, kapital tasdiqlangan kundan ishlay boshlaydi. ${cfg.term} oydan keyin kapital va foyda ulushini olasiz. ` +
+    `Pul rahbarga shaxsan topshiriladi, kapital tasdiqlangan kundan ishlay boshlaydi. Muddat oxirida (${termsText()} oy — tanlovingiz bo'yicha) kapital va foyda ulushini olasiz. ` +
     `Muddatidan oldin chiqish — ariza orqali: faqat kapital qaytariladi, foyda ulushi to'lanmaydi.`);
   const pend = m.items.some(r => r.status === "pending"), ready = m.items.some(r => r.status === "matured");
   setFolderSub(live.length
     ? `${IL("Вложено", "Kiritilgan")} ${sumM(m.invested)} · <span style="color:var(--green)">+${sumM(m.accrued)}</span>${ready ? IL(" · 🎉 к выплате", " · 🎉 to'lovga tayyor") : ""}`
     : pend ? IL("⏳ Заявка ждёт руководителя", "⏳ Ariza rahbarda ko'rib chiqilmoqda") : IL("Инвестиции в товар · доля прибыли от продаж", "Tovarga investitsiya · savdo foydasidan ulush"));
-  $("inv-page-sub").textContent = IL(`Инвестиция в товар на ${cfg.term} мес. · доля прибыли зависит от итогов продаж каждого месяца`,
-    `Tovarga ${cfg.term} oyga investitsiya · foyda ulushi har oyning savdo natijasiga bog'liq`);
+  $("inv-page-sub").textContent = IL(`Инвестиция в товар на ${termsText()} мес. · доля прибыли зависит от итогов продаж каждого месяца`,
+    `Tovarga ${termsText()} oyga investitsiya · foyda ulushi har oyning savdo natijasiga bog'liq`);
   $("inv-title").textContent = IL("💰 Мои инвестиции", "💰 Mening investitsiyalarim");
   $("inv-open").textContent = IL("➕ Инвестировать в товар", "➕ Tovarga investitsiya qilish");
   $("inv-send").textContent = IL("Подать заявку", "Ariza yuborish");
+  renderInvTerms();
   renderInvCurs();
   renderInvCalc();
   bindInvest();
@@ -7070,10 +7084,10 @@ $("ia-send").onclick = () => {
       .then(() => { $("ia-plan").value = ""; $("ia-note").value = ""; }));
 };
 $("inv-send").onclick = () => {
-  const a = invAmount(), cfg = data.invest_cfg, cur = invCurNow();
+  const a = invAmount(), cur = invCurNow(), term = invTermNow();
   if (!a) return toast(IL("Введите сумму", "Summani yozing"));
-  tg.showConfirm(IL(`Инвестировать ${sum(a, cur)} в товар на ${cfg.term} мес.?`, `${sum(a, cur)} ni ${cfg.term} oyga tovarga investitsiya qilasizmi?`), ok => ok &&
-    action("/api/invest_request", {amount: String(a), currency: cur}).then(() => {
+  tg.showConfirm(IL(`Инвестировать ${sum(a, cur)} в товар на ${term} мес.?`, `${sum(a, cur)} ni ${term} oyga tovarga investitsiya qilasizmi?`), ok => ok &&
+    action("/api/invest_request", {amount: String(a), currency: cur, months: invTermNow()}).then(() => {
       if (data.invest.items.some(r => r.status === "pending")) { $("inv-amount").value = ""; $("inv-form").open = false; }
     }));
 };
