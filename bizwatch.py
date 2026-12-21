@@ -236,7 +236,7 @@ async def _on_message(m, edited: bool, bot) -> None:
     if not outgoing and not old and not edited:
         try:  # RADI Chat: раздача новых клиентов менеджерам «по очереди»
             import msgr
-            msgr.on_incoming(chat.id)
+            msgr.on_incoming(chat.id, owner_tg=(row["user_id"] if row else 0))  # робот того номера, куда написали
         except Exception as e:  # noqa: BLE001
             print("msgr.on_incoming:", e)
         import autoreply  # ответ по словам из CRM → «🤖 Автоответы» (если правило подошло)

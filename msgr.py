@@ -73,7 +73,8 @@ def init() -> None:
                 PRIMARY KEY(staff_uid, peer));
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
-                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode")):
+                           ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode"),
+                           ("msgr_groups", "number_id")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col in ('funnels', 'contacts_mode') else 'INTEGER'}")
 
@@ -375,6 +376,152 @@ def set_stages(funnel_idx: int, names) -> dict:
                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   (json.dumps(data, ensure_ascii=False),))
     return {"ok": True, "funnel": f, "stages": clean}
+
+
+# ---------- настройки рабочего номера (у каждого номера свои этапы и свой робот) ----------
+# Пока у номера своего нет — берутся общие (так при переходе ничего не меняется).
+
+NUM_ASSIGN_KEYS = ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action")
+
+
+def _num_raw(nid: int) -> dict:
+    with core.db() as c:
+        r = c.execute("SELECT value FROM msgr_kv WHERE key=?", (f"num:{int(nid or 0)}",)).fetchone()
+    try:
+        d = json.loads(r["value"]) if r and r["value"] else {}
+    except Exception:  # noqa: BLE001
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def _num_write(nid: int, d: dict) -> None:
+    with core.db() as c:
+        c.execute("INSERT INTO msgr_kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  (f"num:{int(nid)}", json.dumps(d, ensure_ascii=False)))
+
+
+def num_settings(nid) -> dict:
+    """Этапы, робот и «нет ответа» номера nid (0 / None — общие)."""
+    s = settings()
+    out = {k: s[k] for k in NUM_ASSIGN_KEYS}
+    out["stages"] = stages_all()
+    out["robot"] = None  # None — раздавать всем менеджерам номера
+    out["own"] = False
+    if not nid:
+        return out
+    d = _num_raw(nid)
+    if d:
+        out["own"] = True
+    if d.get("assign_mode") in ASSIGN_MODES:
+        out["assign_mode"] = d["assign_mode"]
+    if "unassigned_visible" in d:
+        out["unassigned_visible"] = bool(d["unassigned_visible"])
+    if "timeout_min" in d:
+        out["timeout_min"] = max(0, min(1440, int(d.get("timeout_min") or 0)))
+    if d.get("timeout_action") in TIMEOUT_ACTIONS:
+        out["timeout_action"] = d["timeout_action"]
+    if isinstance(d.get("stages"), dict):
+        for f in range(1, FUNNEL_COUNT + 1):
+            names = d["stages"].get(str(f))
+            if isinstance(names, list):
+                clean = [str(n).strip()[:30] for n in names if str(n).strip()][:STAGE_MAX]
+                if clean:
+                    out["stages"][str(f)] = clean
+    if isinstance(d.get("robot"), list):
+        out["robot"] = [int(x) for x in d["robot"] if str(x).lstrip("-").isdigit()]
+    return out
+
+
+def save_num_settings(nid: int, assign: dict = None, robot=None) -> dict:
+    nid = int(nid or 0)
+    if not nid:
+        return {"ok": False, "error": "Нет номера."}
+    d = _num_raw(nid)
+    for k, v in (assign or {}).items():
+        if k in NUM_ASSIGN_KEYS:
+            d[k] = v
+    if robot is not None:
+        d["robot"] = [int(x) for x in robot if str(x).lstrip("-").isdigit()]
+    _num_write(nid, d)
+    return {"ok": True}
+
+
+def set_num_stages(nid: int, funnel_idx: int, names) -> dict:
+    nid = int(nid or 0)
+    if not nid:
+        return set_stages(funnel_idx, names)
+    f = _clamp_funnel(funnel_idx)
+    clean = [str(n).strip()[:30] for n in (names or []) if str(n).strip()][:STAGE_MAX] or list(STAGES_DEFAULT)
+    d = _num_raw(nid)
+    st = num_settings(nid)["stages"]
+    st[str(f)] = clean
+    d["stages"] = st
+    _num_write(nid, d)
+    return {"ok": True, "funnel": f, "stages": clean}
+
+
+def copy_num_stages(from_nid: int, to_nid: int) -> dict:
+    to_nid = int(to_nid or 0)
+    if not to_nid:
+        return {"ok": False, "error": "Нет номера."}
+    d = _num_raw(to_nid)
+    d["stages"] = num_settings(int(from_nid or 0))["stages"]
+    _num_write(to_nid, d)
+    return {"ok": True}
+
+
+def number_of_tg(tg_user_id) -> int:
+    """Рабочий номер по Telegram id аккаунта (0 — не подключён)."""
+    if not tg_user_id:
+        return 0
+    with core.db() as c:
+        r = c.execute("SELECT id FROM msgr_numbers WHERE tg_user_id=?", (int(tg_user_id),)).fetchone()
+    return r["id"] if r else 0
+
+
+def number_of_phone(phone) -> int:
+    t = _tail(phone)
+    if not t:
+        return 0
+    with core.db() as c:
+        for r in c.execute("SELECT id, phone FROM msgr_numbers"):
+            if _tail(r["phone"]) == t:
+                return r["id"]
+    return 0
+
+
+def _conn_numbers() -> dict:
+    """conn_id бизнес-подключения → id рабочего номера (по Telegram id аккаунта)."""
+    with core.db() as c:
+        try:
+            rows = c.execute("SELECT b.id AS conn, n.id AS nid FROM biz_connections b "
+                             "JOIN msgr_numbers n ON n.tg_user_id = b.user_id").fetchall()
+        except Exception:  # noqa: BLE001
+            return {}
+    return {r["conn"]: r["nid"] for r in rows}
+
+
+def num_managers(nid: int) -> list:
+    """Менеджеры номера: с логином на этот номер или с телефоном, подключённым к нему."""
+    nid = int(nid or 0)
+    with core.db() as c:
+        a = {r["staff_uid"] for r in c.execute("SELECT staff_uid FROM msgr_logins WHERE number_id=?", (nid,))}
+        b = {r["staff_uid"] for r in c.execute("SELECT DISTINCT staff_uid FROM msgr_devices WHERE number_id=? AND disabled=0 "
+                                                "AND staff_uid IS NOT NULL", (nid,))}
+    return sorted(a | b, key=lambda u: core.name(u).lower())
+
+
+def num_stats() -> dict:
+    """Для списка номеров: сколько менеджеров и чатов у каждого."""
+    conns = _conn_numbers()
+    chats = {}
+    with core.db() as c:
+        for r in c.execute("SELECT conn_id, COUNT(DISTINCT chat_id) AS n FROM biz_messages GROUP BY conn_id"):
+            nid = conns.get(r["conn_id"])
+            if nid:
+                chats[nid] = chats.get(nid, 0) + r["n"]
+        ids = [r["id"] for r in c.execute("SELECT id FROM msgr_numbers")]
+    return {str(n): {"managers": len(num_managers(n)), "chats": chats.get(n, 0)} for n in ids}
 
 
 def chat_funnels(staff_uid: int) -> dict:
@@ -789,7 +936,7 @@ def claim(dev: dict, peer: int) -> dict:
         return {"ok": True, "mine": True}
     if who:
         return {"ok": False, "taken": True, "by": core.name(who)}
-    if settings()["assign_mode"] == "first" and me and peer > 0:
+    if num_settings((dev or {}).get("number_id"))["assign_mode"] == "first" and me and peer > 0:
         assign(peer, me, "first")
         return {"ok": True, "mine": True, "claimed": True}
     return {"ok": False, "error": "Этот чат вам не назначен."}
@@ -798,7 +945,7 @@ def claim(dev: dict, peer: int) -> dict:
 def assignments_for(dev: dict) -> dict:
     """Для приложения: какие чаты мои, какие чужие и как вести себя со свободными."""
     me = (dev or {}).get("staff_uid") or 0
-    s = settings()
+    s = num_settings((dev or {}).get("number_id"))  # этапы и правила рабочего номера этого телефона
     with core.db() as c:
         rows = c.execute("SELECT peer, staff_uid FROM msgr_assign").fetchall()
     sp = staff_perms(me)
@@ -808,7 +955,7 @@ def assignments_for(dev: dict) -> dict:
             "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
             "others": [r["peer"] for r in rows if r["staff_uid"] != me],
             "funnels": funnels(),                   # 3 воронки (категории клиента)
-            "stages": stages_all(),                 # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
+            "stages": s["stages"],                  # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
             "chat_funnels": chat_funnels(me),       # peer -> номер воронки (1..3)
             "chat_stages": chat_stages(me)}         # peer -> номер этапа внутри воронки (1..10)
 
@@ -821,25 +968,34 @@ def _on_shift(uid: int) -> bool:
         return True
 
 
-def on_incoming(peer: int) -> None:
-    """Новое сообщение клиента (из бизнес-бота). Режим «по очереди»: свободный личный чат — следующему на смене."""
-    s = settings()
+def on_incoming(peer: int, owner_tg: int = 0) -> None:
+    """Новое сообщение клиента (из бизнес-бота). Режим «по очереди»: свободный личный чат — следующему на смене
+    среди менеджеров того рабочего номера, на который написал клиент (робот номера)."""
+    nid = number_of_tg(owner_tg)
+    s = num_settings(nid)
     if s["assign_mode"] != "round" or peer <= 0 or owner_of(peer):
         return
     with core.db() as c:
-        devs = c.execute("SELECT DISTINCT staff_uid FROM msgr_devices WHERE disabled=0 AND staff_uid IS NOT NULL").fetchall()
+        if nid:
+            devs = c.execute("SELECT DISTINCT staff_uid FROM msgr_devices WHERE disabled=0 AND staff_uid IS NOT NULL "
+                             "AND number_id=?", (nid,)).fetchall()
+        else:
+            devs = c.execute("SELECT DISTINCT staff_uid FROM msgr_devices WHERE disabled=0 AND staff_uid IS NOT NULL").fetchall()
         cands = sorted(r["staff_uid"] for r in devs)
+        if s["robot"] is not None:
+            cands = [u for u in cands if u in s["robot"]]
         if not cands:
             return
         on = [u for u in cands if _on_shift(u)] or cands
-        r = c.execute("SELECT value FROM msgr_kv WHERE key='round_last'").fetchone()
+        key = f"round_last:{nid}" if nid else "round_last"
+        r = c.execute("SELECT value FROM msgr_kv WHERE key=?", (key,)).fetchone()
         last = int(r["value"]) if r else 0
         nxt = next((u for u in on if u > last), on[0])
-        c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES('round_last', ?)", (str(nxt),))
+        c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES(?, ?)", (key, str(nxt)))
     assign(peer, nxt, "round")
 
 
-def report_groups(items: list) -> None:
+def report_groups(items: list, number_id=None) -> None:
     """Приложение сообщает группы и каналы рабочего аккаунта (бизнес-бот видит только личные чаты)."""
     with core.db() as c:
         for it in (items or [])[:500]:
@@ -849,18 +1005,29 @@ def report_groups(items: list) -> None:
                 continue
             if peer >= 0:
                 continue
-            c.execute("INSERT OR REPLACE INTO msgr_groups(peer, title, kind, seen) VALUES(?, ?, ?, ?)",
-                      (peer, str(it.get("title") or "")[:120], str(it.get("kind") or "group")[:10], _now()))
+            c.execute("INSERT OR REPLACE INTO msgr_groups(peer, title, kind, seen, number_id) VALUES(?, ?, ?, ?, ?)",
+                      (peer, str(it.get("title") or "")[:120], str(it.get("kind") or "group")[:10], _now(),
+                       int(number_id) if number_id else None))
 
 
-def chats_admin(q: str = "", limit: int = 100) -> list:
-    """Для кабинета: последние чаты рабочих аккаунтов и кому назначены."""
+def chats_admin(q: str = "", limit: int = 100, number_id: int = 0) -> list:
+    """Для кабинета: последние чаты рабочих аккаунтов и кому назначены (number_id — только этого номера)."""
     q = (q or "").strip().lower()
+    number_id = int(number_id or 0)
+    conns = [k for k, v in _conn_numbers().items() if v == number_id] if number_id else None
     with core.db() as c:
-        rows = c.execute("SELECT chat_id, MAX(chat_name) AS name, MAX(chat_username) AS un, MAX(sent_at) AS last "
-                         "FROM biz_messages GROUP BY chat_id ORDER BY last DESC LIMIT 500").fetchall()
+        if conns is None:
+            rows = c.execute("SELECT chat_id, MAX(chat_name) AS name, MAX(chat_username) AS un, MAX(sent_at) AS last "
+                             "FROM biz_messages GROUP BY chat_id ORDER BY last DESC LIMIT 500").fetchall()
+            groups = c.execute("SELECT peer, title, kind, seen FROM msgr_groups ORDER BY title").fetchall()
+        else:
+            ph = ",".join("?" * len(conns)) or "''"
+            rows = c.execute("SELECT chat_id, MAX(chat_name) AS name, MAX(chat_username) AS un, MAX(sent_at) AS last "
+                             f"FROM biz_messages WHERE conn_id IN ({ph}) GROUP BY chat_id ORDER BY last DESC LIMIT 500",
+                             conns).fetchall()
+            groups = c.execute("SELECT peer, title, kind, seen FROM msgr_groups WHERE number_id=? ORDER BY title",
+                               (number_id,)).fetchall()
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
-        groups = c.execute("SELECT peer, title, kind, seen FROM msgr_groups ORDER BY title").fetchall()
     out = []
     for g in groups:  # группы и каналы — сверху: по умолчанию их не видит никто
         if q and q not in (g["title"] or "").lower():
@@ -889,16 +1056,24 @@ def check_timeouts() -> None:
     if time.time() - _last_timeout_check < 60:
         return
     _last_timeout_check = time.time()
-    s = settings()
-    if not s["timeout_min"] or s["timeout_action"] == "keep":
+    conns = _conn_numbers()
+    cfg = {nid: num_settings(nid) for nid in set(conns.values())}
+    cfg[0] = num_settings(0)
+    active = [x for x in cfg.values() if x["timeout_min"] and x["timeout_action"] != "keep"]
+    if not active:
         return
-    limit = (core.now() - timedelta(minutes=s["timeout_min"])).strftime(core.FMT)
+    limit = (core.now() - timedelta(minutes=min(x["timeout_min"] for x in active))).strftime(core.FMT)
     with core.db() as c:
-        rows = c.execute("SELECT a.peer, a.staff_uid, m.chat_name, m.sent_at FROM msgr_assign a "
+        rows = c.execute("SELECT a.peer, a.staff_uid, m.chat_name, m.sent_at, m.conn_id FROM msgr_assign a "
                          "JOIN biz_messages m ON m.chat_id = a.peer "
                          "WHERE a.peer > 0 AND m.sent_at = (SELECT MAX(sent_at) FROM biz_messages WHERE chat_id = a.peer) "
                          "AND m.outgoing = 0 AND m.sent_at <= ? GROUP BY a.peer", (limit,)).fetchall()
         for r in rows:
+            s = cfg.get(conns.get(r["conn_id"]), cfg[0])  # правила номера, на который писал клиент
+            if not s["timeout_min"] or s["timeout_action"] == "keep":
+                continue
+            if r["sent_at"] > (core.now() - timedelta(minutes=s["timeout_min"])).strftime(core.FMT):
+                continue
             key = f"timeout:{r['peer']}"
             done = c.execute("SELECT value FROM msgr_kv WHERE key=?", (key,)).fetchone()
             if done and done["value"] == r["sent_at"]:
