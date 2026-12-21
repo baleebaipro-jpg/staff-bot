@@ -996,10 +996,10 @@ async def invest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     if not known(uid):
         return await (to_client_bot(update) if client_bot_on() else client_text(update, context))
-    if not invest_mod.ENABLED:
+    if not invest_mod.open_for(uid):
         return await reply(update, st.s(core.staff_lang(uid) if core.employee(uid) else "ru", "invest_soon"),
                            reply_markup=keyboard(uid))
-    M = invest_mod.money
+    M, MM = invest_mod.money, invest_mod.money_multi
     lines = []
     if invest_mod.can_invest(uid):
         m = invest_mod.mine(uid)
@@ -1013,9 +1013,10 @@ async def invest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 return await reply(update, "\n".join(lines), reply_markup=keyboard(uid))
         else:
             if m["invested"]:
-                lines.append(f"Капитал в товаре: {M(m['invested'])}\n"
-                             f"Доля прибыли: +{M(m['accrued'])}")
+                lines.append(f"Капитал в товаре: {MM(m['invested'])}\n"
+                             f"Доля прибыли: +{MM(m['accrued'])}")
             for r in m["items"]:
+                M = lambda n, _c=r["currency"]: invest_mod.money(n, _c)  # noqa: E731
                 if r["status"] == "pending":
                     lines.append(f"⏳ Заявка {M(r['amount'])} — ждёт руководителя")
                 elif r["status"] == "active":
@@ -1037,9 +1038,9 @@ async def invest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if core.is_admin(uid):
         o = invest_mod.overview()
         lines.append(f"{chr(10) if lines else ''}📊 Инвестиции команды\n"
-                     f"Капитал в товаре: {M(o['invested'])}\n"
-                     f"Доля прибыли инвесторов: {M(o['accrued'])}\n"
-                     f"Ожидается к выплате: {M(o['obligations_min'])} – {M(o['obligations_max'])}\n"
+                     f"Капитал в товаре: {MM(o['invested'])}\n"
+                     f"Доля прибыли инвесторов: {MM(o['accrued'])}\n"
+                     f"Ожидается к выплате: {MM(o['obligations_min'])} – {MM(o['obligations_max'])}\n"
                      f"Заявок ждут: {len(o['pending'])} · досрочный выход: {len(o['early'])} · "
                      f"к выплате сейчас: {len(o['matured'])}")
         for t in o["to_rate"]:
@@ -1081,7 +1082,7 @@ async def invest_chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 class _WaitingReport(filters.MessageFilter):
     """Сообщение-фото от руководителя, от которого ждём фото-отчёт о выплате."""
     def filter(self, message) -> bool:
-        return bool(invest_mod.ENABLED and message.from_user and core.is_admin(message.from_user.id)
+        return bool(invest_mod.ON and message.from_user and core.is_admin(message.from_user.id)
                     and invest_mod.waiting_report(message.from_user.id))
 
 
@@ -1102,7 +1103,7 @@ async def invest_report_photo(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def invest_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Кнопки под сообщениями: «Деньги получил / Отклонить» и оценка месяца."""
     q = update.callback_query
-    if not invest_mod.ENABLED:
+    if not invest_mod.ON:
         return await q.answer(invest_mod.SOON_TEXT, show_alert=True)
     if not core.is_admin(q.from_user.id):
         return await q.answer("Нет доступа.", show_alert=True)
@@ -1219,7 +1220,7 @@ def _periodic_sync() -> list:
     except Exception:
         logging.exception("Справочники продаж")
     try:
-        if invest_mod.ENABLED:
+        if invest_mod.ON:
             invest_mod.check_rating_day()
             invest_mod.check_matured()
     except Exception:
