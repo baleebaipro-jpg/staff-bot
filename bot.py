@@ -1033,7 +1033,7 @@ async def invest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 lv = invest_mod.LEVELS
                 lines.append("\nПоследние месяцы: " + ", ".join(
                     f"{h['title'].split()[0].lower()} {lv[h['level']]['emoji']}" for h in hist))
-            lines.append(f"\nИнвестиция в товар на {invest_mod.TERM} мес. Доля прибыли зависит от итогов продаж "
+            lines.append(f"\nИнвестиция в товар на {invest_mod.TERMS_TEXT} мес. Доля прибыли зависит от итогов продаж "
                          f"каждого месяца.\nИнвестировать — в «{BTN_CABINET}».")
     if core.is_admin(uid):
         o = invest_mod.overview()
