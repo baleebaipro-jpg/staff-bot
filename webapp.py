@@ -122,15 +122,15 @@ def shop_company():
 
 @app.before_request
 def invest_closed():
-    """Пока раздел «Инвестиции» выключен (INVEST_ENABLED = False) — все его действия закрыты."""
-    if not invest.ENABLED and request.path.startswith("/api/invest"):
-        if invest.OWNER_PREVIEW and getattr(g, "_inv_uid", None) is None:
-            try:
-                g._inv_uid = telegram_user_id()
-            except Exception:  # noqa: BLE001
-                g._inv_uid = None
-            if invest.open_for(g._inv_uid):
-                return None  # руководителю раздел открыт (предпросмотр)
+    """Раздел «Инвестиции» открыт только руководителю и людям из его списка «Кому можно инвестировать»
+    (сотрудник — в RADI TEAM, клиент — в XUPING Bonus) или всем сотрудникам при INVEST_ENABLED."""
+    if request.path.startswith("/api/invest"):
+        try:
+            uid = telegram_user_id()
+        except Exception:  # noqa: BLE001
+            uid = None
+        if uid is not None and invest.open_for(uid, getattr(g, "via", "staff")):
+            return None
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
 
@@ -857,10 +857,11 @@ def api_me(uid, data):
         res["kpi_me"] = kpi.summary_for_employee(uid)  # без выручки
         import packing
         res["pack_me"] = packing.for_employee(uid)  # упаковка: выдано / сдано / проверено
-    inv_on = invest.open_for(uid) and staff_view  # руководителю — предпросмотр, пока раздел выключен для команды
+    # руководителю — всегда; сотруднику / клиенту — если он в списке «Кому можно инвестировать»
+    inv_on = invest.open_for(uid, g.via)
     res["invest_enabled"] = inv_on
-    if inv_on and (res["is_employee"] or res["is_admin"]):
-        res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
+    if inv_on:
+        res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
     trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None  # XUPING Bonus «пробно из ERP»
     res["erp_trial"] = bool(trial)
@@ -891,11 +892,8 @@ def api_me(uid, data):
                          "receipts": receipts.count_for_client(uid),
                          "staff": bool(core.employee(uid) or core.is_admin(uid))}  # сотрудник — «📦 Квитанции о доставке»
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
-    if inv_on and (res["is_employee"] or res["is_admin"]):
-        res["invest_cfg"] = {"levels": invest.levels_info(), "term": invest.TERM, "min": invest.MIN_AMOUNT,
-                             "max": invest.MAX_AMOUNT, "currency": invest.CURRENCY,
-                             "annual_min": invest.ANNUAL_MIN, "annual_max": invest.ANNUAL_MAX,
-                             "history": invest.history_public()}
+    if inv_on:
+        res["invest_cfg"] = invest.cfg_info()
     if res["is_admin"] or (staff_view and is_poster(uid)):
         aud = posts.audience_info()
         if not res["is_admin"]:
@@ -2404,14 +2402,14 @@ def api_proj(uid, data):
 
 
 @app.post("/api/invest_request")
-@need_user(staff=True)
+@need_user()
 def api_invest_request(uid, data):
-    ok, msg = invest.request(uid, data.get("amount", ""))
+    ok, msg = invest.request(uid, data.get("amount", ""), data.get("currency") or None)
     return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/invest_cancel")
-@need_user(staff=True)
+@need_user()
 def api_invest_cancel(uid, data):
     ok, msg = invest.cancel(uid, int(data.get("id", 0)))
     return jsonify(ok=ok, msg=msg)
@@ -2425,7 +2423,7 @@ def api_invest_decide(uid, data):
 
 
 @app.post("/api/invest_early")
-@need_user(staff=True)
+@need_user()
 def api_invest_early(uid, data):
     if data.get("cancel"):
         ok, msg = invest.early_cancel(uid, int(data.get("id", 0)))
@@ -2471,6 +2469,22 @@ def api_invest_access(uid, data):
 @need_user(admin=True)
 def api_invest_access_decide(uid, data):
     ok, msg = invest.access_decide(int(data.get("user_id", 0)), bool(data.get("approve")))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/invest_people")
+@need_user(admin=True)
+def api_invest_people(uid, data):
+    """Список «Кому можно инвестировать»: найти (find), добавить (add), убрать (remove)."""
+    act, kind = str(data.get("action", "")), str(data.get("kind", ""))
+    if act == "find":
+        return jsonify(ok=True, items=invest.candidates(kind, str(data.get("q", ""))[:60]))
+    if act == "add":
+        ok, msg = invest.access_add(data.get("user_id"), kind, uid)
+    elif act == "remove":
+        ok, msg = invest.access_remove(int(data.get("user_id") or 0))
+    else:
+        ok, msg = False, "Неизвестное действие."
     return jsonify(ok=ok, msg=msg)
 
 
@@ -4487,7 +4501,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <details class="inv-form" id="inv-form">
         <summary class="btn btn-main" style="display:block;text-align:center;margin-top:10px">➕ Инвестировать в товар</summary>
         <div style="margin-top:12px">
-          <input id="inv-amount" inputmode="numeric" autocomplete="off" placeholder="Сумма">
+          <div class="quick hidden" id="inv-curs" style="margin:0 0 10px"></div>
+          <input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="Сумма">
           <div class="inv-calc" id="inv-calc"></div>
           <button class="btn btn-main" style="width:100%" id="inv-send">Подать заявку</button>
           <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div>
@@ -4723,8 +4738,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 
   <!-- ИНВЕСТИЦИИ (отдельная страница руководителя) -->
   <div id="view-invest-admin" class="hidden">
-    <div class="page-title">💰 Инвестиции сотрудников</div>
-    <div class="page-sub">Заявки, итоги продаж за месяц и выплаты</div>
+    <div class="page-title">💰 Инвестиции</div>
+    <div class="page-sub">Сотрудники и клиенты: кому можно, заявки, итоги продаж за месяц и выплаты</div>
     <div class="card"><div id="inv-admin"></div></div>
   </div>
 
@@ -4777,6 +4792,10 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     <button class="card hidden" id="cl-rc-staff" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px;border-color:rgba(var(--ebr, 124,92,255),.5)">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📦</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-sx="rc_title"></b><div class="hint" style="font-size:13px" data-sx="rc_staff_only"></div></div>
+      <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
+    <button class="card hidden" id="cl-invest" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
+      <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">💼</div>
+      <div style="flex:1;min-width:0"><b style="font-size:17px">Investitsiyalar · Инвестиции</b><div class="hint" style="font-size:13px" id="cl-invest-s"></div></div>
       <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
     <button class="card" id="cl-catalog" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📚</div>
@@ -4925,7 +4944,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     </button>
     <button class="card folder" id="go-inv-admin">
       <div class="f-ic">💰</div>
-      <div style="min-width:0"><b>Инвестиции сотрудников<span id="inv-admin-badge"></span></b>
+      <div style="min-width:0"><b>Инвестиции · сотрудники и клиенты<span id="inv-admin-badge"></span></b>
         <div class="f-sub" id="inv-admin-folder-sub"></div></div>
       <div class="f-arrow">›</div>
     </button>
@@ -5868,6 +5887,7 @@ function show(v, refresh = false) {
   if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
   if (v === "relay") { SUBPAGES.relay = data.is_employee ? "me" : "team"; rlSec = null; loadRelay(); }
+  if (v === "invest") SUBPAGES.invest = data.is_client ? "client" : data.is_employee ? "me" : "team";
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP || RC_APP);
@@ -6697,16 +6717,25 @@ function renderEmp() {
 /* ---------- инвестиции ---------- */
 const INV_STATUS = {pending: "⏳ ждёт", active: "📈 работает", rating: "⏳ ждёт оценки", matured: "🎉 к выплате",
                     paid: "✔️ выплачена", withdrawn: "↩️ капитал возвращён", rejected: "отклонена"};
-const sum = n => Math.round(Number(n || 0)).toLocaleString("ru-RU") + " " + ((data && data.invest_cfg && data.invest_cfg.currency) || "");
+/* Валюты инвестиций: сумма в своей валюте (сум — целые, $ — с центами); итоги — по валютам: «1 000 сум · 50 $» */
+const invCur = k => ((data && data.invest_cfg && data.invest_cfg.currencies) || []).find(c => c.key === k)
+  || ((data && data.invest_cfg && data.invest_cfg.currencies) || [])[0] || {key: "UZS", sign: (data && data.invest_cfg && data.invest_cfg.currency) || "сум"};
+const invSum = (n, cur) => { const c = invCur(cur); const v = Number(n || 0);
+  return (c.cents ? (Math.round(v * 100) / 100).toLocaleString("ru-RU", {maximumFractionDigits: 2}) : Math.round(v).toLocaleString("ru-RU")) + " " + c.sign; };
+const sum = invSum;
+const sumM = o => { if (typeof o !== "object" || o === null) return sum(o);
+  const parts = Object.entries(o).filter(([, v]) => v).map(([k, v]) => sum(v, k)); return parts.length ? parts.join(" · ") : sum(0); };
+const sumAdd = (a, b) => { const o = Object.assign({}, a); Object.entries(b || {}).forEach(([k, v]) => { o[k] = (o[k] || 0) + v; }); return o; };
 const pc = x => (Math.round(x * 100) / 100).toLocaleString("ru-RU") + "%";
 const daysWord = n => n + " " + plural(n, "день", "дня", "дней");
 const LVL = () => Object.fromEntries(data.invest_cfg.levels.map(l => [l.key, l]));
 const lvlTag = k => { const l = LVL()[k]; return l ? `${l.emoji} ${l.title.toLowerCase()}` : "—"; };
 function invTiles(items) {
   return `<div class="inv-tiles">${items.map(([v, label, color]) =>
-    `<div><b style="${color ? "color:" + color : ""}">${typeof v === "string" ? v : sum(v)}</b><span>${label}</span></div>`).join("")}</div>`;
+    `<div><b style="${color ? "color:" + color : ""}">${typeof v === "string" ? v : sumM(v).replace(/ · /g, "<br>")}</b><span>${label}</span></div>`).join("")}</div>`;
 }
 function invItem(r, admin) {
+  const sum = n => invSum(n, r.currency);
   let sub = "", act = "", months = "";
   if (r.status === "pending") {
     sub = `<span>подана ${r.created} · на ${r.months} мес.</span><span>ожидаемая прибыль ${sum(r.min_total)} – ${sum(r.max_total)}</span>`;
@@ -6723,11 +6752,11 @@ function invItem(r, admin) {
     if (r.early) {
       sub += `<span style="width:100%;color:var(--orange)">↩️ Заявка на досрочный выход: вернуть капитал ${sum(r.amount)}, доля прибыли +${sum(r.accrued)} не выплачивается</span>`;
       if (r.early_info) sub += `<span style="width:100%;color:var(--text);line-height:1.5">👤 ${esc(r.early_info.name)}<br>📞 ${esc(r.early_info.phone)}<br>💳 ${esc(r.early_info.requisites)}</span>`;
-      act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-name="${esc(r.name)}">✅ Вернуть капитал ${sum(r.amount)}</button>
+      act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-name="${esc(r.name)}">✅ Вернуть капитал ${sum(r.amount)}</button>
                      <button class="btn btn-soft btn-sm" data-early-no="${r.id}">✕ Отклонить</button></div>`
                   : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early-cancel="${r.id}">Передумал — оставить инвестицию</button></div>`;
     } else if (!admin && r.status === "active") {
-      act = `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-accrued="${r.accrued}">↩️ Досрочный выход</button></div>`;
+      act = `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-accrued="${r.accrued}">↩️ Досрочный выход</button></div>`;
     }
     if (r.months_list.length) months = `<details class="inv-months"><summary>Доля прибыли по месяцам</summary><div class="mchips">${
       r.months_list.map(m => `<span>${esc(m.title.split(" ")[0].slice(0, 3).toLowerCase())}${m.share < 100 ? " (неполн.)" : ""} ${
@@ -6741,7 +6770,7 @@ function invItem(r, admin) {
   }
   const bar = ["active", "rating", "matured"].includes(r.status)
     ? `<div class="bar mini-bar"><div style="width:${r.progress}%"></div></div>` : "";
-  return `<div class="inv"><div class="inv-top"><b>${admin ? esc(r.name) + " · " : ""}${sum(r.amount)}</b>
+  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)}</b>
     <span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span></div>
     ${bar}<div class="inv-sub hint">${sub}</div>${months}${act}</div>`;
 }
@@ -6815,10 +6844,10 @@ const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;
 
 function earlyForm(d) {
   invSheet(`<h3>↩️ Досрочный выход из инвестиции</h3>
-    <div class="inv-calc">Вам вернут капитал <b>${sum(d.amount)}</b>.<br>
-      <span style="color:var(--orange)">Доля прибыли +${sum(d.accrued)} не выплачивается.</span></div>
-    <input id="ef-name" placeholder="ФИО полностью" maxlength="100" value="${esc((data.profile && data.profile.name) || "")}">
-    <input id="ef-phone" placeholder="Телефон, например +998 90 123 45 67" inputmode="tel" maxlength="30">
+    <div class="inv-calc">Вам вернут капитал <b>${sum(d.amount, d.cur)}</b>.<br>
+      <span style="color:var(--orange)">Доля прибыли +${sum(d.accrued, d.cur)} не выплачивается.</span></div>
+    <input id="ef-name" placeholder="ФИО полностью" maxlength="100" value="${esc((data.profile && data.profile.name) || (data.client && data.client.name) || "")}">
+    <input id="ef-phone" placeholder="Телефон, например +998 90 123 45 67" inputmode="tel" maxlength="30" value="${esc((data.client && data.client.phone) || "")}">
     <textarea id="ef-req" rows="3" maxlength="300" placeholder="Реквизиты: номер карты (Uzcard / Humo) или банк и счёт"></textarea>
     ${sheetBtns("Отправить заявку")}`);
   $("is-cancel").onclick = invSheetClose;
@@ -6851,7 +6880,7 @@ function reportJpeg(file) {
 function payForm(d) {
   let method = null, photo = null;
   invSheet(`<h3>💸 Возврат капитала (досрочный выход)</h3>
-    <div class="hint" style="margin:-8px 0 12px">${d.name} · ${sum(d.amount)}</div>
+    <div class="hint" style="margin:-8px 0 12px">${d.name} · ${sum(d.amount, d.cur)}</div>
     <div class="hint" style="font-size:13px;margin-bottom:6px">1. Как оплатили?</div>
     <div class="lvl-btns" style="margin:0 0 14px;grid-template-columns:1fr 1fr"><button data-m="online">💳 Онлайн<span>перевод на карту</span></button>
       <button data-m="offline">💵 Офлайн<span>наличными</span></button></div>
@@ -6880,22 +6909,36 @@ function payForm(d) {
   };
 }
 
-const invAmount = () => +($("inv-amount").value.replace(/\D/g, "")) || 0;
+let invCurSel = null;  // валюта новой заявки (UZS / USD)
+const invCurNow = () => invCur(invCurSel).key;
+const invAmount = () => invCur(invCurSel).cents
+  ? (+$("inv-amount").value.replace(/[^\d.,]/g, "").replace(",", ".") || 0)
+  : (+($("inv-amount").value.replace(/\D/g, "")) || 0);
+function renderInvCurs() {
+  const list = data.invest_cfg.currencies || [];
+  $("inv-curs").classList.toggle("hidden", list.length < 2);
+  if (!list.some(c => c.key === invCurSel)) invCurSel = (list[0] || {}).key;
+  $("inv-curs").innerHTML = list.map(c => `<button data-ic="${c.key}" class="${c.key === invCurSel ? "on" : ""}">${esc(c.title)} · ${esc(c.sign)}</button>`).join("");
+  $("inv-amount").placeholder = `Сумма, ${invCur(invCurSel).sign}`;
+  document.querySelectorAll("#inv-curs [data-ic]").forEach(b => b.onclick = () => {
+    if (invCurSel === b.dataset.ic) return;
+    invCurSel = b.dataset.ic; $("inv-amount").value = ""; renderInvCurs(); renderInvCalc(); });
+}
 function addMonths(d, m) {
   const r = new Date(d.getFullYear(), d.getMonth() + m, 1);
   r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate()));
   return r;
 }
 function renderInvCalc() {
-  const cfg = data.invest_cfg, a = invAmount();
-  if (!a) { $("inv-calc").innerHTML = `Сумма от ${sum(cfg.min)} до ${sum(cfg.max)}`; return; }
+  const cfg = data.invest_cfg, a = invAmount(), k = invCurNow(), cc = invCur(k), sum = n => invSum(n, k);
+  if (!a) { $("inv-calc").innerHTML = `Сумма от ${sum(cc.min)} до ${sum(cc.max)}`; return; }
   const lo = a * cfg.annual_min / 100 * cfg.term / 12, hi = a * cfg.annual_max / 100 * cfg.term / 12;
   const end = addMonths(new Date(), cfg.term).toLocaleDateString("ru-RU");
   $("inv-calc").innerHTML = `Ожидаемая доля прибыли за ${cfg.term} мес.: <b>+${sum(lo)} – ${sum(hi)}</b><br>
     Ожидается к выплате: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · примерно ${end}<br>
     <span class="hint" style="font-size:12.5px">Прибыль зависит от продаж и не гарантируется</span>` +
-    (a < cfg.min ? `<br><span style="color:var(--orange)">Мин. сумма — ${sum(cfg.min)}</span>` : "") +
-    (a > cfg.max ? `<br><span style="color:var(--orange)">Макс. сумма — ${sum(cfg.max)}</span>` : "");
+    (a < cc.min ? `<br><span style="color:var(--orange)">Мин. сумма — ${sum(cc.min)}</span>` : "") +
+    (a > cc.max ? `<br><span style="color:var(--orange)">Макс. сумма — ${sum(cc.max)}</span>` : "");
 }
 function setFolderSub(html) { $("inv-folder-sub").innerHTML = html; $("inv-folder-sub-own").innerHTML = html; }
 function renderInvestMe() {
@@ -6916,28 +6959,36 @@ function renderInvestMe() {
   }
   const live = m.items.filter(r => ["active", "rating", "matured"].includes(r.status));
   const hist = cfg.history.slice(0, 6);
-  $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, "вложено"], ["+" + sum(m.accrued), "доля прибыли", "var(--green)"],
+  $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, "вложено"], ["+" + sumM(m.accrued).replace(/ · /g, "<br>+"), "доля прибыли", "var(--green)"],
       [m.payout, "капитал + прибыль"]]) : "")
     + (m.items.length ? m.items.slice(0, 10).map(r => invItem(r, false)).join("")
        : `<div class="empty">Инвестируйте в товар компании на ${cfg.term} мес. и получайте долю прибыли от продаж 📈</div>`)
     + (hist.length ? `<div class="inv-h">Как прошли месяцы</div><div class="mchips">${hist.map(h =>
         `<span>${esc(h.title.toLowerCase())} ${lvlTag(h.level)}</span>`).join("")}</div>` : "")
-    + (m.earned ? `<div class="hint" style="font-size:13px;margin-top:8px">Всего получено прибыли: <b style="color:var(--green)">${sum(m.earned)}</b></div>` : "");
+    + (Object.values(m.earned || {}).some(v => v) ? `<div class="hint" style="font-size:13px;margin-top:8px">Всего получено прибыли: <b style="color:var(--green)">${sumM(m.earned)}</b></div>` : "");
   $("inv-rules").innerHTML = `Это не вклад и не проценты: ваш капитал работает в товаре компании, а вы получаете долю прибыли от продаж. ` +
     `Каждый месяц руководитель подводит итог продаж — ${cfg.levels.map(l => `${l.emoji} ${l.title.toLowerCase()}`).join(", ")} месяц — от него зависит ваша доля прибыли.<br>` +
     `Деньги передаются руководителю лично, капитал начинает работать со дня подтверждения. Через ${cfg.term} мес. вы получаете капитал и долю прибыли. ` +
     `Досрочный выход — по заявке: возвращается только капитал, доля прибыли не выплачивается.`;
   const pend = m.items.some(r => r.status === "pending"), ready = m.items.some(r => r.status === "matured");
   setFolderSub(live.length
-    ? `Вложено ${sum(m.invested)} · <span style="color:var(--green)">+${sum(m.accrued)}</span>${ready ? " · 🎉 к выплате" : ""}`
+    ? `Вложено ${sumM(m.invested)} · <span style="color:var(--green)">+${sumM(m.accrued)}</span>${ready ? " · 🎉 к выплате" : ""}`
     : pend ? "⏳ Заявка ждёт руководителя" : `Инвестиции в товар · доля прибыли от продаж`);
   $("inv-page-sub").textContent = `Инвестиция в товар на ${cfg.term} мес. · доля прибыли зависит от итогов продаж каждого месяца`;
+  renderInvCurs();
   renderInvCalc();
   bindInvest();
+  if (data.is_client) $("cl-invest-s").innerHTML = $("inv-folder-sub").innerHTML;
 }
 $("inv-amount").oninput = () => {
-  const a = invAmount();
-  $("inv-amount").value = a ? a.toLocaleString("ru-RU") : "";
+  if (invCur(invCurSel).cents) {  // доллар: можно с центами — 150,50
+    let v = $("inv-amount").value.replace(/[^\d.,]/g, "").replace(".", ",");
+    const [i, f] = v.split(","); const n = +(i || "").replace(/\D/g, "");
+    $("inv-amount").value = (i ? n.toLocaleString("ru-RU") : "") + (f !== undefined ? "," + f.replace(/\D/g, "").slice(0, 2) : "");
+  } else {
+    const a = invAmount();
+    $("inv-amount").value = a ? a.toLocaleString("ru-RU") : "";
+  }
   renderInvCalc();
 };
 $("ia-plan").oninput = () => { const a = +$("ia-plan").value.replace(/\D/g, "") || 0; $("ia-plan").value = a ? a.toLocaleString("ru-RU") : ""; };
@@ -6948,10 +6999,10 @@ $("ia-send").onclick = () => {
       .then(() => { $("ia-plan").value = ""; $("ia-note").value = ""; }));
 };
 $("inv-send").onclick = () => {
-  const a = invAmount(), cfg = data.invest_cfg;
+  const a = invAmount(), cfg = data.invest_cfg, cur = invCurNow();
   if (!a) return toast("Введите сумму");
-  tg.showConfirm(`Инвестировать ${sum(a)} в товар на ${cfg.term} мес.?`, ok => ok &&
-    action("/api/invest_request", {amount: a}).then(() => {
+  tg.showConfirm(`Инвестировать ${sum(a, cur)} в товар на ${cfg.term} мес.?`, ok => ok &&
+    action("/api/invest_request", {amount: String(a), currency: cur}).then(() => {
       if (data.invest.items.some(r => r.status === "pending")) { $("inv-amount").value = ""; $("inv-form").open = false; }
     }));
 };
@@ -6974,8 +7025,10 @@ function renderInvestAdmin() {
   if (!o.current.level && !o.to_rate.some(t => t.month === o.current.month))
     rate += `<div class="hint" style="font-size:12.5px;margin-top:6px">📅 ${esc(o.current.title)} можно будет оценить ${o.current.opens}</div>`;
   $("inv-admin").innerHTML = `<div class="inv-calc" style="margin-bottom:12px"><b style="color:var(--text)">📊 Итог месяца</b>${rate}</div>`
-    + invTiles([[o.invested, "вложено"], ["+" + sum(o.accrued), "доля прибыли", "var(--green)"],
-      [`${sum(o.obligations_min)} –<br>${sum(o.obligations_max)}`, "ожидается к выплате", "var(--orange)"]])
+    + invTiles([[o.invested, "вложено"], ["+" + sumM(o.accrued).replace(/ · /g, "<br>+"), "доля прибыли", "var(--green)"],
+      [Object.keys(o.obligations_min).length ? Object.keys(o.obligations_min).map(k =>
+        `${invSum(o.obligations_min[k], k)} –<br>${invSum(o.obligations_max[k], k)}`).join("<br>") : sum(0), "ожидается к выплате", "var(--orange)"]])
+    + invPeople(o.people || [])
     + (o.access.length ? `<div class="inv-h">🙋 Заявки на участие (${o.access.length})</div>` + o.access.map(x => `
       <div class="inv"><div class="inv-top"><b>${esc(x.name)}</b><span class="chip pending">⏳ ждёт</span></div>
         <div class="inv-sub hint"><span>подана ${x.created}</span>${x.plan_amount ? `<span>планирует: ${esc(x.plan_amount)}</span>` : ""}
@@ -6984,7 +7037,7 @@ function renderInvestAdmin() {
           <button class="btn btn-soft btn-sm" data-acc-no="${x.user_id}">✕ Отклонить</button></div></div>`).join("") : "")
     + block(`⏳ Ждут подтверждения (${o.pending.length})`, o.pending)
     + block(`↩️ Досрочный выход (${o.early.length})`, o.early)
-    + block(`🎉 Пора выплатить — ${sum(o.to_pay_now)}`, o.matured)
+    + block(`🎉 Пора выплатить — ${sumM(o.to_pay_now)}`, o.matured)
     + block(`📈 Работают (${o.active.filter(r => !r.early).length})`, o.active.filter(r => !r.early))
     + block("✔️ Выплачены", o.paid)
     + (any ? "" : `<div class="empty">Инвестиций пока нет</div>`);
@@ -6996,8 +7049,62 @@ function renderInvestAdmin() {
     o.pending.length ? `заявок: ${o.pending.length}` : "",
     o.early.length ? `досрочно: ${o.early.length}` : "",
     o.matured.length ? `к выплате: ${o.matured.length}` : "",
-    `вложено ${sum(o.invested)}`].filter(Boolean).join(" · ");
+    `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
   bindInvest();
+  bindInvPeople();
+}
+
+/* Список «Кому можно инвестировать»: руководитель сам выбирает сотрудников и клиентов.
+   Сотрудник видит раздел в RADI TEAM, клиент — в XUPING Bonus (кабинет → «💼 Инвестиции»). */
+let invPeopleOpen = false;
+function invPeople(list) {
+  const st = list.filter(x => x.kind === "staff"), cl = list.filter(x => x.kind === "client");
+  const row = x => `<div class="inv"><div class="inv-top"><b>${x.kind === "client" ? "👤" : "👔"} ${esc(x.name)}</b>
+      <button class="btn btn-soft btn-sm" data-ip-del="${x.user_id}" data-name="${esc(x.name)}">✕</button></div>
+    <div class="inv-sub hint"><span>${x.kind === "client" ? "клиент · XUPING Bonus" : "сотрудник · RADI TEAM"}</span>${x.phone ? `<span>${esc(x.phone)}</span>` : ""}
+      ${x.live ? `<span style="color:var(--green)">📈 инвестиций: ${x.live}</span>` : ""}</div></div>`;
+  return `<details class="inv-months" id="ip-box" ${invPeopleOpen ? "open" : ""} style="margin:4px 0 10px">
+    <summary><b style="color:var(--text)">👥 Кому можно инвестировать (${list.length})</b></summary>
+    <div class="hint" style="font-size:12.5px;margin:8px 0;line-height:1.45">Раздел «Инвестиции» видят только люди из этого списка:
+      сотрудник — в RADI TEAM, клиент — в XUPING Bonus. Убрать можно, когда нет работающих инвестиций.</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+      <button class="btn btn-main btn-sm" data-ip-add="staff">➕ Сотрудник</button>
+      <button class="btn btn-main btn-sm" data-ip-add="client">➕ Клиент</button></div>
+    ${st.length ? `<div class="inv-h">Сотрудники (${st.length})</div>` + st.map(row).join("") : ""}
+    ${cl.length ? `<div class="inv-h">Клиенты (${cl.length})</div>` + cl.map(row).join("") : ""}
+    ${list.length ? "" : `<div class="empty">Пока никого — добавьте сотрудника или клиента</div>`}</details>`;
+}
+function bindInvPeople() {
+  const box = $("ip-box"); if (box) box.ontoggle = () => { invPeopleOpen = box.open; };
+  document.querySelectorAll("[data-ip-add]").forEach(b => b.onclick = () => invPeopleSheet(b.dataset.ipAdd));
+  document.querySelectorAll("[data-ip-del]").forEach(b => b.onclick = () =>
+    tg.showConfirm(`Убрать из списка: ${b.dataset.name}?`, ok => ok && action("/api/invest_people", {action: "remove", user_id: +b.dataset.ipDel})));
+}
+function invPeopleSheet(kind) {
+  const client = kind === "client";
+  invSheet(`<h3>${client ? "➕ Клиент XUPING Bonus" : "➕ Сотрудник"}</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">${client ? "Только клиенты, которые зарегистрированы в боте XUPING Bonus" : "Нажмите на сотрудника — ему откроется раздел «Инвестиции»"}</div>
+    <input id="ip-q" placeholder="${client ? "🔍 Номер (от 3 цифр) или имя" : "🔍 Поиск по имени"}" autocomplete="off">
+    <div id="ip-res" style="max-height:52vh;overflow:auto;margin:8px 0"></div>
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Закрыть</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  let t = null, seq = 0;
+  const find = async () => {
+    const q = $("ip-q").value.trim(), my = ++seq;
+    if (client && q.replace(/\D/g, "").length < 3 && q.length < 2) { $("ip-res").innerHTML = `<div class="empty">Введите номер или имя клиента</div>`; return; }
+    let r; try { r = await api("/api/invest_people", {action: "find", kind, q}); } catch (e) { return toast(e.message); }
+    if (my !== seq || !$("ip-res")) return;
+    $("ip-res").innerHTML = (r.items || []).map(x => `<button class="inv" data-ip-pick="${x.user_id}" data-name="${esc(x.name)}"
+        style="width:100%;text-align:left;display:block;background:none;color:inherit;font:inherit;border:0;border-bottom:1px solid var(--line, rgba(255,255,255,.08));border-radius:0;padding:10px 0;cursor:pointer"><div class="inv-top"><b>${esc(x.name)}</b><span class="chip active">＋ добавить</span></div>
+        <div class="inv-sub hint">${x.phone ? `<span>${esc(x.phone)}</span>` : ""}${x.role ? `<span>${esc(x.role)}</span>` : ""}</div></button>`).join("")
+      || `<div class="empty">${client ? "Никого не нашли" : "Все сотрудники уже в списке"}</div>`;
+    document.querySelectorAll("[data-ip-pick]").forEach(b => b.onclick = () =>
+      tg.showConfirm(`Открыть инвестиции: ${b.dataset.name}?${client ? "\nКлиенту придёт сообщение в XUPING Bonus." : ""}`, ok => {
+        if (!ok) return; invSheetClose(); invPeopleOpen = true;
+        action("/api/invest_people", {action: "add", kind, user_id: +b.dataset.ipPick}); }));
+  };
+  $("ip-q").oninput = () => { clearTimeout(t); t = setTimeout(find, 300); };
+  find();
 }
 
 /* ---------- мои проекты (руководитель) ---------- */
@@ -7553,7 +7660,15 @@ async function load(fresh = false, cached = null) {
     if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
-    if (data.is_client) { renderClient(); if (view !== "receipts") show(cgStartNow()); hideSplash(true); return; }
+    if (data.is_client) {
+      renderClient();
+      // инвестиции клиента — только если руководитель добавил его в список
+      $("cl-invest").classList.toggle("hidden", !data.invest_enabled);
+      if (data.invest_enabled && data.invest) renderInvestMe();
+      if (view === "invest" && !data.invest_enabled) view = "client";
+      if (!["receipts", "invest"].includes(view)) show(cgStartNow());
+      hideSplash(true); return;
+    }
     const sig = JSON.stringify(d);
     if (!ERP_APP) {
       if (!cached && sig === teamSig) { hideSplash(); return; }  // ничего не изменилось — экран не трогаем
@@ -7811,6 +7926,7 @@ let rcPicked = null, rcPhoto = null, rcFindT = null, rcStaff = false;  // rcStaf
 const rcT = k => rcStaff ? sx(k) : ct(k);
 function openReceipts(staff) { rcStaff = staff; show("receipts"); }
 $("cl-receipts").onclick = () => openReceipts(false);
+$("cl-invest").onclick = () => data.invest_enabled ? show("invest") : toast(SOON);
 $("cl-rc-staff").onclick = () => openReceipts(true);  // сотрудник в XUPING Bonus
 $("go-receipts-me").onclick = () => openReceipts(true);
 function renderRcForm() {
