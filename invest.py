@@ -37,6 +37,12 @@ import config
 import core
 
 ENABLED = getattr(config, "INVEST_ENABLED", True)
+OWNER_PREVIEW = getattr(config, "INVEST_OWNER_PREVIEW", False)
+
+
+def open_for(uid) -> bool:
+    """Раздел открыт этому человеку: всем — если ENABLED; руководителям — ещё и в режиме предпросмотра."""
+    return bool(ENABLED or (OWNER_PREVIEW and uid and core.is_admin(uid)))
 SOON_TEXT = "💰 Раздел «Инвестиции» скоро появится ⏳"
 TERM = getattr(config, "INVEST_TERM_MONTHS", 12)
 LEVELS = getattr(config, "INVEST_LEVELS", {
