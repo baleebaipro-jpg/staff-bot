@@ -1149,6 +1149,21 @@ def api_emp_autoclose(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+@app.post("/api/emp_tgid")
+@need_user(admin=True)
+def api_emp_tgid(uid, data):
+    """Руководитель: сменить Telegram ID сотрудника (check=true — только проверить, без изменений)."""
+    try:
+        old, new = int(data.get("user_id") or 0), int(str(data.get("new_id") or "0").strip() or 0)
+    except ValueError:
+        return jsonify(ok=False, msg="Telegram ID — число из 6–13 цифр.")
+    if data.get("check"):
+        ok, msg = core.check_emp_tgid(old, new)
+    else:
+        ok, msg = core.change_emp_tgid(old, new)
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/admin_checkout")
 @need_user(admin=True)
 def api_admin_checkout(uid, data):
@@ -6246,6 +6261,31 @@ function restSheet(e) {
     catch (err) { toast(err.message); }
   });
 }
+/* 🆔 Смена Telegram ID сотрудника (данные переносятся на новый ID) */
+function tgidSheet(e) {
+  invSheet(`<h3>🆔 Telegram ID — ${esc(e.name)}</h3>
+    <div class="hint" style="font-size:13px;margin:-6px 0 10px">Сейчас: <b>${e.id}</b>. Нужно, если сотрудник сменил Telegram-аккаунт.
+      Часы, история, штрафы, задачи, KPI, Foyda, должность, связь с BILLZ и упаковка перейдут на новый ID.</div>
+    <div class="f-lbl">Новый Telegram ID (число)</div>
+    <input id="ti-new" inputmode="numeric" maxlength="14" placeholder="например 1234567890" autocomplete="off">
+    <div id="ti-msg" class="hint" style="font-size:13px;margin-top:8px"></div>
+    ${sheetBtns("Проверить ID")}`);
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = async () => {
+    const newId = ($("ti-new").value || "").trim();
+    try {
+      const r = await api("/api/emp_tgid", {user_id: e.id, new_id: newId, check: true});
+      if (!r.ok) { $("ti-msg").innerHTML = `<span style="color:var(--red)">${esc(r.msg)}</span>`; return; }
+      invSheet(`<h3>🆔 Сменить ID?</h3>
+        <div class="hint" style="font-size:14px;margin:-6px 0 10px">${esc(e.name)}: <b>${e.id}</b> → <b>${esc(newId)}</b></div>
+        <div class="hint" style="font-size:13px;margin-bottom:8px">Сначала сохраняется копия базы. Старый ID после этого перестанет работать в RADI Team.
+          Сотрудник получит сообщение в бот на новом ID (если он уже нажимал там /start).</div>
+        ${sheetBtns("Да, сменить")}`);
+      $("is-cancel").onclick = invSheetClose;
+      $("is-ok").onclick = () => { invSheetClose(); action("/api/emp_tgid", {user_id: e.id, new_id: newId}); };
+    } catch (err) { toast(err.message); }
+  };
+}
 /* ⏱ Часы сотрудника за период (как в RADI ERP) */
 function hoursSheet(e) {
   const p2 = n => String(n).padStart(2, "0"), iso = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
@@ -6586,6 +6626,7 @@ function renderEmp() {
     <div class="card"><div class="member"><div class="ava" style="width:72px;height:72px">${avatar(e.id, e.name, e.ava_v)}</div>
       <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:20px">${esc(e.name)}</b><span style="display:flex;gap:8px;align-items:center">${pinBtn("emp", e.id)}<span style="font-size:20px">${e.icon}</span></span></div>
         <div class="hint" style="font-size:13px"><button class="link" id="ec-role" style="font-size:13px;padding:0">${roleIc(e.role)} ${esc(e.role)} ✏️</button> · сегодня: ${esc(e.schedule)}</div>
+        <button class="link" id="ec-tgid" style="font-size:12.5px;padding:2px 0">🆔 Telegram ID: ${e.id} ✏️</button>
         <button class="link" id="ec-billz" style="font-size:12.5px;padding:2px 0">🔗 ${(e.billz || []).length ? "В BILLZ: " + e.billz.map(esc).join(", ") + " ✏️" : "Связать с продавцом BILLZ"}</button>
         <div style="font-size:14px;margin-top:2px">${esc(e.status)}${e.late ? ` <span style="color:var(--red)">· опоздание ${e.late}</span>` : ""}</div></div></div>
       <button class="kpi-row" id="ec-role2" style="width:100%;background:none;border:0;border-top:1px solid var(--line);margin-top:10px;color:inherit;cursor:pointer">
@@ -6642,6 +6683,7 @@ function renderEmp() {
   $("ec-role").onclick = $("ec-role2").onclick = () => roleSheet(e);
   $("ec-link").onclick = () => linkSheet(e);
   $("ec-hours").onclick = () => hoursSheet(e);
+  $("ec-tgid").onclick = () => tgidSheet(e);
   $("ec-ac").onclick = () => autocloseSheet(e);
   $("ec-team").onclick = () => teamSheet(e);
   document.querySelectorAll("#emp-body [data-emp]").forEach(b => b.onclick = () => { empId = +b.dataset.emp; renderEmp(); window.scrollTo(0, 0); });
