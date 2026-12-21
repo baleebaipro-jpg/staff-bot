@@ -50,6 +50,7 @@ def _signed_by(token: str, check: str, received: str) -> bool:
 
 
 ERP_APP_PATHS = ("/api/me", "/api/shop/", "/api/app/")
+RADICHAT_APP_PATHS = ("/api/me", "/api/msgr/admin", "/api/app/logout")
 
 
 def telegram_user_id():
@@ -61,6 +62,9 @@ def telegram_user_id():
         uid = appauth.session_user(body["appToken"])
         if uid and appauth.session_platform(body["appToken"]).startswith("erp") \
                 and not request.path.startswith(ERP_APP_PATHS):  # приложение RADI ERP — только раздел ERP
+            return None
+        if uid and appauth.session_platform(body["appToken"]) == "radichat" \
+                and not request.path.startswith(RADICHAT_APP_PATHS):  # RADI Chat (главный аккаунт) — только настройки RADI Chat
             return None
         if uid:
             g.via = "staff"
@@ -118,8 +122,15 @@ def shop_company():
 
 @app.before_request
 def invest_closed():
-    """Пока раздел «Инвестиции» выключен (INVEST_ENABLED = False) — все его действия закрыты."""
-    if not invest.ENABLED and request.path.startswith("/api/invest"):
+    """Раздел «Инвестиции» открыт только руководителю и людям из его списка «Кому можно инвестировать»
+    (сотрудник — в RADI TEAM, клиент — в XUPING Bonus) или всем сотрудникам при INVEST_ENABLED."""
+    if request.path.startswith("/api/invest"):
+        try:
+            uid = telegram_user_id()
+        except Exception:  # noqa: BLE001
+            uid = None
+        if uid is not None and invest.open_for(uid, getattr(g, "via", "staff")):
+            return None
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
 
@@ -307,7 +318,7 @@ def api_msgr_srp(dev, data):
 def api_msgr_config(dev, data):
     s = msgr.settings()
     if isinstance(data.get("groups"), list):
-        msgr.report_groups(data["groups"])
+        msgr.report_groups(data["groups"], dev.get("number_id"))
     return jsonify(ok=True, name=msgr.dev_name(dev), funnel=msgr.dev_funnel(dev),
                    perms=msgr.staff_perms(dev.get("staff_uid") or 0)["perms"],
                    whitelist=s["whitelist"], keepalive=s["keepalive"], assign=msgr.assignments_for(dev))
@@ -405,9 +416,15 @@ def api_msgr_admin(uid, data):
     if a == "login_del":
         msgr.del_login(int(data.get("staff_uid") or 0))
         msg = "Логин удалён"
-    if a == "set_stages":
-        msgr.set_stages(int(data.get("funnel") or 1), data.get("names") or [])
+    if a == "set_stages":  # этапы номера (number_id) или общие
+        msgr.set_num_stages(int(data.get("number_id") or 0), int(data.get("funnel") or 1), data.get("names") or [])
         msg = "✅ Этапы воронки сохранены"
+    if a == "copy_stages":
+        msgr.copy_num_stages(int(data.get("from_id") or 0), int(data.get("number_id") or 0))
+        msg = "✅ Этапы скопированы"
+    if a == "num_save":  # робот и «нет ответа» рабочего номера
+        msgr.save_num_settings(int(data.get("number_id") or 0), data.get("assign"), data.get("robot"))
+        msg = "✅ Сохранено. Телефоны получат настройки в течение 5 минут."
     if a == "owner_code":
         msgr.set_owner_code(str(data.get("code") or ""))
         msg = "✅ Код входа по номеру сохранён" if (data.get("code") or "").strip() else "Код снят — вход по номеру открыт"
@@ -426,6 +443,16 @@ def api_msgr_admin(uid, data):
                         data.get("contacts_mode"))
         msg = "✅ Доступы сотрудника сохранены"
     s = msgr.settings()
+    num = int(data.get("num") or 0)  # открытый в кабинете рабочий номер
+    # Приложение RADI Chat (вход по номеру): только номер, под которым вошли.
+    my_number = (msgr.number_of_tg(data.get("me_tg")) or msgr.number_of_phone(data.get("me_phone"))
+                 if (data.get("me_tg") or data.get("me_phone")) else None)
+    if my_number is not None:
+        num = my_number
+    num_cfg = None
+    if num:
+        cfg = msgr.num_settings(num)
+        num_cfg = dict(cfg, id=num, managers=[{"uid": u, "name": core.name(u)} for u in msgr.num_managers(num)])
     fcount = msgr.funnels_count()
     staff = [dict(x, **msgr.staff_perms(x["uid"]), funnels=fcount.get(x["uid"], 0)) for x in msgr.staff()]
     return jsonify(ok=True, msg=msg, devices=msgr.devices(), staff=staff, perms=s["perms"], perm_titles=msgr.PERMS,
@@ -434,8 +461,10 @@ def api_msgr_admin(uid, data):
                    sessions=msgr.sessions_by_staff(), owner_code_set=msgr.owner_code_set(), logins=msgr.logins(),
                    assign={k: s[k] for k in ("assign_mode", "unassigned_visible", "timeout_min", "timeout_action", "contacts_mode")},
                    assign_modes=msgr.ASSIGN_MODES, timeout_actions=msgr.TIMEOUT_ACTIONS, contacts_modes=msgr.CONTACTS_MODES,
-                   chats=msgr.chats_admin(str(data.get("q") or "")), numbers=tgnumbers.numbers(),
-                   numbers_enabled=tgnumbers.enabled())
+                   peer_owner=(msgr.owner_of(int(data.get("peer") or 0)) if data.get("peer") else None),
+                   chats=msgr.chats_admin(str(data.get("q") or ""), number_id=num), numbers=tgnumbers.numbers(),
+                   numbers_enabled=tgnumbers.enabled(), num_stats=msgr.num_stats(), num_cfg=num_cfg, my_number=my_number,
+                   perm_order=list(msgr.PERMS))
 
 
 @app.post("/api/app/team_token")
@@ -828,9 +857,11 @@ def api_me(uid, data):
         res["kpi_me"] = kpi.summary_for_employee(uid)  # без выручки
         import packing
         res["pack_me"] = packing.for_employee(uid)  # упаковка: выдано / сдано / проверено
-    res["invest_enabled"] = invest.ENABLED
-    if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
-        res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
+    # руководителю — всегда; сотруднику / клиенту — если он в списке «Кому можно инвестировать»
+    inv_on = invest.open_for(uid, g.via)
+    res["invest_enabled"] = inv_on
+    if inv_on:
+        res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
     trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None  # XUPING Bonus «пробно из ERP»
     res["erp_trial"] = bool(trial)
@@ -861,11 +892,8 @@ def api_me(uid, data):
                          "receipts": receipts.count_for_client(uid),
                          "staff": bool(core.employee(uid) or core.is_admin(uid))}  # сотрудник — «📦 Квитанции о доставке»
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
-    if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
-        res["invest_cfg"] = {"levels": invest.levels_info(), "term": invest.TERM, "min": invest.MIN_AMOUNT,
-                             "max": invest.MAX_AMOUNT, "currency": invest.CURRENCY,
-                             "annual_min": invest.ANNUAL_MIN, "annual_max": invest.ANNUAL_MAX,
-                             "history": invest.history_public()}
+    if inv_on:
+        res["invest_cfg"] = invest.cfg_info()
     if res["is_admin"] or (staff_view and is_poster(uid)):
         aud = posts.audience_info()
         if not res["is_admin"]:
@@ -882,7 +910,7 @@ def api_me(uid, data):
         import packing
         res["packing"] = packing.for_admin()
         res["role_choices"] = core.role_choices()
-        if invest.ENABLED:
+        if inv_on:
             res["invest_admin"] = invest.overview()
         res["news"] = core.news_list(10)
         res["clients"] = core.clients_stats()
@@ -1619,6 +1647,8 @@ def api_shop_billz_import(uid, data):
         ok, msg = bi.apply(uid)
     elif act == "undo":
         ok, msg = bi.undo(uid)
+    elif act == "debt_history":
+        ok, msg = bi.debt_history(uid)
     elif act == "remind":
         core.flag_json("billz_debt_remind", bool(data.get("on")))
         msg = "🔔 Напоминания по долгам из BILLZ включены" if data.get("on") else "🔕 Напоминания по долгам из BILLZ выключены"
@@ -2227,7 +2257,7 @@ def api_client_card(uid, data):
         started = erp.history_backfill()
         return jsonify(ok=True, msg="📥 Загружаю историю продаж из BILLZ за год — это займёт несколько минут." if started
                        else "Загрузка истории уже идёт…")
-    if erp.enabled() and not (core.flag_json("billz_history") or {}).get("from"):
+    if erp.enabled() and erp.sync_on() and not (core.flag_json("billz_history") or {}).get("from"):
         erp.history_backfill()  # первый раз — история продаж за год загрузится сама (в фоне)
     import managers
     card = shop.client_card(data.get("bot_id") or None, data.get("store_id") or None)
@@ -2387,14 +2417,14 @@ def api_proj(uid, data):
 
 
 @app.post("/api/invest_request")
-@need_user(staff=True)
+@need_user()
 def api_invest_request(uid, data):
-    ok, msg = invest.request(uid, data.get("amount", ""))
+    ok, msg = invest.request(uid, data.get("amount", ""), data.get("currency") or None)
     return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/invest_cancel")
-@need_user(staff=True)
+@need_user()
 def api_invest_cancel(uid, data):
     ok, msg = invest.cancel(uid, int(data.get("id", 0)))
     return jsonify(ok=ok, msg=msg)
@@ -2408,7 +2438,7 @@ def api_invest_decide(uid, data):
 
 
 @app.post("/api/invest_early")
-@need_user(staff=True)
+@need_user()
 def api_invest_early(uid, data):
     if data.get("cancel"):
         ok, msg = invest.early_cancel(uid, int(data.get("id", 0)))
@@ -2454,6 +2484,22 @@ def api_invest_access(uid, data):
 @need_user(admin=True)
 def api_invest_access_decide(uid, data):
     ok, msg = invest.access_decide(int(data.get("user_id", 0)), bool(data.get("approve")))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/invest_people")
+@need_user(admin=True)
+def api_invest_people(uid, data):
+    """Список «Кому можно инвестировать»: найти (find), добавить (add), убрать (remove)."""
+    act, kind = str(data.get("action", "")), str(data.get("kind", ""))
+    if act == "find":
+        return jsonify(ok=True, items=invest.candidates(kind, str(data.get("q", ""))[:60]))
+    if act == "add":
+        ok, msg = invest.access_add(data.get("user_id"), kind, uid)
+    elif act == "remove":
+        ok, msg = invest.access_remove(int(data.get("user_id") or 0))
+    else:
+        ok, msg = False, "Неизвестное действие."
     return jsonify(ok=ok, msg=msg)
 
 
@@ -4470,7 +4516,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <details class="inv-form" id="inv-form">
         <summary class="btn btn-main" style="display:block;text-align:center;margin-top:10px">➕ Инвестировать в товар</summary>
         <div style="margin-top:12px">
-          <input id="inv-amount" inputmode="numeric" autocomplete="off" placeholder="Сумма">
+          <div class="quick hidden" id="inv-curs" style="margin:0 0 10px"></div>
+          <input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="Сумма">
           <div class="inv-calc" id="inv-calc"></div>
           <button class="btn btn-main" style="width:100%" id="inv-send">Подать заявку</button>
           <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div>
@@ -4568,81 +4615,48 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 
 
   <div id="view-msgr" class="hidden">
-    <div class="page-title">📱 RADI Chat</div>
-    <div class="page-sub">Telegram рабочего аккаунта на телефонах менеджеров</div>
-    <div class="card"><b>Рабочие номера</b>
-      <div class="hint" style="margin:6px 0 8px">Воронки компании (рабочие номера, SIM). Подключите номер один раз — менеджеры входят по логину и паролю. ✏️ — задать название воронки (напр. «Воронка 1 — Новые»): оно видно сотруднику в профиле приложения.</div>
-      <div id="ms-nums"></div>
-      <div id="ms-num-add" style="margin-top:8px">
-        <input id="ms-num-phone" placeholder="+998 90 123 45 67" inputmode="tel" style="margin-bottom:8px">
-        <button class="btn btn-soft" id="ms-num-go" style="width:100%">➕ Подключить номер</button></div>
-      <div id="ms-num-step" class="hidden" style="margin-top:8px">
-        <div class="hint" id="ms-num-hint" style="margin-bottom:6px"></div>
-        <input id="ms-num-val" style="margin-bottom:8px">
-        <button class="btn btn-main" id="ms-num-next" style="width:100%">Дальше</button></div>
-      <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
-        <b style="font-size:14px">🔒 Код входа по номеру</b>
+    <div style="display:flex;align-items:center;gap:10px">
+      <button class="btn btn-soft btn-sm hidden" id="ms-back" style="padding:8px 12px">‹ Назад</button>
+      <div class="page-title" id="ms-title" style="flex:1;min-width:0">📱 RADI Chat</div></div>
+    <div class="page-sub" id="ms-sub">Рабочие номера — внутри каждого свои воронки, менеджеры, робот и чаты</div>
+    <!-- главный экран: рабочие номера -->
+    <div id="ms-home">
+      <div class="card" id="ms-nums-card"><b id="ms-nums-title">Рабочие номера</b>
+        <div id="ms-nums" style="margin-top:6px"></div>
+        <div id="ms-num-add" style="margin-top:10px">
+          <input id="ms-num-phone" placeholder="+998 90 123 45 67" inputmode="tel" style="margin-bottom:8px">
+          <button class="btn btn-soft" id="ms-num-go" style="width:100%">➕ Подключить номер</button></div>
+        <div id="ms-num-step" class="hidden" style="margin-top:8px">
+          <div class="hint" id="ms-num-hint" style="margin-bottom:6px"></div>
+          <input id="ms-num-val" style="margin-bottom:8px">
+          <button class="btn btn-main" id="ms-num-next" style="width:100%">Дальше</button></div>
+      </div>
+      <button class="card row-btn" id="ms-go-general"><span class="ri">⚙️</span><span class="rt"><b>Общие</b><span>код входа по номеру, доступы для новых, белый список, нарушения</span></span><span class="ra">›</span></button>
+    </div>
+    <!-- страница номера и её разделы -->
+    <div id="ms-root"></div>
+    <!-- ⚙️ Общие -->
+    <div id="ms-general" class="hidden">
+      <div class="card"><b>🔒 Код входа по номеру</b>
         <div class="hint" style="font-size:12px;margin:4px 0 8px">В приложении перед входом по номеру спросит этот код. Менеджеры входят по логину и код не видят. Пусто — вход по номеру без кода.</div>
         <div style="display:flex;gap:8px"><input id="ms-owner-code" placeholder="Придумайте код" style="flex:1">
           <button class="btn btn-soft" id="ms-owner-save" style="padding:10px 14px">Сохранить</button></div>
-        <div class="hint" id="ms-owner-state" style="font-size:12px;margin-top:6px"></div>
-      </div>
+        <div class="hint" id="ms-owner-state" style="font-size:12px;margin-top:6px"></div></div>
+      <div class="card"><b>Доступы для новых менеджеров (шаблон)</b>
+        <div class="hint" style="margin:6px 0 4px">Новому менеджеру ставятся эти доступы. Свои доступы каждого — в номере → «Менеджеры». Удалять сообщения, выходить из аккаунта, менять номер и отключать бизнес-бота нельзя никогда.</div>
+        <div id="ms-perms"></div>
+        <div style="padding:6px 0"><span>📇 Контакты и поиск у менеджера</span>
+          <select id="ms-contacts" style="width:100%;margin-top:6px"></select></div>
+        <div style="display:flex;align-items:center;gap:10px;padding:8px 0">
+          <span style="flex:1"><b>🟢 Постоянное подключение</b><div class="hint" style="font-size:12px">всегда онлайн — ловит сообщения до удаления</div></span>
+          <label class="sw"><input type="checkbox" id="ms-keep"><span></span></label></div></div>
+      <div class="card"><b>Белый список</b>
+        <div class="hint" style="margin:6px 0 8px">Номера, @юзернеймы и ссылки компании, которые менеджерам можно отправлять клиентам. По одному в строке.</div>
+        <textarea id="ms-wl" rows="5" placeholder="+998 71 200 00 00&#10;@radi_shop&#10;t.me/xuping_uz"></textarea></div>
+      <button class="btn btn-main" id="ms-save" style="width:100%;margin-bottom:12px">💾 Сохранить общие настройки</button>
+      <div class="card"><b>Все телефоны</b><div class="hint" style="font-size:12px;margin:4px 0 8px">включая отключённые</div><div id="ms-devs"></div></div>
+      <div class="card"><b>🚨 Журнал нарушений</b><div class="hint" style="margin:4px 0 8px">Попытки удалить, отправить номер или ссылку (за 90 дней)</div><div id="ms-viol"></div></div>
     </div>
-    <div class="card">
-      <b>Этапы воронки</b>
-      <div class="hint" style="margin:6px 0 10px">У каждой воронки — свои этапы (до 10), общие для всех менеджеров. Выберите воронку и задайте её этапы. В приложении наверху у менеджера показываются этапы выбранной воронки; клиента двигают по этапам.</div>
-      <select id="fs-funnel" style="margin-bottom:8px;width:100%"></select>
-      <div id="fs-list"></div>
-      <button class="btn btn-soft" id="fs-add" style="width:100%;margin-bottom:8px">➕ Добавить этап</button>
-      <button class="btn btn-main" id="fs-save" style="width:100%">💾 Сохранить этапы воронки</button>
-    </div>
-    <div class="card">
-      <b>Менеджер: вход по логину</b>
-      <div class="hint" style="margin:6px 0 10px">Создайте менеджеру логин и пароль — он войдёт в приложение и в веб RADI Chat. Видит только свои чаты; клиенты распределяются по общим этапам сделки (см. карточку выше); менеджер переключает этапы наверху и перемещает в них клиентов.</div>
-      <select id="ml-staff" style="margin-bottom:8px;width:100%"><option value="">— Выберите сотрудника —</option></select>
-      <select id="ml-number" style="margin-bottom:8px;width:100%"></select>
-      <input id="ml-login" placeholder="Логин (латиница, напр. manager_aziz)" autocomplete="off" autocapitalize="none" style="margin-bottom:8px">
-      <input id="ml-pass" type="text" placeholder="Пароль (пусто — оставить прежний)" autocomplete="off" style="margin-bottom:10px">
-      <button class="btn btn-main" id="ml-save" style="width:100%">💾 Сохранить менеджера</button>
-      <div id="ml-list" style="margin-top:12px"></div>
-    </div>
-    <div class="card"><b>Активные сессии</b>
-      <div class="hint" style="margin:6px 0 8px">Менеджеры в приложении сейчас. Внутри — их воронки (рабочий номер). «Выкинуть» завершает сессию: сотрудник выходит из аккаунта.</div>
-      <div id="ms-sessions"></div></div>
-    <div class="card"><b>Все телефоны</b><div class="hint" style="font-size:12px;margin:4px 0 8px">включая отключённые</div><div id="ms-devs" style="margin-top:4px"></div></div>
-    <div class="card"><b>Доступы для всех (по умолчанию)</b>
-      <div class="hint" style="margin:6px 0 4px">Удалять сообщения и чаты, выходить из аккаунта, менять номер и отключать бизнес-бота нельзя никогда.</div>
-      <div id="ms-perms"></div>
-      <div class="card row-btn" style="cursor:default;margin:8px 0 0;padding-left:0;padding-right:0;background:none;border:none">
-        <span class="ri">🟢</span><span class="rt"><b>Постоянное подключение</b><span style="color:var(--hint);font-weight:500">всегда онлайн — ловит сообщения до удаления</span></span>
-        <label class="sw"><input type="checkbox" id="ms-keep"><span></span></label></div>
-    </div>
-    <div class="card"><b>Назначение чатов</b>
-      <div class="hint" style="margin:6px 0 8px">Как новый клиент закрепляется за менеджером. Телефон должен быть закреплён за сотрудником.</div>
-      <select id="ms-mode" style="width:100%;margin-bottom:8px"></select>
-      <div style="display:flex;align-items:center;gap:10px;padding:8px 0">
-        <span style="flex:1">👀 Свободные чаты видны всем<div class="hint" style="font-size:12px">выключено — свободных видит только руководитель</div></span>
-        <label class="sw"><input type="checkbox" id="ms-unass"><span></span></label></div>
-      <div style="padding:6px 0"><span>📇 Контакты и поиск у менеджера</span>
-        <select id="ms-contacts" style="width:100%;margin-top:6px"></select></div>
-      <div style="display:flex;align-items:center;gap:8px;padding:6px 0;flex-wrap:wrap">
-        <span style="flex:1;min-width:150px">⏱ Нет ответа клиенту, мин<div class="hint" style="font-size:12px">0 — не следить</div></span>
-        <input id="ms-tmin" type="number" min="0" max="1440" style="width:80px">
-        <select id="ms-tact" style="width:100%"></select></div>
-      <div class="hint" style="font-size:12px">Группы и каналы по умолчанию не видит никто — назначьте их ниже.</div>
-    </div>
-    <div class="card"><b>Сотрудники</b>
-      <div class="hint" style="margin:6px 0 4px">Свои доступы для каждого; без своих — как «для всех» выше. «Чужие чаты» — например, стажёрам для обучения.</div>
-      <div id="ms-staff-list"></div></div>
-    <div class="card"><b>Чаты</b>
-      <input id="ms-q" placeholder="Поиск клиента или группы" style="margin:8px 0">
-      <div id="ms-chats"></div></div>
-    <div class="card"><b>Белый список</b>
-      <div class="hint" style="margin:6px 0 8px">Номера, @юзернеймы и ссылки компании, которые менеджерам можно отправлять клиентам. По одному в строке.</div>
-      <textarea id="ms-wl" rows="5" placeholder="+998 71 200 00 00&#10;@radi_shop&#10;t.me/xuping_uz"></textarea>
-    </div>
-    <button class="btn btn-main" id="ms-save" style="width:100%;margin-bottom:12px">💾 Сохранить настройки, доступы и белый список</button>
-    <div class="card"><b>Журнал нарушений</b><div class="hint" style="margin:4px 0 8px">Попытки удалить, отправить номер или ссылку (за 90 дней)</div><div id="ms-viol"></div></div>
   </div>
 
   <div id="view-posting" class="hidden">
@@ -4739,8 +4753,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 
   <!-- ИНВЕСТИЦИИ (отдельная страница руководителя) -->
   <div id="view-invest-admin" class="hidden">
-    <div class="page-title">💰 Инвестиции сотрудников</div>
-    <div class="page-sub">Заявки, итоги продаж за месяц и выплаты</div>
+    <div class="page-title">💰 Инвестиции</div>
+    <div class="page-sub">Сотрудники и клиенты: кому можно, заявки, итоги продаж за месяц и выплаты</div>
     <div class="card"><div id="inv-admin"></div></div>
   </div>
 
@@ -4793,6 +4807,10 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     <button class="card hidden" id="cl-rc-staff" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px;border-color:rgba(var(--ebr, 124,92,255),.5)">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📦</div>
       <div style="flex:1;min-width:0"><b style="font-size:17px" data-sx="rc_title"></b><div class="hint" style="font-size:13px" data-sx="rc_staff_only"></div></div>
+      <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
+    <button class="card hidden" id="cl-invest" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
+      <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">💼</div>
+      <div style="flex:1;min-width:0"><b style="font-size:17px">Investitsiyalar · Инвестиции</b><div class="hint" style="font-size:13px" id="cl-invest-s"></div></div>
       <div class="f-arrow" style="font-size:26px;color:var(--ea, #c4b5fd)">›</div></button>
     <button class="card" id="cl-catalog" style="width:100%;text-align:left;display:flex;align-items:center;gap:14px">
       <div class="f-ic" style="width:48px;height:48px;font-size:24px;display:flex;align-items:center;justify-content:center;flex:none">📚</div>
@@ -4941,7 +4959,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     </button>
     <button class="card folder" id="go-inv-admin">
       <div class="f-ic">💰</div>
-      <div style="min-width:0"><b>Инвестиции сотрудников<span id="inv-admin-badge"></span></b>
+      <div style="min-width:0"><b>Инвестиции · сотрудники и клиенты<span id="inv-admin-badge"></span></b>
         <div class="f-sub" id="inv-admin-folder-sub"></div></div>
       <div class="f-arrow">›</div>
     </button>
@@ -5024,6 +5042,8 @@ const APP = new URLSearchParams(location.search).get("app") || (window.RadiApp ?
 const realTg = window.Telegram && window.Telegram.WebApp;
 const IS_APP = !!APP && !(realTg && realTg.initData);
 const ERP_APP = IS_APP && APP === "erp";  // приложение RADI ERP — только раздел «Продажи» (ERP)
+// ?app=radichat — «Настройки → RADI Chat» в приложении RADI Chat (главный аккаунт, вход по номеру): только раздел RADI Chat
+const RC_APP = IS_APP && APP === "radichat";
 // ?app=team — кабинет RADI Team, открытый из приложения RADI ERP (свой вход, выданный по входу в ERP)
 const TOK_KEY = APP === "team" ? "radi_team_token" : "radi_app_token";
 const appToken = { get: () => { try { return localStorage.getItem(TOK_KEY) || ""; } catch (e) { return ""; } },
@@ -5860,7 +5880,7 @@ const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat
 const APP_SEC_BTN = {"go-shop": "shop", "d-shop-tile": "shop", "go-clients": "clients", "go-staff": "staff",
   "go-projects": "projects", "go-posting": "posting", "go-posting-me": "posting", "go-earn": "earn",
   "go-earn-admin": "earn-admin", "go-inv": "invest", "go-inv-own": "invest", "go-inv-admin": "invest", "all-btn": "history"};
-const appHiddenSec = sec => IS_APP && !!data && (data.app_hidden || []).includes(sec);
+const appHiddenSec = sec => IS_APP && !RC_APP && !!data && (data.app_hidden || []).includes(sec);
 function applyAppSections() {
   if (!IS_APP) return;
   document.querySelectorAll("[data-dgo], #tabbar [data-tab]").forEach(b =>
@@ -5870,6 +5890,7 @@ function applyAppSections() {
 function show(v, refresh = false) {
   if (window.KATALOG_ONLY && !["catalog", "catalog-item"].includes(v)) v = "catalog";  // /katalog — только каталог
   if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
+  if (RC_APP && v !== "msgr") v = "msgr";  // RADI Chat: только настройки RADI Chat
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
   view = v;
@@ -5881,9 +5902,10 @@ function show(v, refresh = false) {
   if (v === "catalog-item") { SUBPAGES["catalog-item"] = "catalog"; renderCatalogItem(); }
   if (v === "catalog-admin") { SUBPAGES["catalog-admin"] = "me"; cgLabels(); loadCatalogAdmin(); }
   if (v === "relay") { SUBPAGES.relay = data.is_employee ? "me" : "team"; rlSec = null; loadRelay(); }
+  if (v === "invest") SUBPAGES.invest = data.is_client ? "client" : data.is_employee ? "me" : "team";
   if (v === "receipts") { if (!data.is_client) rcStaff = true; SUBPAGES.receipts = data.is_client ? "client" : data.is_employee ? "me" : "team"; }
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
-  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP);
+  $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP || RC_APP);
   document.body.classList.toggle("crm-open", v === "crmchat");
   const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
   $("tabbar").classList.toggle("hidden", !tabs);
@@ -6737,16 +6759,25 @@ function renderEmp() {
 /* ---------- инвестиции ---------- */
 const INV_STATUS = {pending: "⏳ ждёт", active: "📈 работает", rating: "⏳ ждёт оценки", matured: "🎉 к выплате",
                     paid: "✔️ выплачена", withdrawn: "↩️ капитал возвращён", rejected: "отклонена"};
-const sum = n => Math.round(Number(n || 0)).toLocaleString("ru-RU") + " " + ((data && data.invest_cfg && data.invest_cfg.currency) || "");
+/* Валюты инвестиций: сумма в своей валюте (сум — целые, $ — с центами); итоги — по валютам: «1 000 сум · 50 $» */
+const invCur = k => ((data && data.invest_cfg && data.invest_cfg.currencies) || []).find(c => c.key === k)
+  || ((data && data.invest_cfg && data.invest_cfg.currencies) || [])[0] || {key: "UZS", sign: (data && data.invest_cfg && data.invest_cfg.currency) || "сум"};
+const invSum = (n, cur) => { const c = invCur(cur); const v = Number(n || 0);
+  return (c.cents ? (Math.round(v * 100) / 100).toLocaleString("ru-RU", {maximumFractionDigits: 2}) : Math.round(v).toLocaleString("ru-RU")) + " " + c.sign; };
+const sum = invSum;
+const sumM = o => { if (typeof o !== "object" || o === null) return sum(o);
+  const parts = Object.entries(o).filter(([, v]) => v).map(([k, v]) => sum(v, k)); return parts.length ? parts.join(" · ") : sum(0); };
+const sumAdd = (a, b) => { const o = Object.assign({}, a); Object.entries(b || {}).forEach(([k, v]) => { o[k] = (o[k] || 0) + v; }); return o; };
 const pc = x => (Math.round(x * 100) / 100).toLocaleString("ru-RU") + "%";
 const daysWord = n => n + " " + plural(n, "день", "дня", "дней");
 const LVL = () => Object.fromEntries(data.invest_cfg.levels.map(l => [l.key, l]));
 const lvlTag = k => { const l = LVL()[k]; return l ? `${l.emoji} ${l.title.toLowerCase()}` : "—"; };
 function invTiles(items) {
   return `<div class="inv-tiles">${items.map(([v, label, color]) =>
-    `<div><b style="${color ? "color:" + color : ""}">${typeof v === "string" ? v : sum(v)}</b><span>${label}</span></div>`).join("")}</div>`;
+    `<div><b style="${color ? "color:" + color : ""}">${typeof v === "string" ? v : sumM(v).replace(/ · /g, "<br>")}</b><span>${label}</span></div>`).join("")}</div>`;
 }
 function invItem(r, admin) {
+  const sum = n => invSum(n, r.currency);
   let sub = "", act = "", months = "";
   if (r.status === "pending") {
     sub = `<span>подана ${r.created} · на ${r.months} мес.</span><span>ожидаемая прибыль ${sum(r.min_total)} – ${sum(r.max_total)}</span>`;
@@ -6763,11 +6794,11 @@ function invItem(r, admin) {
     if (r.early) {
       sub += `<span style="width:100%;color:var(--orange)">↩️ Заявка на досрочный выход: вернуть капитал ${sum(r.amount)}, доля прибыли +${sum(r.accrued)} не выплачивается</span>`;
       if (r.early_info) sub += `<span style="width:100%;color:var(--text);line-height:1.5">👤 ${esc(r.early_info.name)}<br>📞 ${esc(r.early_info.phone)}<br>💳 ${esc(r.early_info.requisites)}</span>`;
-      act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-name="${esc(r.name)}">✅ Вернуть капитал ${sum(r.amount)}</button>
+      act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-name="${esc(r.name)}">✅ Вернуть капитал ${sum(r.amount)}</button>
                      <button class="btn btn-soft btn-sm" data-early-no="${r.id}">✕ Отклонить</button></div>`
                   : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early-cancel="${r.id}">Передумал — оставить инвестицию</button></div>`;
     } else if (!admin && r.status === "active") {
-      act = `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-accrued="${r.accrued}">↩️ Досрочный выход</button></div>`;
+      act = `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-accrued="${r.accrued}">↩️ Досрочный выход</button></div>`;
     }
     if (r.months_list.length) months = `<details class="inv-months"><summary>Доля прибыли по месяцам</summary><div class="mchips">${
       r.months_list.map(m => `<span>${esc(m.title.split(" ")[0].slice(0, 3).toLowerCase())}${m.share < 100 ? " (неполн.)" : ""} ${
@@ -6781,7 +6812,7 @@ function invItem(r, admin) {
   }
   const bar = ["active", "rating", "matured"].includes(r.status)
     ? `<div class="bar mini-bar"><div style="width:${r.progress}%"></div></div>` : "";
-  return `<div class="inv"><div class="inv-top"><b>${admin ? esc(r.name) + " · " : ""}${sum(r.amount)}</b>
+  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)}</b>
     <span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span></div>
     ${bar}<div class="inv-sub hint">${sub}</div>${months}${act}</div>`;
 }
@@ -6855,10 +6886,10 @@ const sheetBtns = ok => `<div style="display:grid;grid-template-columns:1fr 1fr;
 
 function earlyForm(d) {
   invSheet(`<h3>↩️ Досрочный выход из инвестиции</h3>
-    <div class="inv-calc">Вам вернут капитал <b>${sum(d.amount)}</b>.<br>
-      <span style="color:var(--orange)">Доля прибыли +${sum(d.accrued)} не выплачивается.</span></div>
-    <input id="ef-name" placeholder="ФИО полностью" maxlength="100" value="${esc((data.profile && data.profile.name) || "")}">
-    <input id="ef-phone" placeholder="Телефон, например +998 90 123 45 67" inputmode="tel" maxlength="30">
+    <div class="inv-calc">Вам вернут капитал <b>${sum(d.amount, d.cur)}</b>.<br>
+      <span style="color:var(--orange)">Доля прибыли +${sum(d.accrued, d.cur)} не выплачивается.</span></div>
+    <input id="ef-name" placeholder="ФИО полностью" maxlength="100" value="${esc((data.profile && data.profile.name) || (data.client && data.client.name) || "")}">
+    <input id="ef-phone" placeholder="Телефон, например +998 90 123 45 67" inputmode="tel" maxlength="30" value="${esc((data.client && data.client.phone) || "")}">
     <textarea id="ef-req" rows="3" maxlength="300" placeholder="Реквизиты: номер карты (Uzcard / Humo) или банк и счёт"></textarea>
     ${sheetBtns("Отправить заявку")}`);
   $("is-cancel").onclick = invSheetClose;
@@ -6891,7 +6922,7 @@ function reportJpeg(file) {
 function payForm(d) {
   let method = null, photo = null;
   invSheet(`<h3>💸 Возврат капитала (досрочный выход)</h3>
-    <div class="hint" style="margin:-8px 0 12px">${d.name} · ${sum(d.amount)}</div>
+    <div class="hint" style="margin:-8px 0 12px">${d.name} · ${sum(d.amount, d.cur)}</div>
     <div class="hint" style="font-size:13px;margin-bottom:6px">1. Как оплатили?</div>
     <div class="lvl-btns" style="margin:0 0 14px;grid-template-columns:1fr 1fr"><button data-m="online">💳 Онлайн<span>перевод на карту</span></button>
       <button data-m="offline">💵 Офлайн<span>наличными</span></button></div>
@@ -6920,22 +6951,36 @@ function payForm(d) {
   };
 }
 
-const invAmount = () => +($("inv-amount").value.replace(/\D/g, "")) || 0;
+let invCurSel = null;  // валюта новой заявки (UZS / USD)
+const invCurNow = () => invCur(invCurSel).key;
+const invAmount = () => invCur(invCurSel).cents
+  ? (+$("inv-amount").value.replace(/[^\d.,]/g, "").replace(",", ".") || 0)
+  : (+($("inv-amount").value.replace(/\D/g, "")) || 0);
+function renderInvCurs() {
+  const list = data.invest_cfg.currencies || [];
+  $("inv-curs").classList.toggle("hidden", list.length < 2);
+  if (!list.some(c => c.key === invCurSel)) invCurSel = (list[0] || {}).key;
+  $("inv-curs").innerHTML = list.map(c => `<button data-ic="${c.key}" class="${c.key === invCurSel ? "on" : ""}">${esc(c.title)} · ${esc(c.sign)}</button>`).join("");
+  $("inv-amount").placeholder = `Сумма, ${invCur(invCurSel).sign}`;
+  document.querySelectorAll("#inv-curs [data-ic]").forEach(b => b.onclick = () => {
+    if (invCurSel === b.dataset.ic) return;
+    invCurSel = b.dataset.ic; $("inv-amount").value = ""; renderInvCurs(); renderInvCalc(); });
+}
 function addMonths(d, m) {
   const r = new Date(d.getFullYear(), d.getMonth() + m, 1);
   r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate()));
   return r;
 }
 function renderInvCalc() {
-  const cfg = data.invest_cfg, a = invAmount();
-  if (!a) { $("inv-calc").innerHTML = `Сумма от ${sum(cfg.min)} до ${sum(cfg.max)}`; return; }
+  const cfg = data.invest_cfg, a = invAmount(), k = invCurNow(), cc = invCur(k), sum = n => invSum(n, k);
+  if (!a) { $("inv-calc").innerHTML = `Сумма от ${sum(cc.min)} до ${sum(cc.max)}`; return; }
   const lo = a * cfg.annual_min / 100 * cfg.term / 12, hi = a * cfg.annual_max / 100 * cfg.term / 12;
   const end = addMonths(new Date(), cfg.term).toLocaleDateString("ru-RU");
   $("inv-calc").innerHTML = `Ожидаемая доля прибыли за ${cfg.term} мес.: <b>+${sum(lo)} – ${sum(hi)}</b><br>
     Ожидается к выплате: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · примерно ${end}<br>
     <span class="hint" style="font-size:12.5px">Прибыль зависит от продаж и не гарантируется</span>` +
-    (a < cfg.min ? `<br><span style="color:var(--orange)">Мин. сумма — ${sum(cfg.min)}</span>` : "") +
-    (a > cfg.max ? `<br><span style="color:var(--orange)">Макс. сумма — ${sum(cfg.max)}</span>` : "");
+    (a < cc.min ? `<br><span style="color:var(--orange)">Мин. сумма — ${sum(cc.min)}</span>` : "") +
+    (a > cc.max ? `<br><span style="color:var(--orange)">Макс. сумма — ${sum(cc.max)}</span>` : "");
 }
 function setFolderSub(html) { $("inv-folder-sub").innerHTML = html; $("inv-folder-sub-own").innerHTML = html; }
 function renderInvestMe() {
@@ -6956,28 +7001,36 @@ function renderInvestMe() {
   }
   const live = m.items.filter(r => ["active", "rating", "matured"].includes(r.status));
   const hist = cfg.history.slice(0, 6);
-  $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, "вложено"], ["+" + sum(m.accrued), "доля прибыли", "var(--green)"],
+  $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, "вложено"], ["+" + sumM(m.accrued).replace(/ · /g, "<br>+"), "доля прибыли", "var(--green)"],
       [m.payout, "капитал + прибыль"]]) : "")
     + (m.items.length ? m.items.slice(0, 10).map(r => invItem(r, false)).join("")
        : `<div class="empty">Инвестируйте в товар компании на ${cfg.term} мес. и получайте долю прибыли от продаж 📈</div>`)
     + (hist.length ? `<div class="inv-h">Как прошли месяцы</div><div class="mchips">${hist.map(h =>
         `<span>${esc(h.title.toLowerCase())} ${lvlTag(h.level)}</span>`).join("")}</div>` : "")
-    + (m.earned ? `<div class="hint" style="font-size:13px;margin-top:8px">Всего получено прибыли: <b style="color:var(--green)">${sum(m.earned)}</b></div>` : "");
+    + (Object.values(m.earned || {}).some(v => v) ? `<div class="hint" style="font-size:13px;margin-top:8px">Всего получено прибыли: <b style="color:var(--green)">${sumM(m.earned)}</b></div>` : "");
   $("inv-rules").innerHTML = `Это не вклад и не проценты: ваш капитал работает в товаре компании, а вы получаете долю прибыли от продаж. ` +
     `Каждый месяц руководитель подводит итог продаж — ${cfg.levels.map(l => `${l.emoji} ${l.title.toLowerCase()}`).join(", ")} месяц — от него зависит ваша доля прибыли.<br>` +
     `Деньги передаются руководителю лично, капитал начинает работать со дня подтверждения. Через ${cfg.term} мес. вы получаете капитал и долю прибыли. ` +
     `Досрочный выход — по заявке: возвращается только капитал, доля прибыли не выплачивается.`;
   const pend = m.items.some(r => r.status === "pending"), ready = m.items.some(r => r.status === "matured");
   setFolderSub(live.length
-    ? `Вложено ${sum(m.invested)} · <span style="color:var(--green)">+${sum(m.accrued)}</span>${ready ? " · 🎉 к выплате" : ""}`
+    ? `Вложено ${sumM(m.invested)} · <span style="color:var(--green)">+${sumM(m.accrued)}</span>${ready ? " · 🎉 к выплате" : ""}`
     : pend ? "⏳ Заявка ждёт руководителя" : `Инвестиции в товар · доля прибыли от продаж`);
   $("inv-page-sub").textContent = `Инвестиция в товар на ${cfg.term} мес. · доля прибыли зависит от итогов продаж каждого месяца`;
+  renderInvCurs();
   renderInvCalc();
   bindInvest();
+  if (data.is_client) $("cl-invest-s").innerHTML = $("inv-folder-sub").innerHTML;
 }
 $("inv-amount").oninput = () => {
-  const a = invAmount();
-  $("inv-amount").value = a ? a.toLocaleString("ru-RU") : "";
+  if (invCur(invCurSel).cents) {  // доллар: можно с центами — 150,50
+    let v = $("inv-amount").value.replace(/[^\d.,]/g, "").replace(".", ",");
+    const [i, f] = v.split(","); const n = +(i || "").replace(/\D/g, "");
+    $("inv-amount").value = (i ? n.toLocaleString("ru-RU") : "") + (f !== undefined ? "," + f.replace(/\D/g, "").slice(0, 2) : "");
+  } else {
+    const a = invAmount();
+    $("inv-amount").value = a ? a.toLocaleString("ru-RU") : "";
+  }
   renderInvCalc();
 };
 $("ia-plan").oninput = () => { const a = +$("ia-plan").value.replace(/\D/g, "") || 0; $("ia-plan").value = a ? a.toLocaleString("ru-RU") : ""; };
@@ -6988,10 +7041,10 @@ $("ia-send").onclick = () => {
       .then(() => { $("ia-plan").value = ""; $("ia-note").value = ""; }));
 };
 $("inv-send").onclick = () => {
-  const a = invAmount(), cfg = data.invest_cfg;
+  const a = invAmount(), cfg = data.invest_cfg, cur = invCurNow();
   if (!a) return toast("Введите сумму");
-  tg.showConfirm(`Инвестировать ${sum(a)} в товар на ${cfg.term} мес.?`, ok => ok &&
-    action("/api/invest_request", {amount: a}).then(() => {
+  tg.showConfirm(`Инвестировать ${sum(a, cur)} в товар на ${cfg.term} мес.?`, ok => ok &&
+    action("/api/invest_request", {amount: String(a), currency: cur}).then(() => {
       if (data.invest.items.some(r => r.status === "pending")) { $("inv-amount").value = ""; $("inv-form").open = false; }
     }));
 };
@@ -7014,8 +7067,10 @@ function renderInvestAdmin() {
   if (!o.current.level && !o.to_rate.some(t => t.month === o.current.month))
     rate += `<div class="hint" style="font-size:12.5px;margin-top:6px">📅 ${esc(o.current.title)} можно будет оценить ${o.current.opens}</div>`;
   $("inv-admin").innerHTML = `<div class="inv-calc" style="margin-bottom:12px"><b style="color:var(--text)">📊 Итог месяца</b>${rate}</div>`
-    + invTiles([[o.invested, "вложено"], ["+" + sum(o.accrued), "доля прибыли", "var(--green)"],
-      [`${sum(o.obligations_min)} –<br>${sum(o.obligations_max)}`, "ожидается к выплате", "var(--orange)"]])
+    + invTiles([[o.invested, "вложено"], ["+" + sumM(o.accrued).replace(/ · /g, "<br>+"), "доля прибыли", "var(--green)"],
+      [Object.keys(o.obligations_min).length ? Object.keys(o.obligations_min).map(k =>
+        `${invSum(o.obligations_min[k], k)} –<br>${invSum(o.obligations_max[k], k)}`).join("<br>") : sum(0), "ожидается к выплате", "var(--orange)"]])
+    + invPeople(o.people || [])
     + (o.access.length ? `<div class="inv-h">🙋 Заявки на участие (${o.access.length})</div>` + o.access.map(x => `
       <div class="inv"><div class="inv-top"><b>${esc(x.name)}</b><span class="chip pending">⏳ ждёт</span></div>
         <div class="inv-sub hint"><span>подана ${x.created}</span>${x.plan_amount ? `<span>планирует: ${esc(x.plan_amount)}</span>` : ""}
@@ -7024,7 +7079,7 @@ function renderInvestAdmin() {
           <button class="btn btn-soft btn-sm" data-acc-no="${x.user_id}">✕ Отклонить</button></div></div>`).join("") : "")
     + block(`⏳ Ждут подтверждения (${o.pending.length})`, o.pending)
     + block(`↩️ Досрочный выход (${o.early.length})`, o.early)
-    + block(`🎉 Пора выплатить — ${sum(o.to_pay_now)}`, o.matured)
+    + block(`🎉 Пора выплатить — ${sumM(o.to_pay_now)}`, o.matured)
     + block(`📈 Работают (${o.active.filter(r => !r.early).length})`, o.active.filter(r => !r.early))
     + block("✔️ Выплачены", o.paid)
     + (any ? "" : `<div class="empty">Инвестиций пока нет</div>`);
@@ -7036,8 +7091,62 @@ function renderInvestAdmin() {
     o.pending.length ? `заявок: ${o.pending.length}` : "",
     o.early.length ? `досрочно: ${o.early.length}` : "",
     o.matured.length ? `к выплате: ${o.matured.length}` : "",
-    `вложено ${sum(o.invested)}`].filter(Boolean).join(" · ");
+    `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
   bindInvest();
+  bindInvPeople();
+}
+
+/* Список «Кому можно инвестировать»: руководитель сам выбирает сотрудников и клиентов.
+   Сотрудник видит раздел в RADI TEAM, клиент — в XUPING Bonus (кабинет → «💼 Инвестиции»). */
+let invPeopleOpen = false;
+function invPeople(list) {
+  const st = list.filter(x => x.kind === "staff"), cl = list.filter(x => x.kind === "client");
+  const row = x => `<div class="inv"><div class="inv-top"><b>${x.kind === "client" ? "👤" : "👔"} ${esc(x.name)}</b>
+      <button class="btn btn-soft btn-sm" data-ip-del="${x.user_id}" data-name="${esc(x.name)}">✕</button></div>
+    <div class="inv-sub hint"><span>${x.kind === "client" ? "клиент · XUPING Bonus" : "сотрудник · RADI TEAM"}</span>${x.phone ? `<span>${esc(x.phone)}</span>` : ""}
+      ${x.live ? `<span style="color:var(--green)">📈 инвестиций: ${x.live}</span>` : ""}</div></div>`;
+  return `<details class="inv-months" id="ip-box" ${invPeopleOpen ? "open" : ""} style="margin:4px 0 10px">
+    <summary><b style="color:var(--text)">👥 Кому можно инвестировать (${list.length})</b></summary>
+    <div class="hint" style="font-size:12.5px;margin:8px 0;line-height:1.45">Раздел «Инвестиции» видят только люди из этого списка:
+      сотрудник — в RADI TEAM, клиент — в XUPING Bonus. Убрать можно, когда нет работающих инвестиций.</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+      <button class="btn btn-main btn-sm" data-ip-add="staff">➕ Сотрудник</button>
+      <button class="btn btn-main btn-sm" data-ip-add="client">➕ Клиент</button></div>
+    ${st.length ? `<div class="inv-h">Сотрудники (${st.length})</div>` + st.map(row).join("") : ""}
+    ${cl.length ? `<div class="inv-h">Клиенты (${cl.length})</div>` + cl.map(row).join("") : ""}
+    ${list.length ? "" : `<div class="empty">Пока никого — добавьте сотрудника или клиента</div>`}</details>`;
+}
+function bindInvPeople() {
+  const box = $("ip-box"); if (box) box.ontoggle = () => { invPeopleOpen = box.open; };
+  document.querySelectorAll("[data-ip-add]").forEach(b => b.onclick = () => invPeopleSheet(b.dataset.ipAdd));
+  document.querySelectorAll("[data-ip-del]").forEach(b => b.onclick = () =>
+    tg.showConfirm(`Убрать из списка: ${b.dataset.name}?`, ok => ok && action("/api/invest_people", {action: "remove", user_id: +b.dataset.ipDel})));
+}
+function invPeopleSheet(kind) {
+  const client = kind === "client";
+  invSheet(`<h3>${client ? "➕ Клиент XUPING Bonus" : "➕ Сотрудник"}</h3>
+    <div class="hint" style="font-size:12.5px;margin:-6px 0 10px">${client ? "Только клиенты, которые зарегистрированы в боте XUPING Bonus" : "Нажмите на сотрудника — ему откроется раздел «Инвестиции»"}</div>
+    <input id="ip-q" placeholder="${client ? "🔍 Номер (от 3 цифр) или имя" : "🔍 Поиск по имени"}" autocomplete="off">
+    <div id="ip-res" style="max-height:52vh;overflow:auto;margin:8px 0"></div>
+    <button class="btn btn-soft" style="width:100%" id="is-cancel">Закрыть</button>`);
+  $("is-cancel").onclick = invSheetClose;
+  let t = null, seq = 0;
+  const find = async () => {
+    const q = $("ip-q").value.trim(), my = ++seq;
+    if (client && q.replace(/\D/g, "").length < 3 && q.length < 2) { $("ip-res").innerHTML = `<div class="empty">Введите номер или имя клиента</div>`; return; }
+    let r; try { r = await api("/api/invest_people", {action: "find", kind, q}); } catch (e) { return toast(e.message); }
+    if (my !== seq || !$("ip-res")) return;
+    $("ip-res").innerHTML = (r.items || []).map(x => `<button class="inv" data-ip-pick="${x.user_id}" data-name="${esc(x.name)}"
+        style="width:100%;text-align:left;display:block;background:none;color:inherit;font:inherit;border:0;border-bottom:1px solid var(--line, rgba(255,255,255,.08));border-radius:0;padding:10px 0;cursor:pointer"><div class="inv-top"><b>${esc(x.name)}</b><span class="chip active">＋ добавить</span></div>
+        <div class="inv-sub hint">${x.phone ? `<span>${esc(x.phone)}</span>` : ""}${x.role ? `<span>${esc(x.role)}</span>` : ""}</div></button>`).join("")
+      || `<div class="empty">${client ? "Никого не нашли" : "Все сотрудники уже в списке"}</div>`;
+    document.querySelectorAll("[data-ip-pick]").forEach(b => b.onclick = () =>
+      tg.showConfirm(`Открыть инвестиции: ${b.dataset.name}?${client ? "\nКлиенту придёт сообщение в XUPING Bonus." : ""}`, ok => {
+        if (!ok) return; invSheetClose(); invPeopleOpen = true;
+        action("/api/invest_people", {action: "add", kind, user_id: +b.dataset.ipPick}); }));
+  };
+  $("ip-q").oninput = () => { clearTimeout(t); t = setTimeout(find, 300); };
+  find();
 }
 
 /* ---------- мои проекты (руководитель) ---------- */
@@ -7593,7 +7702,15 @@ async function load(fresh = false, cached = null) {
     if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
-    if (data.is_client) { renderClient(); if (view !== "receipts") show(cgStartNow()); hideSplash(true); return; }
+    if (data.is_client) {
+      renderClient();
+      // инвестиции клиента — только если руководитель добавил его в список
+      $("cl-invest").classList.toggle("hidden", !data.invest_enabled);
+      if (data.invest_enabled && data.invest) renderInvestMe();
+      if (view === "invest" && !data.invest_enabled) view = "client";
+      if (!["receipts", "invest"].includes(view)) show(cgStartNow());
+      hideSplash(true); return;
+    }
     const sig = JSON.stringify(d);
     if (!ERP_APP) {
       if (!cached && sig === teamSig) { hideSplash(); return; }  // ничего не изменилось — экран не трогаем
@@ -7602,6 +7719,7 @@ async function load(fresh = false, cached = null) {
     }
     document.body.classList.toggle("team-ui", !ERP_APP && !data.is_client);  // кабинет RADI Team — шрифт как в ERP (см. docs/ERP.md)
     applyBranding(); hideSplash(ERP_APP);
+    if (RC_APP) { if (view !== "msgr") show("msgr"); return; }  // RADI Chat: сразу настройки RADI Chat
     if (ERP_APP && data.shop_access) {  // RADI ERP: только продажи — остальные разделы не рисуем (быстрее)
       if (!openedShop) { openedShop = true; view = "shop"; if (!shopS) shopTab = data.is_admin ? "home" : "sell"; show(view); if (!shopS) loadShop(); }
       else if (view !== "shop") { view = "shop"; show(view); }
@@ -7646,6 +7764,11 @@ async function load(fresh = false, cached = null) {
 async function appLogin() {
   hideSplash();
   $("loading").classList.remove("hidden");
+  if (RC_APP) {  // пропуск выдаёт само приложение по коду руководителя — здесь вход не делаем
+    $("loading").innerHTML = `<div style="text-align:center;padding:40px 16px;line-height:1.5">🔒 Вход истёк.<br>Закройте окно и снова откройте<br>«Настройки → RADI Chat» — приложение спросит код.</div>`;
+    try { window.webkit.messageHandlers.radi.postMessage("relogin"); } catch (e) {}
+    return;
+  }
   $("loading").innerHTML = `<div style="text-align:center;padding:30px 10px">
     <img src="/static/radi-logo.png" alt="RADI &amp; CO." style="width:78%;max-width:320px;margin:10px auto 18px;display:block;animation:spIn 1s ease both">
     <div class="hint" style="margin:6px 0 22px">Kirish / Вход</div>
@@ -7845,6 +7968,7 @@ let rcPicked = null, rcPhoto = null, rcFindT = null, rcStaff = false;  // rcStaf
 const rcT = k => rcStaff ? sx(k) : ct(k);
 function openReceipts(staff) { rcStaff = staff; show("receipts"); }
 $("cl-receipts").onclick = () => openReceipts(false);
+$("cl-invest").onclick = () => data.invest_enabled ? show("invest") : toast(SOON);
 $("cl-rc-staff").onclick = () => openReceipts(true);  // сотрудник в XUPING Bonus
 $("go-receipts-me").onclick = () => openReceipts(true);
 function renderRcForm() {
@@ -8772,7 +8896,7 @@ function padKey(k) {
   else if (k === "+") { if (snum(cart.amount)) { cart.parts.push(snum(cart.amount)); cart.amount = ""; } }
   else if (cart.amount.length < 11) cart.amount = (cart.amount === "0" ? "" : cart.amount) + k;
 }
-/* Быстрые клавиши продажи (docs/ERP.md, «Быстрые клавиши продажи»): F1 — продавец; в открытом списке продавцов 1–9 — отметить,
+/* Быстрые клавиши продажи (docs/ERP.md, «Быстрые клавиши продажи»): в открытом списке продавцов 1–9 — отметить,
    Enter — выбрать; на оплате 1–9 — тип оплаты, Enter — «Оплатить». Пока список не открыт — цифры вводят сумму (обработчик ниже). */
 let hkSel = 0;
 function hkMark(sel) { document.querySelectorAll(sel).forEach((b, i) => b.classList.toggle("hk-on", i === hkSel)); }
@@ -8787,10 +8911,8 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); invSheetClose(); return; }
     return;
   }
-  if (e.key === "F1") {  // продавец — с любого шага до оплаты
-    if (sheet || !$("sd-seller")) return;
-    e.preventDefault(); $("sd-seller").click();
-    return;
+  if (sheet && $("dn-ok") && (e.key === "Enter" || e.key === "Escape")) {  // «Продажа проведена»: Enter / Esc — «Продолжить»
+    e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) $("dn-ok").click(); return;
   }
   if (cart.step === "pay" && !sheet && !typing && !document.querySelector(".dk-modal, .dk-drawer")) {  // оплата: цифра — тип оплаты, Enter — оплатить
     const tiles = [...document.querySelectorAll("[data-tile]")];
@@ -8911,6 +9033,17 @@ function deskNav(e) {
   cfOpen = false; catEdit = null; if (cart.step === "client") cart.step = "details";
   shopGo();
 }
+/* F1–F5 — разделы R-Kassa на компьютере: Каталог, Новая продажа, Все продажи, Все клиенты, Долги клиентов */
+const FKEYS = {F1: "catalog", F2: "sell", F3: "list", F4: "clients", F5: "debts"};
+document.addEventListener("keydown", e => {
+  const k = FKEYS[e.key];
+  if (!k || e.ctrlKey || e.metaKey || e.altKey || !document.body.classList.contains("erp-ui")) return;
+  e.preventDefault();  // F5 — не обновлять страницу (обновить — Ctrl+R)
+  const b = document.querySelector(`[data-dk="${k}"]`);
+  if (!b || e.repeat) return;
+  if (!$("inv-sheet-bg").classList.contains("hidden")) invSheetClose();
+  b.click();
+}, true);
 document.addEventListener("keydown", e => {  // «/» — поиск товара (как в BILLZ)
   if (!isDesk() || e.key !== "/" || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
   const q = $("cat-q"); if (q) { e.preventDefault(); q.focus(); }
@@ -9325,7 +9458,7 @@ function sellDetails() {
       ${shopS.me.perms.includes("debts") ? `<button class="btn btn-soft btn-sm" style="width:100%;margin-top:10px" id="sd-repay">💵 Сначала погасить долг</button>` : ""}</div>` : ""}
     ${c && c.last_note ? `<div class="card" style="padding:12px 16px"><div class="hint" style="font-size:12px;margin-bottom:3px">Заметка о клиенте · ${esc(c.last_note.date)}${c.last_note.by ? " · " + esc(c.last_note.by) : ""}</div>
       <div style="white-space:pre-line;font-size:14.5px">${esc(c.last_note.text)}</div></div>` : ""}
-    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", (seller ? "Изменить ›" : "Выбрать ›") + '<i class="hk hk-k">F1</i>', !!seller)}
+    ${row("sd-seller", "🧑‍💼", "Продавец", seller ? esc(seller.name) : "", (seller ? "Изменить ›" : "Выбрать ›"), !!seller)}
     ${cart.promo ? "" : row("sd-disc", "％", "Скидка", disc ? `−${sm(disc)}${cart.discount_mode === "pct" ? ` (${cart.discount_value}%)` : ""}` : "")}
     ${row("sd-promo", "🏷", "Промокод", cart.promo ? `${esc(cart.promo.code)} · −${sm(disc)}${cart.promo.mode === "pct" ? ` (${cart.promo.value}%)` : ""}` : "", cart.promo ? "Убрать ✕" : "")}
     <div class="card row-btn" style="cursor:default"><span class="ri">⭐</span><span class="rt"><b>Баллы лояльности</b>
@@ -11093,6 +11226,13 @@ async function shopBxImport(r) {
       ${st.result ? `<div style="white-space:pre-line;font-size:13px;margin-top:8px">${esc(st.result)}</div>` : ""}
       <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-ap" ${st.running || !h.orders ? "disabled" : ""}>📦 Разложить по ERP</button>
       ${d.sales || d.clients ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" id="bx-un">↩️ Отменить перенос</button>` : ""}</div>
+    <div class="card"><b>📜 История долгов из BILLZ</b>
+      <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Полная сумма каждого долга и все погашения (дата, магазин, способ оплаты) — как в BILLZ «История погашений». Погашенные долги — тоже. Остаток долга не меняется. Повторно — без дублей.</div>
+      ${st.hist_step ? `<div class="hint" style="font-size:13px">${esc(st.hist_step)}</div>` : ""}
+      ${st.hist_error ? `<div style="color:#fca5a5;font-size:12.5px;margin-top:6px">${esc(st.hist_error)}</div>` : ""}
+      ${st.hist_result ? `<div style="white-space:pre-line;font-size:13px;margin-top:6px">${esc(st.hist_result)}</div>` : ""}
+      ${st.hist_at ? kv("Последний раз", esc(st.hist_at)) : ""}
+      <button class="btn btn-main" style="width:100%;margin-top:12px" id="bx-dh" ${st.running || st.hist_running || !r.billz_on || !d.sales ? "disabled" : ""}>${st.hist_running ? "⏳ Идёт…" : "📜 Перенести историю долгов"}</button></div>
     <div class="card"><b>🔔 Напоминания по долгам из BILLZ</b>
       <div class="hint" style="font-size:12.5px;margin:4px 0 10px">Пока выключены — сначала проверьте долги. Включите, когда всё верно.</div>
       <button class="btn btn-soft" style="width:100%" id="bx-rm">${r.remind ? "🔕 Выключить" : "🔔 Включить"}</button></div>`;
@@ -11100,8 +11240,9 @@ async function shopBxImport(r) {
   $("bx-ap").onclick = () => post({action: "apply"}, "Разложить данные BILLZ по ERP? Клиентам ничего не придёт.");
   if ($("bx-un")) $("bx-un").onclick = () => post({action: "undo"}, "Убрать всё, что перенесено из BILLZ?");
   $("bx-rm").onclick = () => post({action: "remind", on: !r.remind});
+  $("bx-dh").onclick = () => post({action: "debt_history"}, "Перенести полную историю долгов из BILLZ? Остатки не изменятся, клиентам ничего не придёт.");
   document.querySelectorAll("[data-bxs]").forEach(el => el.onchange = () => post({action: "set_shop", shop_id: el.dataset.bxs, point_id: el.value ? +el.value : null}));
-  if (st.running) bxTimer = setTimeout(() => shopSub === "bximport" && shopBxImport(), 5000);
+  if (st.running || st.hist_running) bxTimer = setTimeout(() => shopSub === "bximport" && shopBxImport(), 5000);
 }
 /* --- отчёты --- */
 async function shopReport(kind) {
@@ -11654,116 +11795,221 @@ $("as-save").onclick = () => {
   appSecLoad({hidden, admin_too: $("as-admin").checked});
 };
 
-/* ---------- RADI Chat: телефоны, доступы, белый список ---------- */
+/* ---------- RADI Chat: рабочие номера → внутри каждого воронки, менеджеры, робот, чаты ---------- */
 const MS_KIND = {delete: "удаление", contact: "контакт/ссылка", edit: "редактирование", ttl: "исчезающее", other: "другое"};
-let msNum = null;  // подключение номера: {id, step}
-function msgrRender(r) {
-  window._msNumbers = r.numbers || [];
-  if (r.numbers) {
-    $("ms-nums").innerHTML = r.numbers.length ? r.numbers.map(n => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)">
-        <span style="font-size:20px">${n.ready ? "📞" : "⏳"}</span>
-        <span style="flex:1;min-width:0"><b>${esc(n.title)}</b><div class="hint" style="font-size:12px">${esc(n.phone)} · ${n.ready ? "подключён" : "не завершено"} · телефонов: ${n.devices}</div></span>
-        <button class="btn btn-soft" data-num-ren="${n.id}" style="padding:8px 10px" title="Название воронки">✏️</button>
-        <button class="btn btn-soft" data-num-rm="${n.id}" style="padding:8px 12px">Удалить</button></div>`).join("")
-      : `<div class="hint">${r.numbers_enabled ? "Пока ни одного номера" : "⚠️ На сервере нет TG_API_ID / TG_API_HASH — добавьте их в Railway → Variables"}</div>`;
-    document.querySelectorAll("[data-num-rm]").forEach(b => b.onclick = async () => {
-      if (!await new Promise(ok => tg.showConfirm("Удалить рабочий номер с сервера? Новые ключи на него выдать будет нельзя.", ok))) return;
-      msgrApi({action: "num_remove", number_id: Number(b.dataset.numRm)});
-    });
-    document.querySelectorAll("[data-num-ren]").forEach(b => b.onclick = () => {
-      const id = Number(b.dataset.numRen);
-      const cur = (window._msNumbers || []).find(x => x.id === id) || {};
-      const row = b.parentElement;
-      row.innerHTML = `<input class="ms-ren-in" style="flex:1;margin:0" placeholder="Напр. Воронка 1 — Новые" maxlength="60">
-        <button class="btn btn-main ms-ren-ok" style="padding:8px 14px">✓</button>
-        <button class="btn btn-soft ms-ren-no" style="padding:8px 12px">✕</button>`;
-      const inp = row.querySelector(".ms-ren-in");
-      inp.value = cur.title || ""; inp.focus();
-      const save = () => { const t = inp.value.trim(); if (!t) { toast("Введите название воронки"); return; } msgrApi({action: "num_rename", number_id: id, title: t}); };
-      row.querySelector(".ms-ren-ok").onclick = save;
-      inp.onkeydown = e => { if (e.key === "Enter") save(); };
-      row.querySelector(".ms-ren-no").onclick = () => msgrApi({action: "reload"});
-    });
-  }
+// Приложение RADI Chat (вход по номеру) передаёт аккаунт — показываем только его номер.
+const MS_ME = (() => { const q = new URLSearchParams(location.search); return {tg: q.get("me_tg") || "", phone: q.get("me_phone") || ""}; })();
+const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты"};
+let msAdd = null;          // подключение номера: {id}
+let msPage = {num: 0, sub: ""};  // открытый номер и раздел ("" — меню номера; general — «Общие»)
+let msLocked = false;      // приложение: только свой номер, без списка
+let msR = null;            // последний ответ сервера
+const msConfirm = text => new Promise(ok => tg.showConfirm(text, ok));
+const msPermList = r => (r.perm_order || Object.keys(r.perm_titles || {})).map(k => [k, (r.perm_titles || {})[k]]).filter(x => x[1]);  // порядок как в списке на сервере
+const msNumById = id => (msR && msR.numbers || []).find(n => n.id === id) || null;
 
-  // --- Этапы воронок + Менеджер: вход по логину ---
-  if (r.funnels && $("fs-funnel")) {
-    window._msFunnels = r.funnels; window._msStages = r.stages || {};
-    const cur = $("fs-funnel").value || "1";
-    $("fs-funnel").innerHTML = r.funnels.map((n, i) => `<option value="${i + 1}">🗂 ${esc(n)}</option>`).join("");
-    $("fs-funnel").value = cur;
-    fsFill();
+function msgrRender(r) {
+  msR = r; window._msNumbers = r.numbers || [];
+  if (RC_APP && r.my_number !== null && r.my_number !== undefined) {
+    msLocked = true; msPage.num = r.my_number || 0;
+    if (msPage.sub === "general") msPage.sub = "";
   }
-  if ($("ml-staff")) {
-    window._msStaff = r.staff || []; window._msLogins = r.logins || [];
-    const mlc = $("ml-staff").value;
-    $("ml-staff").innerHTML = `<option value="">— Выберите сотрудника —</option>` +
-      (r.staff || []).map(x => `<option value="${x.uid}">${esc(x.name)}</option>`).join("");
-    $("ml-staff").value = mlc;
-    const readyN = (r.numbers || []).filter(n => n.ready), mln = $("ml-number").value;
-    $("ml-number").innerHTML = readyN.length
-      ? readyN.map(n => `<option value="${n.id}">📞 ${esc(n.title)}</option>`).join("")
-      : `<option value="">— сначала подключите рабочий номер —</option>`;
-    if (mln) $("ml-number").value = mln;
-    $("ml-list").innerHTML = (r.logins || []).length
-      ? `<div class="hint" style="font-size:12px;margin-bottom:2px">Созданные логины:</div>` + r.logins.map(l => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--line)">
-          <span style="flex:1;min-width:0"><b>${esc(l.name)}</b><div class="hint" style="font-size:12px">логин: ${esc(l.login)} · ${esc(l.number)}</div></span>
-          <button class="btn btn-soft" data-login-del="${l.staff_uid}" style="padding:7px 11px">Удалить</button></div>`).join("")
-      : "";
-    $("ml-staff").onchange = mlFill;
-    document.querySelectorAll("[data-login-del]").forEach(b => b.onclick = async () => {
-      if (!await new Promise(ok => tg.showConfirm("Удалить логин менеджера? Он больше не сможет войти по нему.", ok))) return;
-      msgrApi({action: "login_del", staff_uid: Number(b.dataset.loginDel)});
-    });
+  msDraw();
+}
+function msGo(num, sub) {
+  msPage = {num: num || 0, sub: sub || ""};
+  msgrApi({}); window.scrollTo(0, 0);
+}
+function msDraw() {
+  const r = msR; if (!r) return;
+  const n = msPage.num ? msNumById(msPage.num) : null;
+  if (msPage.num && !n && !msLocked) msPage = {num: 0, sub: ""};
+  const general = msPage.sub === "general";
+  const onNum = !!(msPage.num && n);
+  $("ms-home").classList.toggle("hidden", onNum || general);
+  $("ms-general").classList.toggle("hidden", !general);
+  $("ms-root").classList.toggle("hidden", !onNum);
+  $("ms-go-general").classList.toggle("hidden", msLocked);
+  const canBack = general || (onNum && (msPage.sub || !msLocked));
+  $("ms-back").classList.toggle("hidden", !canBack);
+  $("ms-back").onclick = () => msPage.sub ? msGo(msPage.num, "") : msGo(0, "");
+  if (general) { $("ms-title").textContent = "⚙️ Общие"; $("ms-sub").textContent = "Для всех номеров"; msDrawGeneral(r); return; }
+  if (onNum) {
+    $("ms-title").textContent = msPage.sub ? MS_SUBS[msPage.sub] : "📞 " + n.title;
+    $("ms-sub").textContent = msPage.sub ? n.title + " · " + n.phone : n.phone + " · " + (n.ready ? "подключён" : "подключение не завершено");
+    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats}[msPage.sub] || msDrawNum)(r, n);
+    return;
   }
-  $("ms-devs").innerHTML = r.devices.length ? r.devices.map(d => `<div class="row-btn" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)">
-      <span style="font-size:20px">${d.disabled ? "🚫" : "📱"}</span>
-      <span style="flex:1;min-width:0"><b>${esc(d.name)}</b><div class="hint" style="font-size:12px">был онлайн ${esc(d.seen)}${d.version ? " · " + esc(d.version) : ""}</div></span>
-      <button class="btn btn-soft" data-ms-dev="${esc(d.id)}" data-ms-act="${d.disabled ? "enable" : "disable"}" style="padding:8px 12px">${d.disabled ? "Включить" : "Отключить"}</button></div>`).join("")
-    : `<div class="hint">Пока ни одного телефона</div>`;
-  document.querySelectorAll("[data-ms-dev]").forEach(b => b.onclick = async () => {
-    if (b.dataset.msAct === "disable" && !await new Promise(ok => tg.showConfirm("Отключить этот телефон? RADI Chat на нём перестанет работать.", ok))) return;
-    msgrApi({action: b.dataset.msAct, id: b.dataset.msDev});
+  $("ms-title").textContent = "📱 RADI Chat";
+  msDrawHome(r);
+}
+
+/* --- главный экран: список номеров --- */
+function msDrawHome(r) {
+  const st = r.num_stats || {};
+  if (msLocked) {  // приложение: вошли по номеру, который ещё не рабочий
+    $("ms-sub").textContent = "Этот номер ещё не подключён как рабочий";
+    $("ms-nums-title").textContent = "Подключить этот номер";
+    $("ms-nums").innerHTML = `<div class="hint">Подключите номер, под которым вы вошли, — и здесь появятся его воронки, менеджеры, робот и чаты.</div>`;
+    if (MS_ME.phone && !$("ms-num-phone").value) $("ms-num-phone").value = "+" + MS_ME.phone.replace(/\D/g, "");
+    $("ms-num-go").textContent = "➕ Подключить этот номер";
+    return;
+  }
+  $("ms-sub").textContent = "Рабочие номера — внутри каждого свои воронки, менеджеры, робот и чаты";
+  $("ms-nums").innerHTML = (r.numbers || []).length ? r.numbers.map(n => {
+      const s = st[String(n.id)] || {};
+      return `<button class="card row-btn" data-ms-open="${n.id}" style="margin:0 0 8px;padding:14px 12px !important">
+        <span class="ri">${n.ready ? "📞" : "⏳"}</span>
+        <span class="rt"><b>${esc(n.title)}</b><span style="font-weight:500">${esc(n.phone)} · ${s.managers || 0} менедж. · ${s.chats || 0} чатов${n.ready ? "" : " · не завершено"}</span></span>
+        <span class="ra">›</span></button>`; }).join("")
+    : `<div class="hint">${r.numbers_enabled ? "Пока ни одного номера" : "⚠️ На сервере нет TG_API_ID / TG_API_HASH — добавьте их в Railway → Variables"}</div>`;
+  document.querySelectorAll("[data-ms-open]").forEach(b => b.onclick = () => msGo(Number(b.dataset.msOpen), ""));
+}
+
+/* --- страница номера: меню разделов --- */
+function msDrawNum(r, n) {
+  const c = r.num_cfg || {}, st = (r.num_stats || {})[String(n.id)] || {};
+  const stg = c.stages || {}, F = r.funnels || [];
+  const mg = (c.managers || []).map(m => m.name);
+  const row = (sub, ic, t, s) => `<button class="card row-btn" data-ms-sub="${sub}"><span class="ri">${ic}</span><span class="rt"><b>${t}</b><span style="font-weight:500">${esc(s)}</span></span><span class="ra">›</span></button>`;
+  $("ms-root").innerHTML =
+    row("stages", "🗂", "Воронки и этапы", F.map((f, i) => `${f}: ${(stg[String(i + 1)] || []).length}`).join(" · ")) +
+    row("mgr", "👥", "Менеджеры", mg.length ? mg.join(", ") : "пока нет — добавьте") +
+    row("robot", "🤖", "Робот-распределитель", (r.assign_modes || {})[c.assign_mode] || "") +
+    row("chats", "💬", "Чаты", `${st.chats || 0} чатов`) +
+    `<div class="card" style="margin-top:6px"><div id="ms-ren-box" style="display:flex;gap:8px;align-items:center">
+        <span style="flex:1"><b>✏️ Название номера</b><div class="hint" style="font-size:12px">видно сотруднику в профиле приложения</div></span>
+        <button class="btn btn-soft" id="ms-ren" style="padding:8px 12px">Изменить</button></div>
+      ${msLocked ? "" : `<button class="btn btn-soft" id="ms-num-del" style="width:100%;margin-top:12px;color:var(--red)">🗑 Удалить номер</button>`}</div>`;
+  document.querySelectorAll("[data-ms-sub]").forEach(b => b.onclick = () => msGo(n.id, b.dataset.msSub));
+  $("ms-ren").onclick = () => {
+    const box = $("ms-ren-box");
+    box.innerHTML = `<input id="ms-ren-in" style="flex:1;margin:0" placeholder="Напр. Silver" maxlength="60">
+      <button class="btn btn-main" id="ms-ren-ok" style="padding:8px 14px">✓</button><button class="btn btn-soft" id="ms-ren-no" style="padding:8px 12px">✕</button>`;
+    const inp = $("ms-ren-in"); inp.value = n.title || ""; inp.focus();
+    const save = () => { const t = inp.value.trim(); if (!t) return toast("Введите название"); msgrApi({action: "num_rename", number_id: n.id, title: t}); };
+    $("ms-ren-ok").onclick = save; inp.onkeydown = e => { if (e.key === "Enter") save(); };
+    $("ms-ren-no").onclick = () => msDraw();
+  };
+  if ($("ms-num-del")) $("ms-num-del").onclick = async () => {
+    if (!await msConfirm("Удалить рабочий номер с сервера? Новые входы на него будут невозможны.")) return;
+    msPage = {num: 0, sub: ""}; msgrApi({action: "num_remove", number_id: n.id});
+  };
+}
+
+/* --- 🗂 Воронки и этапы номера --- */
+function msDrawStages(r, n) {
+  const c = r.num_cfg || {}, F = r.funnels || [];
+  const others = (r.numbers || []).filter(x => x.id !== n.id);
+  $("ms-root").innerHTML = `<div class="card">
+      <div class="hint" style="margin-bottom:10px">У каждой воронки этого номера — свои этапы (до 10). В приложении у менеджеров этого номера этапы — вкладками.</div>
+      <div class="quick" id="fs-tabs" style="margin:0 0 10px">${F.map((f, i) => `<button data-fs="${i + 1}">${esc(f)}</button>`).join("")}</div>
+      <div id="fs-list"></div>
+      <button class="btn btn-soft" id="fs-add" style="width:100%;margin-bottom:8px">➕ Добавить этап</button>
+      <button class="btn btn-main" id="fs-save" style="width:100%">💾 Сохранить этапы</button></div>
+    ${others.length ? `<div class="card"><b>📋 Скопировать этапы с другого номера</b>
+      <div class="hint" style="font-size:12px;margin:4px 0 8px">Все три воронки заменятся этапами выбранного номера</div>
+      <select id="fs-copy-from" style="width:100%;margin-bottom:8px">${others.map(x => `<option value="${x.id}">📞 ${esc(x.title)}</option>`).join("")}</select>
+      <button class="btn btn-soft" id="fs-copy" style="width:100%">📋 Скопировать</button></div>` : ""}`;
+  let cur = window._fsFunnel || 1;
+  const tabs = () => document.querySelectorAll("[data-fs]").forEach(b => b.classList.toggle("on", Number(b.dataset.fs) === cur));
+  const fill = () => { tabs(); fsRender((c.stages || {})[String(cur)] || ["Новый"]); };
+  document.querySelectorAll("[data-fs]").forEach(b => b.onclick = () => { cur = window._fsFunnel = Number(b.dataset.fs); fill(); });
+  fill();
+  $("fs-add").onclick = () => {
+    const v = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value);
+    if (v.length >= 10) return toast("Максимум 10 этапов");
+    v.push(""); fsRender(v);
+  };
+  $("fs-save").onclick = () => {
+    const names = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value.trim()).filter(Boolean);
+    if (!names.length) return toast("Нужен хотя бы один этап");
+    msgrApi({action: "set_stages", number_id: n.id, funnel: cur, names});
+  };
+  if ($("fs-copy")) $("fs-copy").onclick = async () => {
+    if (!await msConfirm("Заменить этапы этого номера этапами выбранного?")) return;
+    msgrApi({action: "copy_stages", number_id: n.id, from_id: Number($("fs-copy-from").value)});
+  };
+}
+function fsRender(stages) {
+  const box = $("fs-list"); if (!box) return;
+  const list = (stages && stages.length ? stages : ["Новый"]).slice(0, 10);
+  box.innerHTML = list.map((nm, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center">
+      <span class="hint" style="width:20px;text-align:right">${i + 1}.</span>
+      <input class="fs-in" value="${esc(nm)}" maxlength="30" placeholder="Название этапа" style="flex:1;margin:0">
+      <button class="btn btn-soft fs-del" data-i="${i}" style="padding:8px 11px"${list.length <= 1 ? " disabled" : ""}>✕</button>
+    </div>`).join("");
+  box.querySelectorAll(".fs-del").forEach(b => b.onclick = () => {
+    const v = [...box.querySelectorAll(".fs-in")].map(x => x.value);
+    v.splice(Number(b.dataset.i), 1); fsRender(v);
   });
-  $("ms-perms").innerHTML = Object.entries(r.perm_titles).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0">
-      <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-ms-perm="${k}" ${r.perms[k] ? "checked" : ""}><span></span></label></div>`).join("");
-  if ("owner_code_set" in r) {
-    $("ms-owner-state").textContent = r.owner_code_set ? "🔒 Код установлен — вход по номеру защищён" : "⚠️ Код не задан — вход по номеру открыт";
-    if (r.owner_code_set) $("ms-owner-code").placeholder = "Изменить код (или пусто — снять)";
-  }
-  if (r.sessions) {
-    $("ms-sessions").innerHTML = r.sessions.length ? r.sessions.map(g => `<details style="padding:8px 0;border-bottom:1px solid var(--line)">
-        <summary><b>${esc(g.name)}</b> <span class="hint" style="font-size:12px">воронок: ${g.count}</span></summary>
-        <div style="padding:6px 0 2px">${g.funnels.map(f => `<div style="display:flex;align-items:center;gap:8px;padding:6px 0">
-          <span style="flex:1;min-width:0"><b style="font-weight:600">${esc(f.number)}</b>
-            <div class="hint" style="font-size:12px">${f.key_login ? "вход по ключу · " : ""}онлайн ${esc(f.seen)}${f.version ? " · " + esc(f.version) : ""}</div></span>
-          <button class="btn btn-soft" data-kick="${esc(f.id)}" style="padding:8px 12px">🚪 Выкинуть</button></div>`).join("")}</div></details>`).join("")
-      : `<div class="hint">Активных сессий нет</div>`;
-    document.querySelectorAll("[data-kick]").forEach(b => b.onclick = async () => {
-      if (!await new Promise(ok => tg.showConfirm("Выкинуть эту сессию? Сотрудник выйдет из аккаунта на этом телефоне.", ok))) return;
-      msgrApi({action: "kick", id: b.dataset.kick});
-    });
-  }
-  $("ms-keep").checked = !!r.keepalive;
-  $("ms-mode").innerHTML = Object.entries(r.assign_modes).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
-  $("ms-mode").value = r.assign.assign_mode;
-  $("ms-unass").checked = !!r.assign.unassigned_visible;
-  const CM = r.contacts_modes || {};
-  $("ms-contacts").innerHTML = Object.entries(CM).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
-  $("ms-contacts").value = r.assign.contacts_mode || "mine";
-  $("ms-tmin").value = r.assign.timeout_min || 0;
-  $("ms-tact").innerHTML = Object.entries(r.timeout_actions).map(([k, t]) => `<option value="${k}">затем: ${esc(t)}</option>`).join("");
-  $("ms-tact").value = r.assign.timeout_action;
+  if ($("fs-add")) $("fs-add").disabled = list.length >= 10;
+}
+
+/* --- 👥 Менеджеры номера: логин и пароль, телефоны, доступы --- */
+function msDrawMgr(r, n) {
+  const c = r.num_cfg || {}, CM = r.contacts_modes || {};
   const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)"];
-  $("ms-staff-list").innerHTML = r.staff.map(x => `<details style="padding:8px 0;border-bottom:1px solid var(--line)">
-      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">🔑 воронок: ${x.funnels || 0}${x.custom ? " · свои доступы" : ""}${x.see_others ? " · видит чужие" : ""}${x.contacts_own ? " · контакты: " + esc(CM[x.contacts_own] || "") : ""}</span></summary>
-      <div style="padding:6px 0">${Object.entries(r.perm_titles).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0">
-        <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-sp="${x.uid}" data-k="${k}" ${x.perms[k] ? "checked" : ""}><span></span></label></div>`).join("")}
-        <select data-see="${x.uid}" style="width:100%;margin:6px 0">${SEE.map((t, i) => `<option value="${i}" ${x.see_others === i ? "selected" : ""}>${t}</option>`).join("")}</select>
+  const ids = (c.managers || []).map(m => m.uid);
+  const card = uid => {
+    const x = (r.staff || []).find(s => s.uid === uid) || {uid, name: "#" + uid, perms: {}};
+    const lg = (r.logins || []).find(l => l.staff_uid === uid);
+    const ses = ((r.sessions || []).find(g => g.staff_uid === uid) || {funnels: []}).funnels.filter(f => f.number_id === n.id);
+    return `<details style="padding:10px 0;border-bottom:1px solid var(--line)">
+      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">${lg ? "логин: " + esc(lg.login) : "без логина"} · 📱 ${ses.length}${x.custom ? " · свои доступы" : ""}</span></summary>
+      <div style="padding:8px 0 2px">
+        <div class="hint" style="font-size:12px;margin-bottom:4px">🔑 Вход</div>
+        <input data-ml-login="${uid}" value="${esc(lg ? lg.login : "")}" placeholder="Логин (латиница)" autocomplete="off" autocapitalize="none" style="margin-bottom:6px">
+        <input data-ml-pass="${uid}" placeholder="${lg ? "Новый пароль (пусто — оставить)" : "Пароль"}" autocomplete="off" style="margin-bottom:6px">
+        <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn btn-soft" data-ml-save="${uid}" style="flex:1">💾 Сохранить вход</button>
+          ${lg ? `<button class="btn btn-soft" data-ml-del="${uid}" style="flex:1">Удалить логин</button>` : ""}</div>
+        <div class="hint" style="font-size:12px;margin-bottom:4px">📱 Телефоны, где выполнен вход</div>
+        ${ses.length ? ses.map(f => `<div style="display:flex;align-items:center;gap:8px;padding:4px 0">
+            <span style="flex:1;min-width:0" class="hint">${f.key_login ? "вход по ключу · " : ""}онлайн ${esc(f.seen)}${f.version ? " · " + esc(f.version) : ""}</span>
+            <button class="btn btn-soft" data-kick="${esc(f.id)}" style="padding:7px 11px">🚪 Отключить</button></div>`).join("")
+          : `<div class="hint" style="font-size:12px">пока нигде не вошёл</div>`}
+        <div class="hint" style="font-size:12px;margin:10px 0 2px">🛡 Доступы</div>
+        ${msPermList(r).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0">
+          <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-sp="${uid}" data-k="${k}" ${x.perms[k] ? "checked" : ""}><span></span></label></div>`).join("")}
+        <select data-see="${uid}" style="width:100%;margin:6px 0">${SEE.map((t, i) => `<option value="${i}" ${x.see_others === i ? "selected" : ""}>${t}</option>`).join("")}</select>
         <div class="hint" style="font-size:12px">📇 Контакты и поиск</div>
-        <select data-cm="${x.uid}" style="width:100%;margin:4px 0 6px"><option value="">как у всех (${esc(CM[r.assign.contacts_mode] || "")})</option>${Object.entries(CM).map(([k, t]) => `<option value="${k}" ${x.contacts_own === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-        <div style="display:flex;gap:8px"><button class="btn btn-main" data-sp-save="${x.uid}" style="flex:1">💾 Сохранить</button>
-        <button class="btn btn-soft" data-sp-reset="${x.uid}" style="flex:1">↩️ Как у всех</button></div></div></details>`).join("");
+        <select data-cm="${uid}" style="width:100%;margin:4px 0 8px"><option value="">как в шаблоне (${esc(CM[(r.assign || {}).contacts_mode] || "")})</option>${Object.entries(CM).map(([k, t]) => `<option value="${k}" ${x.contacts_own === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+        <div style="display:flex;gap:8px"><button class="btn btn-main" data-sp-save="${uid}" style="flex:1">💾 Сохранить доступы</button>
+          <button class="btn btn-soft" data-sp-reset="${uid}" style="flex:1">↩️ Шаблон</button></div>
+      </div></details>`;
+  };
+  const free = (r.staff || []).filter(s => !ids.includes(s.uid));
+  $("ms-root").innerHTML = `<div class="card"><b>Менеджеры этого номера</b>
+      <div class="hint" style="font-size:12px;margin:4px 0 4px">Нажмите на менеджера: логин и пароль, телефоны, доступы</div>
+      ${ids.length ? ids.map(card).join("") : `<div class="hint" style="padding:8px 0">Пока никого — добавьте ниже</div>`}</div>
+    <div class="card"><b>➕ Добавить менеджера</b>
+      <div class="hint" style="font-size:12px;margin:4px 0 8px">Он войдёт в приложение по логину и паролю и будет работать на этом номере</div>
+      <select id="ml-staff" style="width:100%;margin-bottom:8px"><option value="">— Выберите сотрудника —</option>${free.map(s => `<option value="${s.uid}">${esc(s.name)}</option>`).join("")}</select>
+      <input id="ml-login" placeholder="Логин (латиница, напр. manager_aziz)" autocomplete="off" autocapitalize="none" style="margin-bottom:8px">
+      <input id="ml-pass" placeholder="Пароль" autocomplete="off" style="margin-bottom:10px">
+      <button class="btn btn-main" id="ml-add" style="width:100%">➕ Добавить</button></div>`;
+  const saveLogin = (uid, login, password) => {
+    if (!login) return toast("Введите логин");
+    msgrApi({action: "login_set", staff_uid: uid, number_id: n.id, login, password});
+  };
+  $("ml-add").onclick = () => {
+    const uid = Number($("ml-staff").value || 0);
+    if (!uid) return toast("Выберите сотрудника");
+    if (!$("ml-pass").value) return toast("Придумайте пароль");
+    saveLogin(uid, $("ml-login").value.trim(), $("ml-pass").value);
+  };
+  document.querySelectorAll("[data-ml-save]").forEach(b => b.onclick = () => {
+    const uid = Number(b.dataset.mlSave);
+    saveLogin(uid, document.querySelector(`[data-ml-login="${uid}"]`).value.trim(), document.querySelector(`[data-ml-pass="${uid}"]`).value);
+  });
+  document.querySelectorAll("[data-ml-del]").forEach(b => b.onclick = async () => {
+    if (!await msConfirm("Удалить логин менеджера? Он больше не сможет войти по нему.")) return;
+    msgrApi({action: "login_del", staff_uid: Number(b.dataset.mlDel)});
+  });
+  document.querySelectorAll("[data-kick]").forEach(b => b.onclick = async () => {
+    if (!await msConfirm("Отключить этот телефон? Сотрудник выйдет из аккаунта на нём.")) return;
+    msgrApi({action: "kick", id: b.dataset.kick});
+  });
   document.querySelectorAll("[data-sp-save]").forEach(b => b.onclick = () => {
     const uid = b.dataset.spSave, perms = {};
     document.querySelectorAll(`[data-sp="${uid}"]`).forEach(i => perms[i.dataset.k] = i.checked);
@@ -11773,77 +12019,103 @@ function msgrRender(r) {
   document.querySelectorAll("[data-sp-reset]").forEach(b => b.onclick = () =>
     msgrApi({action: "staff", staff_uid: Number(b.dataset.spReset), reset: true,
              see_others: Number(document.querySelector(`[data-see="${b.dataset.spReset}"]`).value)}));
-  const opts = `<option value="0">— свободный —</option>` + r.staff.map(x => `<option value="${x.uid}">${esc(x.name)}</option>`).join("");
-  $("ms-chats").innerHTML = r.chats.length ? r.chats.map(c => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)">
-      <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.name)}</b>
-        <span class="hint" style="font-size:12px">${c.username ? "@" + esc(c.username) + " · " : ""}${esc(c.last)}</span></span>
-      <select data-as-peer="${c.peer}" style="width:46%">${opts}</select></div>`).join("") : `<div class="hint">Чатов пока нет</div>`;
+}
+
+/* --- 🤖 Робот номера --- */
+function msDrawRobot(r, n) {
+  const c = r.num_cfg || {};
+  const mgrs = c.managers || [];
+  $("ms-root").innerHTML = `<div class="card"><b>Как раздавать новые чаты</b>
+      <select id="ms-mode" style="width:100%;margin:8px 0">${Object.entries(r.assign_modes || {}).map(([k, t]) => `<option value="${k}" ${c.assign_mode === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+      <div style="display:flex;align-items:center;gap:10px;padding:8px 0">
+        <span style="flex:1">👀 Свободные чаты видны всем менеджерам<div class="hint" style="font-size:12px">выключено — свободных видит только руководитель</div></span>
+        <label class="sw"><input type="checkbox" id="ms-unass" ${c.unassigned_visible ? "checked" : ""}><span></span></label></div></div>
+    <div class="card"><b>Кому раздавать</b>
+      <div class="hint" style="font-size:12px;margin:4px 0 4px">Для режима «по очереди»: только отмеченные менеджеры этого номера (кто на смене)</div>
+      ${mgrs.length ? mgrs.map(m => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0">
+        <span style="flex:1">${esc(m.name)}</span><label class="sw"><input type="checkbox" data-rb="${m.uid}" ${c.robot === null || (c.robot || []).includes(m.uid) ? "checked" : ""}><span></span></label></div>`).join("")
+        : `<div class="hint" style="padding:6px 0">Сначала добавьте менеджеров в «👥 Менеджеры»</div>`}</div>
+    <div class="card"><b>⏱ Если менеджер не ответил</b>
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 0;flex-wrap:wrap">
+        <span style="flex:1;min-width:150px">Через, мин<div class="hint" style="font-size:12px">0 — не следить</div></span>
+        <input id="ms-tmin" type="number" min="0" max="1440" value="${Number(c.timeout_min) || 0}" style="width:90px;margin:0"></div>
+      <select id="ms-tact" style="width:100%">${Object.entries(r.timeout_actions || {}).map(([k, t]) => `<option value="${k}" ${c.timeout_action === k ? "selected" : ""}>затем: ${esc(t)}</option>`).join("")}</select></div>
+    <button class="btn btn-main" id="ms-robot-save" style="width:100%;margin-bottom:12px">💾 Сохранить</button>`;
+  $("ms-robot-save").onclick = () => {
+    const robot = [...document.querySelectorAll("[data-rb]")].filter(i => i.checked).map(i => Number(i.dataset.rb));
+    msgrApi({action: "num_save", number_id: n.id, robot,
+             assign: {assign_mode: $("ms-mode").value, unassigned_visible: $("ms-unass").checked,
+                      timeout_min: Number($("ms-tmin").value) || 0, timeout_action: $("ms-tact").value}});
+  };
+}
+
+/* --- 💬 Чаты номера: кому назначен --- */
+function msDrawChats(r, n) {
+  const c = r.num_cfg || {}, mine = (c.managers || []).map(m => m.uid);
+  const staff = [...(r.staff || [])].sort((a, b) => (mine.includes(b.uid) ? 1 : 0) - (mine.includes(a.uid) ? 1 : 0));
+  const opts = `<option value="0">— свободный —</option>` + staff.map(x => `<option value="${x.uid}">${mine.includes(x.uid) ? "👥 " : ""}${esc(x.name)}</option>`).join("");
+  const q = window._msQ || "";
+  $("ms-root").innerHTML = `<div class="card">
+      <input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0 0 8px">
+      <div class="hint" style="font-size:12px;margin-bottom:4px">Группы и каналы по умолчанию не видит никто — назначьте их здесь</div>
+      <div id="ms-chats">${(r.chats || []).length ? r.chats.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)">
+        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ch.name)}</b>
+          <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span></span>
+        <select data-as-peer="${ch.peer}" style="width:46%;margin:0">${opts}</select></div>`).join("") : `<div class="hint">Чатов пока нет</div>`}</div></div>`;
+  $("ms-q").value = q;
+  let t = null;
+  $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
   document.querySelectorAll("[data-as-peer]").forEach(sel => {
-    const c = r.chats.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(c ? c.staff_uid : 0);
-    sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value), q: $("ms-q").value});
+    const ch = r.chats.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
+    sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value)});
   });
+}
+
+/* --- ⚙️ Общие --- */
+function msDrawGeneral(r) {
+  $("ms-perms").innerHTML = msPermList(r).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0">
+      <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-ms-perm="${k}" ${r.perms[k] ? "checked" : ""}><span></span></label></div>`).join("");
+  $("ms-owner-state").textContent = r.owner_code_set ? "🔒 Код установлен — вход по номеру защищён" : "⚠️ Код не задан — вход по номеру открыт";
+  if (r.owner_code_set) $("ms-owner-code").placeholder = "Изменить код (или пусто — снять)";
+  $("ms-keep").checked = !!r.keepalive;
+  $("ms-contacts").innerHTML = Object.entries(r.contacts_modes || {}).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("");
+  $("ms-contacts").value = (r.assign || {}).contacts_mode || "mine";
   $("ms-wl").value = r.whitelist || "";
-  $("ms-viol").innerHTML = r.violations.length ? r.violations.map(x => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
+  $("ms-devs").innerHTML = (r.devices || []).length ? r.devices.map(d => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)">
+      <span style="font-size:20px">${d.disabled ? "🚫" : "📱"}</span>
+      <span style="flex:1;min-width:0"><b>${esc(d.name)}</b><div class="hint" style="font-size:12px">был онлайн ${esc(d.seen)}${d.version ? " · " + esc(d.version) : ""}</div></span>
+      <button class="btn btn-soft" data-ms-dev="${esc(d.id)}" data-ms-act="${d.disabled ? "enable" : "disable"}" style="padding:8px 12px">${d.disabled ? "Включить" : "Отключить"}</button></div>`).join("")
+    : `<div class="hint">Пока ни одного телефона</div>`;
+  document.querySelectorAll("[data-ms-dev]").forEach(b => b.onclick = async () => {
+    if (b.dataset.msAct === "disable" && !await msConfirm("Отключить этот телефон? RADI Chat на нём перестанет работать.")) return;
+    msgrApi({action: b.dataset.msAct, id: b.dataset.msDev});
+  });
+  $("ms-viol").innerHTML = (r.violations || []).length ? r.violations.map(x => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
       <b>${esc(x.device)}</b> · ${esc(MS_KIND[x.kind] || x.kind)}${x.peer ? " · " + esc(x.peer) : ""}
       <div class="hint" style="font-size:12px">${esc(x.at)}${x.detail ? " · «" + esc(x.detail) + "»" : ""}</div></div>`).join("")
     : `<div class="hint">Нарушений нет 👍</div>`;
 }
+$("ms-go-general").onclick = () => msGo(0, "general");
+$("ms-owner-save").onclick = () => {
+  const v = $("ms-owner-code").value;
+  if ($("ms-owner-state").textContent.includes("установлен") || v.trim())
+    tg.showConfirm(v.trim() ? "Сохранить код входа по номеру?" : "Снять код? Вход по номеру станет без кода.",
+      ok => { if (ok) { msgrApi({action: "owner_code", code: v}); $("ms-owner-code").value = ""; } });
+  else msgrApi({action: "owner_code", code: v});
+};
+$("ms-save").onclick = () => {
+  const perms = {}; document.querySelectorAll("[data-ms-perm]").forEach(i => perms[i.dataset.msPerm] = i.checked);
+  msgrApi({action: "save", perms, whitelist: $("ms-wl").value, keepalive: $("ms-keep").checked,
+           assign: {contacts_mode: $("ms-contacts").value}});
+};
+
 async function msgrApi(body) {
-  try { const r = await api("/api/msgr/admin", body); msgrRender(r); if (r.msg) toast(r.msg); return r; } catch (e) { toast(e.message); }
+  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : ""}, body);
+  if (RC_APP && (MS_ME.tg || MS_ME.phone)) Object.assign(b, {me_tg: MS_ME.tg, me_phone: MS_ME.phone});
+  try { const r = await api("/api/msgr/admin", b); msgrRender(r); if (r.msg) toast(r.msg); return r; } catch (e) { toast(e.message); }
 }
 function msgrLoad() { msgrApi({}); }
-function mlFill() {
-  const uid = Number($("ml-staff").value || 0);
-  const st = (window._msStaff || []).find(x => x.uid === uid);
-  const lg = (window._msLogins || []).find(x => x.staff_uid === uid);
-  $("ml-login").value = lg ? lg.login : ""; $("ml-pass").value = "";
-  if (lg && lg.number_id) $("ml-number").value = String(lg.number_id);
-}
-if ($("ml-save")) $("ml-save").onclick = async () => {
-  const staff_uid = Number($("ml-staff").value || 0);
-  if (!staff_uid) return toast("Выберите сотрудника");
-  const number_id = Number($("ml-number").value || 0);
-  if (!number_id) return toast("Сначала подключите рабочий номер");
-  const login = $("ml-login").value.trim();
-  if (!login) return toast("Введите логин");
-  try {
-    const r = await api("/api/msgr/admin", {action: "login_set", staff_uid, number_id, login, password: $("ml-pass").value});
-    msgrRender(r); toast("✅ Менеджер сохранён: " + login);
-  } catch (e) { toast(e.message); }
-};
-function fsFunnel() { return Number(($("fs-funnel") || {}).value || 1); }
-function fsRender(stages) {
-  const box = $("fs-list"); if (!box) return;
-  const list = (stages && stages.length ? stages : ["Новый"]).slice(0, 10);
-  box.innerHTML = list.map((n, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center">
-      <span class="hint" style="width:20px;text-align:right">${i + 1}.</span>
-      <input class="fs-in" value="${esc(n)}" maxlength="30" placeholder="Название этапа" style="flex:1">
-      <button class="btn btn-soft fs-del" data-i="${i}" style="padding:8px 11px"${list.length <= 1 ? " disabled" : ""}>✕</button>
-    </div>`).join("");
-  box.querySelectorAll(".fs-del").forEach(b => b.onclick = () => {
-    const v = [...box.querySelectorAll(".fs-in")].map(x => x.value);
-    v.splice(Number(b.dataset.i), 1); fsRender(v);
-  });
-  if ($("fs-add")) $("fs-add").disabled = list.length >= 10;
-}
-function fsFill() {  // показать этапы выбранной воронки
-  const st = (window._msStages || {})[String(fsFunnel())] || ["Новый"];
-  fsRender(st);
-}
-if ($("fs-funnel")) $("fs-funnel").onchange = fsFill;
-if ($("fs-add")) $("fs-add").onclick = () => {
-  const v = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value);
-  if (v.length >= 10) return toast("Максимум 10 этапов");
-  v.push(""); fsRender(v);
-};
-if ($("fs-save")) $("fs-save").onclick = async () => {
-  const names = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value.trim()).filter(Boolean);
-  if (!names.length) return toast("Нужен хотя бы один этап");
-  try {
-    const r = await api("/api/msgr/admin", {action: "set_stages", funnel: fsFunnel(), names});
-    msgrRender(r); toast("✅ Этапы сохранены");
-  } catch (e) { toast(e.message); }
-};
+
 /* подключение рабочего номера: номер → код из Telegram → облачный пароль */
 function msNumStep(step, hint, type) {
   $("ms-num-step").classList.toggle("hidden", !step);
@@ -11855,34 +12127,18 @@ function msNumStep(step, hint, type) {
 async function msNumApi(body) {
   try {
     const r = await api("/api/msgr/admin", body);
-    msgrRender(Object.assign(await api("/api/msgr/admin", {}), {}));
-    if (r.step === "code") { msNum = {id: r.number_id}; msNumStep("code", "Введите код, который пришёл в Telegram этого номера (или SMS)", "text"); }
+    if (r.step === "code") { msAdd = {id: r.number_id}; msNumStep("code", "Введите код, который пришёл в Telegram этого номера (или SMS)", "text"); }
     else if (r.step === "password") { msNumStep("password", "Введите облачный пароль этого аккаунта. Он хранится на сервере зашифрованным и не передаётся на телефоны", "password"); }
-    else if (r.step === "ready") { msNum = null; msNumStep(null); toast(`✅ Номер подключён: ${r.title}`); }
+    else if (r.step === "ready") { msAdd = null; msNumStep(null); toast(`✅ Номер подключён: ${r.title}`); msGo(msLocked ? 0 : r.number_id, ""); }
   } catch (e) { toast(e.message); }
 }
 $("ms-num-go").onclick = () => msNumApi({action: "num_add", phone: $("ms-num-phone").value});
 $("ms-num-next").onclick = () => {
-  if (!msNum) return msNumStep(null);
+  if (!msAdd) return msNumStep(null);
   const v = $("ms-num-val").value;
-  msNumApi($("ms-num-val").type === "password" ? {action: "num_password", number_id: msNum.id, password: v}
-                                               : {action: "num_code", number_id: msNum.id, code: v});
+  msNumApi($("ms-num-val").type === "password" ? {action: "num_password", number_id: msAdd.id, password: v}
+                                               : {action: "num_code", number_id: msAdd.id, code: v});
 };
-$("ms-owner-save").onclick = () => {
-  const v = $("ms-owner-code").value;
-  if ($("ms-owner-state").textContent.includes("установлен") || v.trim())
-    tg.showConfirm(v.trim() ? "Сохранить код входа по номеру?" : "Снять код? Вход по номеру станет без кода.",
-      ok => { if (ok) { msgrApi({action: "owner_code", code: v}); $("ms-owner-code").value = ""; } });
-  else msgrApi({action: "owner_code", code: v});
-};
-$("ms-save").onclick = () => {
-  const perms = {}; document.querySelectorAll("[data-ms-perm]").forEach(i => perms[i.dataset.msPerm] = i.checked);
-  msgrApi({action: "save", perms, whitelist: $("ms-wl").value, keepalive: $("ms-keep").checked,
-           assign: {assign_mode: $("ms-mode").value, unassigned_visible: $("ms-unass").checked, contacts_mode: $("ms-contacts").value,
-                    timeout_min: Number($("ms-tmin").value) || 0, timeout_action: $("ms-tact").value}});
-};
-let msQTimer = null;
-$("ms-q").oninput = () => { clearTimeout(msQTimer); msQTimer = setTimeout(() => msgrApi({q: $("ms-q").value}), 400); };
 
 function crmOnShow(v) {
   clearInterval(crmTimer);

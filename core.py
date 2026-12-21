@@ -602,6 +602,14 @@ def init_db():
         for col in ("early_at", "early_info", "pay_method", "pay_report"):
             if col not in icols:
                 c.execute(f"ALTER TABLE investments ADD COLUMN {col} TEXT")
+        for col in ("currency", "kind"):  # валюта (UZS / USD) и кто инвестор (staff / client)
+            if col not in icols:
+                c.execute(f"ALTER TABLE investments ADD COLUMN {col} TEXT")
+        acols = {r[1] for r in c.execute("PRAGMA table_info(invest_access)")}
+        if "kind" not in acols:  # список «Кому можно инвестировать»: staff / client
+            c.execute("ALTER TABLE invest_access ADD COLUMN kind TEXT")
+        if "added_by" not in acols:
+            c.execute("ALTER TABLE invest_access ADD COLUMN added_by INTEGER")
         if "code" not in {r[1] for r in c.execute("PRAGMA table_info(proof_pending)")}:
             c.execute("ALTER TABLE proof_pending ADD COLUMN code TEXT")
         cols = {r[1] for r in c.execute("PRAGMA table_info(penalties)")}

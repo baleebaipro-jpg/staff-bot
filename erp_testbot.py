@@ -309,7 +309,7 @@ def bind(uid: int, phone: str, lang: str = "uz"):
     if len(tail) < 9:
         return None
     with core.db() as c:
-        r = c.execute("SELECT * FROM shop_clients WHERE phone LIKE ?", ("%" + tail,)).fetchone()
+        r = shop.by_phone(c, tail)
         if not r or not c.execute("SELECT 1 FROM shop_client_co WHERE client_id=? AND company_id=? AND hidden=0", (r["id"], radi_co())).fetchone():
             return None  # тестовый бот — только клиенты компании RADI
         c.execute("INSERT OR REPLACE INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?)",

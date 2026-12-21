@@ -142,6 +142,8 @@ CLIENT_INVITE_ONLY = True
 # секретная ссылка /invite тоже пускает. "invite" — только по ссылке.
 CLIENT_ACCESS = "erp"  # вход в XUPING Bonus — номер есть в RADI ERP ("billz" — в BILLZ, как было раньше)
 CLIENT_BILLZ = False   # бот клиентов не ходит в BILLZ (всё из RADI ERP); True — как было раньше
+BILLZ_SYNC = False     # фоновая связь с BILLZ выключена (в BILLZ больше не пробивают): проверка продаж каждые 30 с,
+                       # копия продаж BILLZ в ERP, ежедневная копия клиентов BILLZ, авто-загрузка истории. True — как раньше
 # «🥈 Стать Silver» — клиентам Bronza в мини-приложении и в боте: ссылка на бот подписки (пусто — блока нет)
 SILVER_UPGRADE_URL = "https://t.me/xupinguzbekistan_bot"
 SILVER_UPGRADE_SOON = True  # True — кнопка видна, но не работает: «Tez orada ⏳» (False — ведёт в бот подписки)
@@ -215,6 +217,7 @@ BOT_ALLOWED_USERS = []
 # Включён ли раздел. False — у всех «Скоро ⏳», бот не шлёт заявки и напоминания
 # (код и данные сохраняются). Чтобы открыть инвестиции — поставьте True.
 INVEST_ENABLED = False
+INVEST_OWNER_PREVIEW = True   # раздел «Инвестиции» виден руководителям в кабинете (сотрудникам — нет, пока INVEST_ENABLED = False)
 INVEST_TERM_MONTHS = 12
 INVEST_LEVELS = {
     "weak": {"title": "Слабый",  "emoji": "🟠", "annual": 18.0},   # ориентир прибыли за год

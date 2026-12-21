@@ -46,6 +46,11 @@ def init() -> None:
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}:
                 c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS shop_sales_billz ON shop_sales(billz_order) WHERE billz_order IS NOT NULL")
+        c.execute("CREATE TABLE IF NOT EXISTS shop_debt_pays(id INTEGER PRIMARY KEY, sale_id INTEGER, client_id INTEGER, "
+                  "amount REAL, pay_type_id INTEGER, by_uid INTEGER, note TEXT, created_at TEXT)")
+        if "billz_tx" not in {r[1] for r in c.execute("PRAGMA table_info(shop_debt_pays)")}:  # погашение из истории BILLZ
+            c.execute("ALTER TABLE shop_debt_pays ADD COLUMN billz_tx TEXT")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS shop_debt_pays_bx ON shop_debt_pays(billz_tx) WHERE billz_tx IS NOT NULL")
         c.execute("CREATE INDEX IF NOT EXISTS shop_clients_billz ON shop_clients(billz_id)")
 
 
@@ -59,6 +64,7 @@ def status() -> dict:
                       "clients": c.execute("SELECT COUNT(*) FROM shop_clients WHERE billz_id IS NOT NULL").fetchone()[0],
                       "new_clients": c.execute("SELECT COUNT(*) FROM shop_clients WHERE billz_new=1").fetchone()[0]}
     st["running"] = _run["on"]
+    st["hist_running"] = _hist["on"]
     # скачивание не дошло до конца (сервер перезапускался — например, после обновления): карточек / долгов нет
     st["incomplete"] = not _run["on"] and st["have"]["clients"] > 0 and (
         st.get("dl_done") is False or (st.get("dl_done") is None and st["have"]["cards"] == 0))
@@ -605,10 +611,11 @@ def sync_debt_pays(debts: list = None) -> dict:
     """debts — список долгов BILLZ (/v1/debt); без него — скачать. Возвращает {"n": записано, "sum": сумма}."""
     if debts is None:
         debts = []
-        _pages("/v1/debt", {"shop_ids": ",".join(erp.shop_ids())}, "data", debts.extend)
-    n, total, now = 0, 0.0, core.now().strftime(core.FMT)
+        _pages("/v1/debt", {"shop_ids": ",".join(erp.shop_ids()), "with_transactions": "true"}, "data", debts.extend)
+    n, total, now, pays = 0, 0.0, core.now().strftime(core.FMT), {}
     with core.db() as c:
         paid = {r[0]: r[1] or 0 for r in c.execute("SELECT sale_id, SUM(amount) FROM shop_debt_pays GROUP BY sale_id")}
+        have = {r[0] for r in c.execute("SELECT billz_tx FROM shop_debt_pays WHERE billz_tx IS NOT NULL")}
         for d in debts:
             if not isinstance(d, dict) or d.get("deleted_at"):
                 continue
@@ -626,9 +633,19 @@ def sync_debt_pays(debts: list = None) -> dict:
             part = round(e_left - b_left, 2)
             if part < 0.5:
                 continue
-            c.execute("INSERT INTO shop_debt_pays(sale_id, client_id, amount, pay_type_id, by_uid, note, created_at) "
-                      "VALUES(?, ?, ?, NULL, NULL, ?, ?)", (sale["id"], sale["client_id"], part,
-                                                             f"Погашение из BILLZ (заказ №{d.get('order_number') or '—'})", now))
+            # сначала — сами погашения BILLZ (дата, магазин, способ оплаты), которых ещё нет; остаток ERP не ниже остатка BILLZ
+            put = 0.0
+            for row in _tx_rows(c, d, pays):
+                if row["tx"] in have or row["amount"] > part - put + 0.5:
+                    continue
+                _put_pay(c, sale, row)
+                have.add(row["tx"])
+                put += row["amount"]
+            rest = round(part - put, 2)
+            if rest >= 0.5:  # истории нет (или не вся) — одной строкой на разницу, как раньше
+                c.execute("INSERT INTO shop_debt_pays(sale_id, client_id, amount, pay_type_id, by_uid, note, created_at) "
+                          "VALUES(?, ?, ?, NULL, NULL, ?, ?)", (sale["id"], sale["client_id"], rest,
+                                                                 f"Погашение из BILLZ (заказ №{d.get('order_number') or '—'})", now))
             if part >= e_left - 0.5:
                 c.execute("UPDATE shop_sales SET kpi_mode='now' WHERE id=? AND kpi_mode='pending'", (sale["id"],))
             paid[sale["id"]] = (paid.get(sale["id"]) or 0) + part
@@ -637,3 +654,141 @@ def sync_debt_pays(debts: list = None) -> dict:
     if n:
         logging.info("ERP: погашений из BILLZ записано %s на %s", n, total)
     return {"n": n, "sum": round(total, 2)}
+
+
+# ---------- полная история долгов из BILLZ (кнопка владельца, повторно — без дублей) ----------
+# Раньше переносился только остаток долга. Теперь: у продажи — полная сумма долга BILLZ, каждое погашение — своей строкой
+# (дата, магазин, способ оплаты; shop_debt_pays.billz_tx), прежние строки «Погашение из BILLZ» на разницу убираются.
+# Остаток долга в ERP не меняется (погашения, сделанные в самой R-Kassa, остаются). Полностью погашенные долги — тоже,
+# если их продажа есть в ERP. В BILLZ ничего не пишется.
+
+def _local(v) -> str:
+    """Дата BILLZ → «ГГГГ-ММ-ДД ЧЧ:ММ:СС» по Ташкенту (с поясом — перевести, без пояса — как есть)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    try:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00").replace(" ", "T", 1))
+    except ValueError:
+        return s[:19].replace("T", " ")
+    if t.tzinfo:
+        t = t.astimezone(ZoneInfo(config.TIMEZONE)).replace(tzinfo=None)
+    return t.strftime(core.FMT)
+
+
+def _tx_rows(c, d: dict, pays: dict) -> list:
+    """Погашения долга BILLZ (with_transactions=true) → строки: [{tx, amount, at, pay_type_id, note}], старые — первыми."""
+    out = []
+    for t in d.get("transactions") or []:
+        if not isinstance(t, dict) or not t.get("id"):
+            continue
+        at = _local(t.get("created_at_tz") or t.get("created_at"))
+        sh = t.get("shop") if isinstance(t.get("shop"), dict) else {}
+        note = "Погашение в BILLZ" + (" · " + sh["name"] if sh.get("name") else "") + (" · " + str(t["comment"]) if t.get("comment") else "")
+        parts = [p for p in (t.get("payments") or []) if isinstance(p, dict) and abs(float(p.get("amount") or 0)) >= 0.5]
+        if not parts:
+            parts = [{"amount": t.get("amount"), "payment_type": None}]
+        for i, p in enumerate(parts):
+            a = round(float(p.get("amount") or 0), 2)
+            if a < 0.5:
+                continue
+            pt = p.get("payment_type")
+            name = (pt.get("name") if isinstance(pt, dict) else pt) or p.get("payment_type_name") or ""
+            out.append({"tx": f"{t['id']}:{i}", "amount": a, "at": at, "note": note[:200],
+                        "pay_type_id": _pay_type(c, name, pays) if name else None})
+    return sorted(out, key=lambda x: x["at"])
+
+
+def _put_pay(c, sale, row) -> None:
+    c.execute("INSERT INTO shop_debt_pays(sale_id, client_id, amount, pay_type_id, by_uid, note, created_at, billz_tx) "
+              "VALUES(?, ?, ?, ?, NULL, ?, ?, ?)", (sale["id"], sale["client_id"], row["amount"], row["pay_type_id"],
+                                                   row["note"], row["at"] or core.now().strftime(core.FMT), row["tx"]))
+
+
+_hist = {"on": False}
+
+
+def debt_history(uid: int) -> tuple:
+    if shop.staff_row(uid).get("role") != "owner":
+        return False, "Только владелец."
+    if not erp.enabled():
+        return False, "BILLZ не подключён (нет ключа в Railway)."
+    if _run["on"] or _hist["on"]:
+        return False, "Уже идёт — подождите."
+    _hist["on"] = True
+    _st(hist_step="⏳ Скачиваю долги из BILLZ…", hist_error=None)
+
+    def run():
+        try:
+            debts = []
+            _pages("/v1/debt", {"shop_ids": ",".join(erp.shop_ids()), "with_transactions": "true"}, "data", debts.extend)
+            with core.db() as c:
+                c.executemany("INSERT OR REPLACE INTO bx_debts(id, data) VALUES(?, ?)",
+                              [(x["id"], json.dumps(x, ensure_ascii=False)) for x in debts if isinstance(x, dict) and x.get("id")])
+            _st(hist_step=f"⏳ Раскладываю историю: долгов {len(debts)}…")
+            r = apply_history(debts)
+            _st(hist_step="✅ История долгов перенесена", hist_at=core.now().strftime("%d.%m.%Y %H:%M"),
+                hist_result=(f"Долгов: {r['debts']} (из них погашенных {r['closed']}), погашений: {r['pays']} на "
+                             f"{r['sum']:,.0f} UZS".replace(",", " ")
+                             + (f"\nНет продажи в ERP (не перенесены): {r['nosale']}" if r["nosale"] else "")))
+        except Exception as e:  # noqa: BLE001
+            logging.exception("BILLZ: история долгов")
+            _st(hist_error=str(e)[:300], hist_step="⚠️ Остановилось — нажмите ещё раз")
+        finally:
+            _hist["on"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return True, "⏳ Переношу историю долгов из BILLZ — в фоне, пара минут."
+
+
+def apply_history(debts: list) -> dict:
+    res = {"debts": 0, "closed": 0, "pays": 0, "sum": 0.0, "nosale": 0}
+    pays = {}
+    with core.db() as c:
+        for d in debts:
+            if not isinstance(d, dict) or d.get("deleted_at") or not d.get("id"):
+                continue
+            sale = None
+            for k in (d.get("order_id"), "debt:" + str(d["id"])):
+                if k:
+                    sale = c.execute("SELECT * FROM shop_sales WHERE billz_order=? AND status='ok'", (k,)).fetchone()
+                    if sale:
+                        break
+            A = round(float(d.get("amount") or 0), 2)
+            b_left = 0.0 if d.get("status") == "fully_paid" else max(0.0, round(A - float(d.get("paid_amount") or 0), 2))
+            if not sale:
+                res["nosale"] += 1
+                continue
+            rows = _tx_rows(c, d, pays)
+            if A < 0.5 or not rows:
+                continue
+            old = [dict(x) for x in c.execute("SELECT * FROM shop_debt_pays WHERE sale_id=?", (sale["id"],))]
+            had = sale["debt_amount"] or 0
+            left_now = round(max(0.0, had - sum(x["amount"] or 0 for x in old)), 2) if had > 0 else b_left
+            agg = [x["id"] for x in old if not x.get("billz_tx") and str(x.get("note") or "").startswith("Погашение из BILLZ")]
+            own = sum(x["amount"] or 0 for x in old if not x.get("billz_tx") and x["id"] not in agg)
+            have = {x["billz_tx"] for x in old if x.get("billz_tx")}
+            for i in agg:
+                c.execute("DELETE FROM shop_debt_pays WHERE id=?", (i,))
+            for row in rows:
+                if row["tx"] in have or c.execute("SELECT 1 FROM shop_debt_pays WHERE billz_tx=?", (row["tx"],)).fetchone():
+                    continue
+                _put_pay(c, sale, row)
+                res["pays"] += 1
+                res["sum"] += row["amount"]
+            bx_paid = c.execute("SELECT COALESCE(SUM(amount), 0) FROM shop_debt_pays WHERE sale_id=? AND billz_tx IS NOT NULL",
+                                (sale["id"],)).fetchone()[0]
+            total = round(left_now + bx_paid + own, 2)  # остаток не меняется
+            if str(sale["billz_order"] or "").startswith("debt:"):  # отдельная строка «Долг из BILLZ»: сумма = долг (в продажи не идёт)
+                c.execute("UPDATE shop_sales SET debt_amount=?, amount=? WHERE id=?", (total, total, sale["id"]))
+            else:
+                c.execute("UPDATE shop_sales SET debt_amount=? WHERE id=?", (total, sale["id"]))
+            if not sale["debt_due"]:
+                due = erp._date(d.get("repayment_at_tz") or d.get("repayment_date"))
+                if due:
+                    c.execute("UPDATE shop_sales SET debt_due=? WHERE id=?", (due, sale["id"]))
+            res["debts"] += 1
+            res["closed"] += 1 if left_now < 0.5 else 0
+    res["sum"] = round(res["sum"], 2)
+    return res
