@@ -217,6 +217,7 @@ BOT_ALLOWED_USERS = []
 # Включён ли раздел. False — у всех «Скоро ⏳», бот не шлёт заявки и напоминания
 # (код и данные сохраняются). Чтобы открыть инвестиции — поставьте True.
 INVEST_ENABLED = False
+INVEST_OWNER_PREVIEW = True   # раздел «Инвестиции» виден руководителям в кабинете (сотрудникам — нет, пока INVEST_ENABLED = False)
 INVEST_TERM_MONTHS = 12
 INVEST_LEVELS = {
     "weak": {"title": "Слабый",  "emoji": "🟠", "annual": 18.0},   # ориентир прибыли за год

@@ -124,6 +124,13 @@ def shop_company():
 def invest_closed():
     """Пока раздел «Инвестиции» выключен (INVEST_ENABLED = False) — все его действия закрыты."""
     if not invest.ENABLED and request.path.startswith("/api/invest"):
+        if invest.OWNER_PREVIEW and getattr(g, "_inv_uid", None) is None:
+            try:
+                g._inv_uid = telegram_user_id()
+            except Exception:  # noqa: BLE001
+                g._inv_uid = None
+            if invest.open_for(g._inv_uid):
+                return None  # руководителю раздел открыт (предпросмотр)
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
 
@@ -850,8 +857,9 @@ def api_me(uid, data):
         res["kpi_me"] = kpi.summary_for_employee(uid)  # без выручки
         import packing
         res["pack_me"] = packing.for_employee(uid)  # упаковка: выдано / сдано / проверено
-    res["invest_enabled"] = invest.ENABLED
-    if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
+    inv_on = invest.open_for(uid) and staff_view  # руководителю — предпросмотр, пока раздел выключен для команды
+    res["invest_enabled"] = inv_on
+    if inv_on and (res["is_employee"] or res["is_admin"]):
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать (по заявке)
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
     trial = _erp_trial(uid) if getattr(g, "via", "") == "client" else None  # XUPING Bonus «пробно из ERP»
@@ -883,7 +891,7 @@ def api_me(uid, data):
                          "receipts": receipts.count_for_client(uid),
                          "staff": bool(core.employee(uid) or core.is_admin(uid))}  # сотрудник — «📦 Квитанции о доставке»
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
-    if invest.ENABLED and (res["is_employee"] or res["is_admin"]):
+    if inv_on and (res["is_employee"] or res["is_admin"]):
         res["invest_cfg"] = {"levels": invest.levels_info(), "term": invest.TERM, "min": invest.MIN_AMOUNT,
                              "max": invest.MAX_AMOUNT, "currency": invest.CURRENCY,
                              "annual_min": invest.ANNUAL_MIN, "annual_max": invest.ANNUAL_MAX,
@@ -904,7 +912,7 @@ def api_me(uid, data):
         import packing
         res["packing"] = packing.for_admin()
         res["role_choices"] = core.role_choices()
-        if invest.ENABLED:
+        if inv_on:
             res["invest_admin"] = invest.overview()
         res["news"] = core.news_list(10)
         res["clients"] = core.clients_stats()
