@@ -609,14 +609,16 @@ def clients_page(q: str = "", offset: int = 0, limit: int = 50) -> dict:
         where.append("LOWER(COALESCE(name,'')) LIKE ?")
         args.append("%" + q.lower() + "%")
     W = " AND ".join(where)
-    tier_keys = set(core.CLIENT_TIERS)
     with core.db() as c:
         total = c.execute("SELECT COUNT(*) FROM shop_clients").fetchone()[0]
-        in_bot = c.execute("SELECT COUNT(*) FROM shop_clients WHERE bot_uid IS NOT NULL").fetchone()[0]
+        in_bot = c.execute("SELECT COUNT(*) FROM clients").fetchone()[0]  # все клиенты бота, как раньше
         found = c.execute(f"SELECT COUNT(*) FROM shop_clients WHERE {W}", args).fetchone()[0]
         rows = c.execute(f"SELECT * FROM shop_clients WHERE {W} ORDER BY id DESC LIMIT ? OFFSET ?",
                          args + [limit, offset]).fetchall()
         ids = [r["id"] for r in rows]
+        uids = [r["bot_uid"] for r in rows if r["bot_uid"]]
+        bot_rows = {r["user_id"]: dict(r) for r in c.execute(
+            "SELECT * FROM clients WHERE user_id IN (%s)" % ",".join("?" * len(uids)), uids)} if uids else {}
         bal, last = {}, {}
         if ids:
             ph = ",".join("?" * len(ids))
@@ -627,12 +629,15 @@ def clients_page(q: str = "", offset: int = 0, limit: int = 50) -> dict:
                 f"SELECT client_id, MAX(created_at) FROM shop_sales WHERE client_id IN ({ph}) GROUP BY client_id", ids)}
     items = []
     for r in rows:
-        tier = r["tier"] if r["tier"] in tier_keys else next(iter(tier_keys))
+        b = bot_rows.get(r["bot_uid"]) if r["bot_uid"] else None
+        # статус — как раньше: у клиента бота из подписки на каналы (clients.tier); без бота — базовый
+        tier = core.tier_of(b)  # без бота — базовый статус (как у клиентов без подписки)
+        since_src = (b or {}).get("created_at") or r["created_at"]
         items.append({"name": r["name"] or "Без имени", "phone": r["phone"] or "", "birth": core._bday(r["birth"]),
                       "balance": round(bal.get(r["id"], 0) or 0), "last_tx": (last.get(r["id"]) or "")[:10],
                       "in_store": True, "store_id": None, "bot_id": r["bot_uid"], "tier": tier,
-                      "since": (r["created_at"] or "")[:10] and core.parse(r["created_at"]).strftime("%d.%m.%Y")
-                      if r["created_at"] else "", "lang": "", "imported": False})
+                      "since": core.parse(since_src).strftime("%d.%m.%Y") if since_src else "",
+                      "lang": (b or {}).get("lang") or "", "imported": False})
     return {"items": items, "more": max(0, found - offset - len(rows)), "loaded_store": offset + len(rows),
             "total": total, "in_bot": in_bot, "src": "erp", "enabled": True, "status": {}}
 
