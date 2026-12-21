@@ -2240,18 +2240,19 @@ def api_import_undo(uid, data):
 @app.post("/api/client_card")
 @need_user(admin=True)
 def api_client_card(uid, data):
-    """Карточка клиента: профиль, статистика BILLZ, заметки, долги, история покупок."""
-    if data.get("action") == "note":
-        ok, msg = shop.save_note(data.get("phone"), data.get("note"), data.get("name") or "")
+    """Карточка клиента: профиль, заметки и покупки из RADI Kassa."""
+    import erp_clients as ec
+    if data.get("action") == "note_add":  # новая заметка — в RADI Kassa, с датой и автором
+        with core.db() as c:
+            cid = shop._client_id(c, data.get("phone") or "", data.get("name") or "")
+        ok, msg = ec.add_note(uid, cid, data.get("text"))
         return jsonify(ok=ok, msg=msg)
-    if data.get("action") == "history":
-        started = erp.history_backfill()
-        return jsonify(ok=True, msg="📥 Загружаю историю продаж из BILLZ за год — это займёт несколько минут." if started
-                       else "Загрузка истории уже идёт…")
-    if erp.enabled() and erp.sync_on() and not (core.flag_json("billz_history") or {}).get("from"):
-        erp.history_backfill()  # первый раз — история продаж за год загрузится сама (в фоне)
+    if data.get("action") == "note_del":
+        ok, msg = ec.delete_note(uid, int(data.get("nid") or 0))
+        return jsonify(ok=ok, msg=msg)
     import managers
     card = shop.client_card(data.get("bot_id") or None, data.get("store_id") or None)
+    card.update(ec.card_extra(card.get("bot_id"), card.get("phone") or ""))  # заметки и покупки — из RADI Kassa
     card["manager"] = managers.get(card.get("bot_id"), card.get("store_id")) or 0
     card["managers"] = managers.team()
     return jsonify(card)
@@ -8227,40 +8228,18 @@ function renderCard() {
         <div class="hint" style="font-size:12px;font-weight:400;margin-top:2px">Статус — только по подписке (каналы Silver / Gold)</div></div>
       <div class="hint" style="font-size:12.5px;margin:10px 0 4px">👤 Личный менеджер — клиент видит его в боте (Silver и Gold)</div>
       <select id="cc-manager"><option value="0">— не назначен —</option>${(c.managers || []).map(e => `<option value="${e.id}" ${e.id === c.manager ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></div>
-    ${c.card_error ? `<div class="card hint" style="font-size:13px">⚠️ BILLZ: ${esc(c.card_error)}</div>` : ""}
-    ${c.card ? `<div class="card"><b style="font-size:18px">📊 Статистика (BILLZ)</b>
-      <div class="inv-tiles" style="grid-template-columns:1fr 1fr;margin-top:10px">
-        <div><b>${m(k.purchase_amount)}</b><span>сумма покупок</span></div><div><b style="color:var(--green)">${m(k.balance)}</b><span>бонусы</span></div>
-        <div><b>${m(k.visits_count)}</b><span>визитов</span></div><div><b>${m(k.average_purchase_amount)}</b><span>средний чек</span></div>
-        <div><b>${m(k.top_transaction)}</b><span>крупнейшая покупка</span></div><div><b style="${k.debt_amount ? "color:var(--red)" : ""}">${m(k.debt_amount)}</b><span>долг</span></div></div>
-      <div class="kv"><span>Первая покупка</span><b>${dt(k.first_purchase_date)}</b></div>
-      <div class="kv"><span>Последняя покупка</span><b>${dt(k.last_purchase_date)}</b></div>
-      ${k.average_discount ? `<div class="kv"><span>Средняя скидка</span><b>${Math.round(k.average_discount * 10) / 10}%</b></div>` : ""}
-      ${k.registered_shop_name ? `<div class="kv"><span>Магазин регистрации</span><b>${esc(k.registered_shop_name)}</b></div>` : ""}
-      ${(k.cards || []).length ? `<div class="kv"><span>Карты</span><b>${k.cards.map(esc).join(", ")}</b></div>` : ""}
-      ${c.erp_points ? `<div class="kv"><span>🧾 Баллы ERP</span><b>${m(c.erp_points)}</b></div>` : ""}</div>` : ""}
     ${dmCard(c.bot_id ? "client" : "", c.bot_id, "Клиент ещё не в боте — написать ему нельзя (нужно, чтобы он хоть раз нажал /start).")}
-    <div class="card"><b style="font-size:18px">📝 Заметки</b>
-      ${(k.notes || []).map(n => `<div class="pen"><div class="tt">${esc(n.text)}<div class="hint" style="font-size:11.5px">BILLZ · ${esc(n.at)}</div></div></div>`).join("")}
-      <textarea id="cc-note" rows="3" maxlength="1000" placeholder="Ваша заметка о клиенте…" style="margin-top:10px">${esc(c.note)}</textarea>
-      <button class="btn btn-soft" style="width:100%" id="cc-note-save">Сохранить заметку</button></div>
-    ${c.debts.length ? `<div class="card"><b style="font-size:18px">💳 Долги</b>${c.debts.map(d => `<div class="inv" style="padding:10px 0">
-      <div class="inv-top"><b>${d.order ? "Заказ №" + esc(String(d.order)) : "Долг"}</b><b style="color:var(--red)">${m(d.left)}</b></div>
-      <div class="inv-sub hint"><span>сумма ${m(d.amount)}${d.paid ? " · оплачено " + m(d.paid) : ""}</span>${d.due ? `<span style="${d.overdue ? "color:var(--red);font-weight:700" : ""}">${d.overdue ? "⏰" : "📅"} до ${dt(d.due)}</span>` : ""}</div></div>`).join("")}</div>` : ""}
-    <div class="card"><div class="head"><b style="font-size:18px">🛍 История покупок</b><span class="hint" style="font-size:12.5px">${sales.length} покупок${ret.length ? ` · ${ret.length} возвр.` : ""}</span></div>
-      <div class="hint" style="font-size:12px;margin-bottom:6px">${hist.from ? `Из BILLZ с ${dt(hist.from)}${hist.running ? " · загружается…" : ""}` : "История из BILLZ ещё не загружена"}
-        <button class="link" id="cc-hist" style="font-size:12px">🔄 ${hist.from ? "Обновить за год" : "Загрузить за год"}</button></div>
-      ${h.length ? h.map(x => `<div class="sale"><div class="inv-top"><b style="${x.type === "RETURN" ? "color:var(--red)" : ""}">${x.type === "RETURN" ? "↩️ Возврат" : x.type === "EXCHANGE" ? "🔁 Обмен" : "🛍 Покупка"} · ${dt(x.date)} ${x.date.slice(11, 16)}</b>
-        <b style="${x.type === "RETURN" ? "color:var(--red)" : ""}">${m(x.total)}</b></div>
-        <div class="pmeta"><span>📍 ${esc(x.shop)}</span>${x.seller ? `<span>👤 ${esc(x.seller)}</span>` : ""}${x.units ? `<span>${x.units} ед.</span>` : ""}${x.receipt ? `<span>#${esc(x.receipt)}</span>` : ""}</div>
-        <div class="pmeta">${x.pays.map(p => `<span>${p.icon} ${esc(p.name)} ${m(p.sum)}</span>`).join("")}</div></div>`).join("")
-      : `<div class="empty">Покупок не найдено</div>`}
-      ${c.erp_sales.length ? `<div class="hint" style="font-size:12.5px;margin-top:8px">🧾 В нашем учёте: ${c.erp_sales.map(x => `№${x.id} ${dt(x.date)} — ${m(x.amount)}`).join(" · ")}</div>` : ""}</div>`;
+    <div class="card"><b style="font-size:18px">📝 Заметки (RADI Kassa)</b>
+      ${(c.rk_notes || []).map(n => `<div class="pen"><div class="tt">${esc(n.text)}<div class="hint" style="font-size:11.5px">${esc(n.date)} ${esc(n.time)}${n.by ? " · " + esc(n.by) : ""}${n.billz ? " · из BILLZ" : ""}</div></div></div>`).join("") || `<div class="hint" style="font-size:13px">Заметок пока нет</div>`}
+      <textarea id="cc-note" rows="3" maxlength="1000" placeholder="Новая заметка о клиенте…" style="margin-top:10px"></textarea>
+      <button class="btn btn-soft" style="width:100%" id="cc-note-save">Добавить заметку</button></div>
+    <div class="card"><div class="head"><b style="font-size:18px">🛍 Покупки (RADI Kassa)</b><span class="hint" style="font-size:12.5px">${(c.rk_sales || []).length} шт.</span></div>
+      ${(c.rk_sales || []).length ? c.rk_sales.map(x => `<div class="sale"><div class="inv-top"><b style="${x.status !== "ok" ? "color:var(--red)" : ""}">🛍 ${esc(x.date)} ${esc(x.time)}</b><b>${m(x.amount)}</b></div>
+        <div class="pmeta"><span>№${x.id}</span>${x.status !== "ok" ? `<span>${esc(x.status)}</span>` : ""}${x.debt ? `<span style="color:var(--red)">в долг ${m(x.debt)}</span>` : ""}</div></div>`).join("") : `<div class="empty">Покупок в RADI Kassa пока нет</div>`}</div>`;
   $("cc-manager").onchange = e => action("/api/client_manager", {user_id: c.bot_id || 0, store_id: c.store_id || "", manager: +e.target.value});
-  $("cc-note-save").onclick = () => api("/api/client_card", {action: "note", phone: c.phone, name: c.name, note: $("cc-note").value})
-    .then(r => toast(r.msg)).catch(e => toast(e.message));
+  $("cc-note-save").onclick = () => api("/api/client_card", {action: "note_add", phone: c.phone, name: c.name, text: $("cc-note").value})
+    .then(r => { toast(r.msg); if (r.ok) loadCard(); }).catch(e => toast(e.message));
   bindDm("client");
-  $("cc-hist").onclick = () => api("/api/client_card", {action: "history"}).then(r => { toast(r.msg); setTimeout(loadCard, 8000); }).catch(e => toast(e.message));
 }
 /* Личное сообщение в бот (карточка клиента / сотрудника) */
 const dmDraft = {};  // черновик не теряется при автообновлении кабинета
