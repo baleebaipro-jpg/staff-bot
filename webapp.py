@@ -2135,6 +2135,14 @@ def api_stop_recurring(uid, data):
     return jsonify(ok=ok, msg=msg)
 
 
+@app.post("/api/late_fine")
+@need_user(admin=True)
+def api_late_fine(uid, data):
+    """Руководитель: штраф за опоздание задним числом (день и время прихода)."""
+    ok, msg = core.add_late_fine(int(data.get("user_id") or 0), str(data.get("day") or ""), str(data.get("time") or ""))
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/add_penalty")
 @need_user(admin=True)
 def api_add_penalty(uid, data):
@@ -6638,6 +6646,7 @@ function renderEmp() {
       <button class="card" id="ec-week"><span>🗓</span>График</button>
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button>
+      <button class="card" id="ec-late" style="grid-column:1/-1"><span>⏰</span>Опоздание · штраф за опоздание задним числом</button>
       <button class="card" id="ec-rest" style="grid-column:1/-1"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rest_stats || {}).month_days || 0} в этом месяце · штрафов отменено: ${(e.rest_stats || {}).month_fines || 0}</div></button></div>
     ${data.invest_cfg && data.invest_people ? invPersonCard(data.invest_people[e.id], e.id, "staff") : ""}
     ${secBox("🗓 График на неделю", `<div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>`)}
@@ -6717,6 +6726,21 @@ function renderEmp() {
     $("is-ok").onclick = () => { const title = $("ek-t").value.trim(); if (!title) return toast("Введите задачу");
       const body = {user_ids: [e.id], title, repeat: rep, pen: pb()}; if (rep === "weekly") body.weekday = +$("ek-wd").value;
       invSheetClose(); action("/api/add_task", body); };
+  };
+  $("ec-late").onclick = () => {
+    const p2 = n => String(n).padStart(2, "0"), n0 = new Date();
+    const today = `${n0.getFullYear()}-${p2(n0.getMonth() + 1)}-${p2(n0.getDate())}`;
+    invSheet(`<h3>⏰ Штраф за опоздание — ${esc(e.name)}</h3>
+      <div class="hint" style="font-size:13px;margin:-6px 0 10px">Укажите день и время прихода. Штраф считается по правилу: 50 000 за каждый час сверх окна, по графику сотрудника. Сотрудник получит уведомление.</div>
+      <div class="f-lbl">День</div><input type="date" id="lf-day" value="${today}" max="${today}">
+      <div class="f-lbl">Пришёл в</div><input type="time" id="lf-time">
+      ${sheetBtns("Выписать")}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = () => {
+      const day = $("lf-day").value, time = $("lf-time").value;
+      if (!day || !time) return toast("Укажите день и время прихода");
+      invSheetClose(); action("/api/late_fine", {user_id: e.id, day, time});
+    };
   };
   $("ec-fine").onclick = () => {
     invSheet(`<h3>🔴 Штраф — ${esc(e.name)}</h3>

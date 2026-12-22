@@ -1276,6 +1276,54 @@ def _late_fine(c, uid: int, diff: int, t, start: str, arrived: bool) -> None:
         _announce(c, uid, "penalty", reason, amount, reason_emp=reason_emp)
 
 
+def add_late_fine(uid: int, day: str, arrival: str) -> tuple:
+    """Руководитель выписывает штраф за опоздание задним числом: день и время прихода.
+    Считается тем же правилом, что и автоматический (50 000 за каждый час сверх окна), без дублей."""
+    emp = employee(uid)
+    if not emp:
+        return False, "Сотрудник не найден."
+    try:
+        d = datetime.strptime(day, "%Y-%m-%d").date()
+        arr_t = datetime.strptime(arrival, "%H:%M")
+    except ValueError:
+        return False, "Укажите дату и время прихода (ЧЧ:ММ)."
+    if d > now().date():
+        return False, "Нельзя выписать штраф на будущий день."
+    if not workday(emp, d):
+        return False, "В этот день у сотрудника нет смены с точным временем — штраф за опоздание не выписать."
+    start_s = shift_start(emp, d)
+    start = at(d, start_s)
+    arr = at(d, f"{arr_t:%H:%M}")
+    diff = int((arr - start).total_seconds() // 60)
+    hours = late_fine_hours(diff)
+    if not hours:
+        return False, f"Опоздания нет: по графику с {start_s}, окно {WINDOW} мин, пришёл(ла) в {arrival}."
+    L = staff_lang(uid)
+    added = 0
+    with db() as c:
+        if is_rest_day(c, uid, day):
+            return False, "В этот день у сотрудника отдых — штрафы не выписываются."
+        for n in range(1, hours + 1):
+            key = _late_key(n)
+            if c.execute("SELECT 1 FROM penalties WHERE user_id=? AND day=? AND reason=?", (uid, day, key)).fetchone():
+                continue
+            if n == 1:
+                reason = st.s("ru", "late_hours_reason", m=fmt_min(diff), t=arrival, start=start_s)
+                reason_emp = st.s(L, "late_hours_reason", m=fmt_min(diff, L), t=arrival, start=start_s)
+            else:
+                th = f"{start + timedelta(hours=n - 1):%H:%M}"
+                reason = st.s("ru", "late_hour_reason", n=n, t=th, start=start_s)
+                reason_emp = st.s(L, "late_hour_reason", n=n, t=th, start=start_s)
+            amount = late_fine_amount(1)
+            c.execute("INSERT OR IGNORE INTO penalties(user_id, day, reason, amount, note) VALUES(?, ?, ?, ?, ?)",
+                      (uid, day, key, amount, reason))
+            _announce(c, uid, "penalty", reason, amount, reason_emp=reason_emp)
+            added += 1
+    if not added:
+        return False, "Штрафы за это опоздание уже выписаны."
+    return True, f"⏰ {emp['name']}: выписано штрафов за опоздание: {added} · {late_fine_amount(added)}"
+
+
 def split_late_penalties() -> None:
     """Один раз: старые «накопленные» штраф за опоздание (напр. 150 000) — разбить на отдельные по 50 000."""
     if not LATE_FINE_PER_HOUR or not flag_once("late_split_v1"):
