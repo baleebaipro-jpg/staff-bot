@@ -310,6 +310,16 @@ def after_billz(sid: int) -> None:
 
 # ---------- текст ----------
 
+def date_line(e: dict) -> str:
+    """Строка даты пробития в предпросмотре: всегда с датой. По умолчанию — день сообщения с продажей."""
+    if not e.get("date_set"):
+        return "🗓 <b>Дата пробития: выберите ниже</b>"
+    iso = e.get("date") or core.now().strftime("%Y-%m-%d")  # пустая дата = сегодня
+    shown = f"{iso[8:10]}.{iso[5:7]}.{iso[:4]}"
+    where = "день сообщения" if iso == (e.get("cmd_date") or "") else "выбрано вручную"
+    return f"🗓 <b>Дата пробития: {shown}</b> ({where})"
+
+
 def preview(sid: int, poster_name: str = "") -> str:
     ensure_date(sid)
     s, t = savdo.get(sid), get(sid)
@@ -319,12 +329,7 @@ def preview(sid: int, poster_name: str = "") -> str:
              f"🏢 RADI ERP: продавец {e.get('seller_name') or '❓ ' + (e.get('seller') or '—')} · "
              + ("клиент есть" if e.get("client_known") else "клиент будет создан")
              ]
-    if not e.get("date_set"):
-        lines.append("🗓 <b>Дата пробития: выберите ниже</b>")
-    elif e.get("date"):
-        lines.append(f"🗓 <b>Дата пробития: {e['date'][8:10]}.{e['date'][5:7]}.{e['date'][:4]}</b> (задним числом, BILLZ и RADI ERP)")
-    else:
-        lines.append("🗓 <b>Дата пробития: сегодня</b>")
+    lines.append(date_line(e))
     if e.get("bonus"):
         lines.append(f"❄️ Разбор: {m(e.get('bonus_add') or 0)} ({savdo.BONUS_PCT}%) — в замороженный по договору {e.get('contract') or '❓'}")
     elif e.get("bonus") is False:
