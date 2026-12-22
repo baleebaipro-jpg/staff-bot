@@ -124,16 +124,8 @@ def notify_cashback_up(c, cid: int, old, new) -> int:
     n = d if new is None else float(new)
     if n <= o:
         return 0
-    r = c.execute("SELECT phone, phone2, bot_uid FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
-    if not r:
-        return 0
-    uids = set()
-    if r["bot_uid"]:
-        uids.add(int(r["bot_uid"]))
-    for p in (r["phone"], r["phone2"]):
-        t = shop._tail(p) if p else ""
-        if len(t) >= 9:
-            uids.update(int(x[0]) for x in c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + t,)))
+    uid = xp_bot_uid(int(cid))  # как «Спасибо за покупку» — всем клиентам XUPING в боте
+    uids = {uid} if uid else set()
     fmt = lambda x: f"{x:g}".replace(".", ",")
     sent = 0
     for uid in uids:
@@ -660,7 +652,12 @@ TEST_BIRTH = "1999-01-10"  # у кого в ERP нет даты рождения
 
 
 def check_any(init_data: str):
-    """(uid, main): тестовый бот → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False)."""
+    """(uid, main): тестовый бот → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False).
+    «cl:<токен>» — XUPING Bonus, открыт кнопкой «👛 Hamyon» нижнего меню (вход по номеру, clientauth.py)."""
+    import clientauth
+    if str(init_data or "").startswith(clientauth.PREFIX):
+        uid = clientauth.session_user(init_data)
+        return (uid, True) if uid and trial_client(uid) else (None, False)
     uid = check_init(init_data)
     if uid:
         return uid, False
@@ -966,6 +963,8 @@ html.xp .xcard .xb{position:absolute;left:8%;top:14%;bottom:10%;right:8%;z-index
 html.xp .xcard .xlogo{width:40%;aspect-ratio:1130/209;background:linear-gradient(180deg,#ead2a6,#bf9a63);
  -webkit-mask:url(/static/radi-erp-logo.png) left center/contain no-repeat;mask:url(/static/radi-erp-logo.png) left center/contain no-repeat}
 html.xp .xcard .xcap{margin-top:auto;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#cfccd6}
+html.xp .xcard .xcap{display:flex;align-items:center;gap:8px}
+html.xp .xwal{display:inline-flex;width:26px;height:26px;flex:none;filter:drop-shadow(0 0 8px rgba(255,200,110,.35))}html.xp .xwal svg{width:26px;height:26px}
 html.xp .xcard .xnum{font-weight:800;line-height:1.05;margin-top:4px;letter-spacing:-.01em;white-space:nowrap;text-shadow:0 2px 12px rgba(0,0,0,.6)}
 html.xp .xcard .xnum small{font-size:14px;font-weight:500;color:#e8e6ee;margin-left:2px}
 html.xp .xcard .xfz{margin-top:6px;font-size:12px;font-weight:500;color:#5db4e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
@@ -1076,7 +1075,16 @@ const pl = (n, f) => !Array.isArray(f) ? f : f.length === 2 ? f[n === 1 ? 0 : 1]
 const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
 const open = u => { try { if (/^https:\/\/t\.me\//.test(u)) return tg.openTelegramLink(u); tg.openLink(u); } catch (e) { location.href = u; } };
 const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
-const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tg ? tg.initData : ""}, body))});
+// «👛 Hamyon» из нижнего меню — без подписи Telegram: вход по номеру (токен с главной страницы кабинета, clientauth.py)
+const WALLET = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs>
+<linearGradient id="xw1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe9b8"/><stop offset=".55" stop-color="#e3a94b"/><stop offset="1" stop-color="#9c6a1f"/></linearGradient>
+<linearGradient id="xw2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#5b21b6"/></linearGradient></defs>
+<rect x="10" y="12" width="36" height="16" rx="4" transform="rotate(-12 28 20)" fill="url(#xw1)" opacity=".9"/>
+<rect x="6" y="20" width="52" height="36" rx="9" fill="url(#xw2)"/><rect x="6" y="20" width="52" height="9" rx="4.5" fill="#fff" opacity=".12"/>
+<rect x="38" y="31" width="22" height="14" rx="7" fill="url(#xw1)"/><circle cx="45" cy="38" r="3" fill="#5b21b6"/></svg>`;
+const clTok = () => { try { return localStorage.getItem("xp_cl") || ""; } catch (e) { return ""; } };
+const tgInit = () => (tg && tg.initData) || (clTok() ? "cl:" + clTok() : "");
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tgInit()}, body))});
 let D = null, lang = "uz", timer = null, t0 = performance.now(), loadMs = 0;
 function slider(t) {
   const list = D.slides || [];
@@ -1097,7 +1105,7 @@ function bindSlider() {
 function xCard(t) {
   const n = m(D.points), fs = n.length <= 7 ? 44 : n.length <= 10 ? 36 : 30;
   return `<div class="xcard" data-v="bonus"><i class="xsh"></i><i class="xf"></i><i class="xd t"></i><i class="xd l"></i><i class="xd r"></i><div class="xart"></div>
-   <div class="xb"><div class="xlogo"></div><div class="xcap">${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
+   <div class="xb"><div class="xlogo"></div><div class="xcap"><span class="xwal">${WALLET}</span>${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
     ${D.frozen ? `<div class="xfz">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="xbot"><div class="xmore">${t.more}<span>›</span></div><div class="xname">${esc(D.name || "")}</div></div></div></div>`;
 }
@@ -1275,7 +1283,9 @@ function render() {
   if (document.getElementById("trk")) bindSlider();
 }
 (async () => {
-  try { const r = await post("/api/erptest/me", {}); D = await r.json(); if (!r.ok) throw 0; }
+  try { const r = await post("/api/erptest/me", {}); D = await r.json();
+    if (!r.ok && !(tg && tg.initData) && clTok()) { try { localStorage.removeItem("xp_cl"); } catch (e) {} location.replace("/"); return; }  // вход устарел — заново по номеру
+    if (!r.ok) throw 0; }
   catch (e) { document.getElementById("app").innerHTML = `<div class="e">${L.uz.err}<br><br>${L.ru.err}</div>`; return; }
   loadMs = Math.round(performance.now() - t0); lang = D.lang in L ? D.lang : "uz"; document.documentElement.lang = lang; render();
 })();

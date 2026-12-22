@@ -289,7 +289,9 @@ def client_keyboard(uid: int):
     # В меню — только «Мой менеджер», «Язык», «Выход». Кабинет (бонусы, покупки, долг, каталог) — синяя кнопка «Kabinet»
     # слева от поля ввода: кнопки нижнего меню не передают кабинету, кто нажал (кабинет и KATALOG оттуда не открывались).
     # Старые кнопки (Бонусы, Канал, Долг…) у кого остались — по-прежнему отвечают и обновляют меню.
-    return ReplyKeyboardMarkup([
+    # «👛 Hamyon» — кабинет из нижнего меню: подписи Telegram нет, кабинет один раз просит номер (clientauth.py)
+    rows = [[KeyboardButton(i18n.t(lang, "btn_hamyon"), web_app=WebAppInfo(url=config.WEBAPP_URL))]] if config.WEBAPP_URL else []
+    return ReplyKeyboardMarkup(rows + [
         [i18n.t(lang, "btn_manager")],
         [i18n.t(lang, "btn_lang"), i18n.t(lang, "btn_logout")],
     ], resize_keyboard=True)
@@ -339,6 +341,8 @@ async def client_menu(update: Update, greet: bool = False) -> None:
         except Exception:  # noqa: BLE001
             logging.exception("BILLZ: обновление при показе меню")
     await reply(update, text, reply_markup=client_keyboard(u.id))
+    if config.WEBAPP_URL:  # кнопка прямо в сообщении — многие не находят кнопки бота (открывает сразу, без номера)
+        await reply(update, i18n.t(lang, "hamyon_msg"), reply_markup=cabinet_button(i18n.t(lang, "hamyon_btn")))
 
 
 async def choose_lang(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -384,6 +388,14 @@ async def got_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     lang = cl.get("lang")
     if contact.user_id != u.id:
         return await reply(update, i18n.t(lang, "wrong_contact"), reply_markup=client_keyboard(u.id))
+    if in_client_bot(context) and cl.get("step") == "done":  # номер для «👛 Hamyon» (кабинет попросил) — молча, карточку убрать
+        import clientauth
+        clientauth.contact_seen(u.id, contact.phone_number)
+        try:
+            await update.message.delete()
+        except TelegramError:
+            pass
+        return
     core.save_client(u.id, phone=contact.phone_number, first_name=u.first_name or "", username=u.username or "")
     if known(u.id) and not in_client_bot(context):
         return await reply(update, st.s(core.staff_lang(u.id), "phone_saved"), reply_markup=keyboard(u.id))
@@ -2199,7 +2211,7 @@ async def _run_both(app: Application, capp: Application) -> None:
         await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await set_menu_button(app)
         if capp:
-            await set_menu_button(capp)
+            await set_menu_button(capp, "Hamyon")  # XUPING Bonus: синяя кнопка слева — «Hamyon» (кабинет)
             await capp.start()
             await capp.updater.start_polling(allowed_updates=Update.ALL_TYPES)
             asyncio.create_task(subs.sync_loop(capp.bot))  # подписка: подогнать тех, кто уже в каналах

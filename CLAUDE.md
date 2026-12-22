@@ -71,8 +71,13 @@
   `"billz"` — старый режим через BILLZ). Секретная ссылка `/invite` (бот сотрудников)
   тоже пускает (`core.client_invite_code`, `mark_invited`). Мини-приложение без доступа — 403.
 - **Регистрация:** язык → номер → имя и дата рождения из RADI ERP (`after_phone`, `core.erp_client`; при `CLIENT_BILLZ` — `erp.find_client`) → если нет — спросить.
-- **Меню** (`client_keyboard`): только Мой менеджер, Язык, Выход (решение владельца). Кабинет — синяя кнопка «Kabinet» (Menu Button).
-  Кнопки нижнего меню с мини-приложением (web_app) **не передают initData** — кабинет / каталог оттуда не узнают человека; не ставить.
+- **Меню** (`client_keyboard`): «👛 Hamyon» (кабинет, web_app), Мой менеджер, Язык, Выход. Синяя кнопка слева — «Hamyon» (Menu Button).
+  После меню (`client_menu`) — сообщение «👛 Hamyoningiz…» с inline-кнопкой «👛 Hamyonni ochish» (передаёт initData, номер не нужен).
+  Кнопки нижнего меню с мини-приложением (web_app) **не передают initData** — поэтому вход по номеру (`clientauth.py`): кабинет
+  показывает «Telefon raqamingizni yuboring» → `WebApp.requestContact` → `/api/cl_login` (подпись ответа как initData, иначе — бот
+  только что получил тот же номер: `got_contact` молча запоминает `contact_seen` и удаляет карточку) → токен в `localStorage`
+  + `CloudStorage` (`xp_cl`); в запросах вместо initData — `cl:<токен>` (`webapp.telegram_user_id`, `erp_testbot.check_any`).
+  На карте баллов кабинета ERP — иконка кошелька (`WALLET`).
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
 - **Статусы:** `config.CLIENT_TIERS` (bronza / silver / gold); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
   `core.set_store_tier` (по BILLZ id, таблица `store_tiers`). **Статус — только по подписке на каналы** (`subs.py`): ручной смены нет
