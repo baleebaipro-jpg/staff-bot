@@ -2234,6 +2234,10 @@ def _task_pen_migrate() -> None:
         for col, ddl in (("pen_kind", "TEXT"), ("pen_amount", "TEXT"), ("pen_done", "INTEGER DEFAULT 0")):
             if col not in cols:
                 c.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+        tcols = {r[1] for r in c.execute("PRAGMA table_info(task_templates)")}
+        for col, ddl in (("pen_kind", "TEXT"), ("pen_amount", "TEXT")):  # штраф за невыполнение — в шаблоне повтора
+            if col not in tcols:
+                c.execute(f"ALTER TABLE task_templates ADD COLUMN {col} {ddl}")
 
 
 def _penalty_migrate() -> None:
@@ -2494,13 +2498,16 @@ def _spawn(tpl, day) -> bool:
     with db() as c:
         if c.execute("SELECT 1 FROM tasks WHERE template_id=? AND status IN ('open', 'review')", (tpl["id"],)).fetchone():
             return False
-    add_task(tpl["user_id"], tpl["title"], template_id=tpl["id"])
+    pen = (tpl["pen_kind"], tpl["pen_amount"] or "") if tpl["pen_kind"] else None  # штраф шаблона — на каждую новую задачу
+    add_task(tpl["user_id"], tpl["title"], template_id=tpl["id"], pen=pen)
     return True
 
 
-def add_recurring(uid: int, title: str, repeat: str, weekday=None):
-    """Руководитель ставит повторяющуюся задачу. Если сегодня подходящий день — первая задача сразу."""
+def add_recurring(uid: int, title: str, repeat: str, weekday=None, pen: tuple = None):
+    """Руководитель ставит повторяющуюся задачу. Если сегодня подходящий день — первая задача сразу.
+    pen — штраф за невыполнение для каждой задачи повтора: ("nopeni"|"peni", сумма)."""
     title = (title or "").strip()[:500]
+    pk, pa = (pen or (None, None))
     if repeat not in ("daily", "weekly") or not title or not employee(uid):
         return False, "Выберите сотрудника, задачу и повтор."
     if repeat == "weekly":
@@ -2513,12 +2520,14 @@ def add_recurring(uid: int, title: str, repeat: str, weekday=None):
     else:
         weekday = None
     with db() as c:
-        tid = c.execute("INSERT INTO task_templates(user_id, title, repeat, weekday, created_at) VALUES(?, ?, ?, ?, ?)",
-                        (uid, title, repeat, weekday, now().strftime(FMT))).lastrowid
+        tid = c.execute("INSERT INTO task_templates(user_id, title, repeat, weekday, created_at, pen_kind, pen_amount) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (uid, title, repeat, weekday, now().strftime(FMT), pk, pa)).lastrowid
         tpl = c.execute("SELECT * FROM task_templates WHERE id=?", (tid,)).fetchone()
     when = "каждый рабочий день" if repeat == "daily" else f"каждый {WEEKDAYS[weekday]}"
+    fine = (f" · штраф за невыполнение: {'с пеней' if pk == 'peni' else 'без пени'}" + (f", {pa}" if pa else "")) if pk else ""
     first = " · первая — уже сегодня" if _template_due(tpl, now()) and _spawn(tpl, now()) else ""
-    return True, f"🔁 Задача {when}: {name(uid)}{first}"
+    return True, f"🔁 Задача {when}: {name(uid)}{fine}{first}"
 
 
 def stop_recurring(tid: int):

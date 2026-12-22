@@ -1840,11 +1840,9 @@ def api_add_task(uid, data):
         pa = str((data.get("pen") or {}).get("amount") or "").strip()
         if pk == "peni" and not core._digits(pa):
             return jsonify(ok=False, msg="Для штрафа «с пеней» укажите сумму.")
-        if repeat in ("daily", "weekly"):
-            return jsonify(ok=False, msg="Штраф пока можно привязать только к разовой задаче.")
         pen = (pk, pa)
     if repeat in ("daily", "weekly"):  # повторяющаяся: каждый рабочий день / каждую неделю
-        results = [core.add_recurring(t, title, repeat, data.get("weekday")) for t in targets]
+        results = [core.add_recurring(t, title, repeat, data.get("weekday"), pen=pen) for t in targets]
         if not all(ok for ok, _ in results):
             return jsonify(ok=False, msg=next(m for ok, m in results if not ok))
         if len(targets) == 1:
