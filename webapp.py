@@ -446,6 +446,13 @@ def api_msgr_admin(uid, data):
     if a == "assign":
         msgr.assign(int(data.get("peer") or 0), int(data.get("staff_uid") or 0))
         msg = "✅ Назначено" if data.get("staff_uid") else "Чат снова свободный"
+    if a == "assign_many":  # массово: выбранные чаты → менеджеру (0 — свободные)
+        n = msgr.assign_many(data.get("peers") or [], int(data.get("staff_uid") or 0))
+        msg = f"✅ Назначено чатов: {n}" if data.get("staff_uid") else f"Свободных чатов: {n}"
+    if a == "hide":  # скрыть / вернуть чаты (их не видит ни один менеджер)
+        on = bool(data.get("on"))
+        n = msgr.set_hidden(data.get("peers") or ([data.get("peer")] if data.get("peer") else []), on)
+        msg = (f"🙈 Скрыто чатов: {n}" if on else f"👁 Снова видно чатов: {n}") + ". Телефоны обновятся в течение 5 минут."
     if a == "staff":
         msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")),
                         data.get("contacts_mode"))
@@ -12082,14 +12089,14 @@ function fsRender(stages) {
 /* --- 👥 Менеджеры номера: логин и пароль, телефоны, доступы --- */
 function msDrawMgr(r, n) {
   const c = r.num_cfg || {}, CM = r.contacts_modes || {};
-  const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)"];
+  const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)", "👑 новый менеджер — видит все чаты"];
   const ids = (c.managers || []).map(m => m.uid);
   const card = uid => {
     const x = (r.staff || []).find(s => s.uid === uid) || {uid, name: "#" + uid, perms: {}};
     const lg = (r.logins || []).find(l => l.staff_uid === uid);
     const ses = ((r.sessions || []).find(g => g.staff_uid === uid) || {funnels: []}).funnels.filter(f => f.number_id === n.id);
     return `<details style="padding:10px 0;border-bottom:1px solid var(--line)">
-      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">${lg ? "логин: " + esc(lg.login) : "без логина"} · 📱 ${ses.length}${x.custom ? " · свои доступы" : ""}</span></summary>
+      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">${lg ? "логин: " + esc(lg.login) : "без логина"} · 📱 ${ses.length}${x.custom ? " · свои доступы" : ""}${x.see_others === 2 ? " · 👑 все чаты" : ""}</span></summary>
       <div style="padding:8px 0 2px">
         <div class="hint" style="font-size:12px;margin-bottom:4px">🔑 Вход</div>
         <input data-ml-login="${uid}" value="${esc(lg ? lg.login : "")}" placeholder="Логин (латиница)" autocomplete="off" autocapitalize="none" style="margin-bottom:6px">
@@ -12105,6 +12112,7 @@ function msDrawMgr(r, n) {
         ${msPermList(r).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0">
           <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-sp="${uid}" data-k="${k}" ${x.perms[k] ? "checked" : ""}><span></span></label></div>`).join("")}
         <select data-see="${uid}" style="width:100%;margin:6px 0">${SEE.map((t, i) => `<option value="${i}" ${x.see_others === i ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="hint" style="font-size:12px;margin:-2px 0 6px">👑 Новый менеджер — для первого менеджера на номере: видит все чаты номера (и старые, и новые, в любой папке) и пишет во все. Скрыть отдельные чаты — раздел «Чаты». Когда появится второй менеджер — поставьте ему обычный режим и включите «Робот».</div>
         <div class="hint" style="font-size:12px">📇 Контакты и поиск</div>
         <select data-cm="${uid}" style="width:100%;margin:4px 0 8px"><option value="">как в шаблоне (${esc(CM[(r.assign || {}).contacts_mode] || "")})</option>${Object.entries(CM).map(([k, t]) => `<option value="${k}" ${x.contacts_own === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
         <div style="display:flex;gap:8px"><button class="btn btn-main" data-sp-save="${uid}" style="flex:1">💾 Сохранить доступы</button>
@@ -12182,26 +12190,50 @@ function msDrawRobot(r, n) {
   };
 }
 
-/* --- 💬 Чаты номера: кому назначен --- */
+/* --- 💬 Чаты номера: кому назначен, скрыть, массово --- */
 function msDrawChats(r, n) {
   const c = r.num_cfg || {}, mine = (c.managers || []).map(m => m.uid);
   const staff = [...(r.staff || [])].sort((a, b) => (mine.includes(b.uid) ? 1 : 0) - (mine.includes(a.uid) ? 1 : 0));
   const opts = `<option value="0">— свободный —</option>` + staff.map(x => `<option value="${x.uid}">${mine.includes(x.uid) ? "👥 " : ""}${esc(x.name)}</option>`).join("");
-  const q = window._msQ || "";
+  const q = window._msQ || "", flt = window._msF || "all";
+  const all = r.chats || [];
+  const list = all.filter(ch => flt === "hidden" ? ch.hidden : flt === "free" ? (!ch.staff_uid && !ch.hidden) : true);
+  const nh = all.filter(ch => ch.hidden).length;
+  const tab = (k, t) => `<button class="btn ${flt === k ? "btn-main" : "btn-soft"}" data-msf="${k}" style="flex:1;padding:7px 4px;font-size:13px">${t}</button>`;
   $("ms-root").innerHTML = `<div class="card">
       <input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0 0 8px">
-      <div class="hint" style="font-size:12px;margin-bottom:4px">Группы и каналы по умолчанию не видит никто — назначьте их здесь</div>
-      <div id="ms-chats">${(r.chats || []).length ? r.chats.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)">
-        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ch.name)}</b>
+      <div style="display:flex;gap:6px;margin-bottom:8px">${tab("all", "Все")}${tab("free", "Свободные")}${tab("hidden", "🙈 Скрытые" + (nh ? " " + nh : ""))}</div>
+      <div class="hint" style="font-size:12px;margin-bottom:6px">Отметьте чаты галочками — и назначьте их менеджеру или скройте разом. Скрытые чаты не видит ни один менеджер; вы видите их здесь и можете вернуть.</div>
+      <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px"><input type="checkbox" id="ms-all" style="width:auto;margin:0"> выбрать все (${list.length})</label>
+      <div id="ms-chats">${list.length ? list.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);${ch.hidden ? "opacity:.55" : ""}">
+        <input type="checkbox" data-ms-pick="${ch.peer}" style="width:auto;margin:0;flex:none">
+        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ch.hidden ? "🙈 " : ""}${esc(ch.name)}</b>
           <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span></span>
-        <select data-as-peer="${ch.peer}" style="width:46%;margin:0">${opts}</select></div>`).join("") : `<div class="hint">Чатов пока нет</div>`}</div></div>`;
+        <select data-as-peer="${ch.peer}" style="width:38%;margin:0">${opts}</select>
+        <button class="btn btn-soft" data-ms-hide="${ch.peer}" data-on="${ch.hidden ? 0 : 1}" title="${ch.hidden ? "Вернуть" : "Скрыть"}" style="padding:7px 9px;flex:none">${ch.hidden ? "👁" : "🙈"}</button></div>`).join("") : `<div class="hint">Чатов нет</div>`}</div></div>
+    <div id="ms-bulk" style="display:none;position:sticky;bottom:8px;z-index:5" class="card">
+      <div style="font-size:13px;margin-bottom:6px">Выбрано: <b id="ms-bn">0</b></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <select id="ms-bwho" style="flex:1 1 150px;margin:0">${opts}</select>
+        <button class="btn btn-main" id="ms-bassign" style="flex:1 1 110px">👤 Назначить</button>
+        <button class="btn btn-soft" id="ms-bhide" style="flex:1 1 90px">🙈 Скрыть</button>
+        <button class="btn btn-soft" id="ms-bshow" style="flex:1 1 90px">👁 Вернуть</button></div></div>`;
   $("ms-q").value = q;
   let t = null;
   $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
+  document.querySelectorAll("[data-msf]").forEach(b => b.onclick = () => { window._msF = b.dataset.msf; msDrawChats(r, n); });
   document.querySelectorAll("[data-as-peer]").forEach(sel => {
-    const ch = r.chats.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
+    const ch = all.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
     sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value)});
   });
+  document.querySelectorAll("[data-ms-hide]").forEach(b => b.onclick = () => msgrApi({action: "hide", peers: [Number(b.dataset.msHide)], on: b.dataset.on === "1"}));
+  const picks = () => [...document.querySelectorAll("[data-ms-pick]:checked")].map(x => Number(x.dataset.msPick));
+  const upd = () => { const k = picks().length; $("ms-bulk").style.display = k ? "" : "none"; $("ms-bn").textContent = k; };
+  document.querySelectorAll("[data-ms-pick]").forEach(x => x.onchange = upd);
+  $("ms-all").onchange = () => { document.querySelectorAll("[data-ms-pick]").forEach(x => x.checked = $("ms-all").checked); upd(); };
+  $("ms-bassign").onclick = () => msgrApi({action: "assign_many", peers: picks(), staff_uid: Number($("ms-bwho").value)});
+  $("ms-bhide").onclick = () => msgrApi({action: "hide", peers: picks(), on: true});
+  $("ms-bshow").onclick = () => msgrApi({action: "hide", peers: picks(), on: false});
 }
 
 /* --- ⚙️ Общие --- */
