@@ -20,6 +20,7 @@ import i18n
 import erp
 import shop
 import appauth
+import clientauth
 import invest
 import kpi
 import sellers
@@ -70,6 +71,11 @@ def telegram_user_id():
             g.via = "staff"
         return uid
     init_data = body.get("initData", "")
+    if str(init_data).startswith(clientauth.PREFIX):  # XUPING Bonus «👛 Hamyon» из нижнего меню — вход по номеру (clientauth.py)
+        uid = clientauth.session_user(init_data)
+        if uid:
+            g.via = "client"
+        return uid
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
     received = pairs.pop("hash", None)
     if not received:
@@ -1321,6 +1327,16 @@ def slide_image(token):
     resp = send_file(p, mimetype="image/jpeg")
     resp.headers["Cache-Control"] = "public, max-age=86400"
     return resp
+
+
+@app.post("/api/cl_login")
+def api_cl_login():
+    """XUPING Bonus: кабинет открыт кнопкой «👛 Hamyon» (без подписи) — клиент поделился номером (requestContact)."""
+    body = request.get_json(silent=True) or {}
+    uid, res = clientauth.login(body.get("response") or "")
+    if not uid:
+        return jsonify(ok=False, why=res), 403
+    return jsonify(ok=True, token=res)
 
 
 @app.post("/api/erptest/lang")
@@ -4336,6 +4352,16 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   @keyframes erpPush { from { transform: translate3d(38%, 0, 0); opacity: 0; } 40% { opacity: 1; } to { transform: none; opacity: 1; } }
   @keyframes erpPopBack { from { transform: translate3d(-22%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
   #view-shop { overflow-x: clip; }
+/* XUPING Bonus «👛 Hamyon»: экран «Telefon raqamingizni yuboring» (вход по номеру) */
+.clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 120px}
+.clph-ic{width:120px;height:120px;border-radius:36px;display:flex;align-items:center;justify-content:center;margin-bottom:26px;
+ background:radial-gradient(circle at 30% 25%,rgba(139,92,246,.35),rgba(20,14,40,.9));box-shadow:0 0 60px rgba(139,92,246,.45),inset 0 0 0 1px rgba(255,255,255,.08)}
+.clph-ic svg{width:72px;height:72px}
+.clph-t{font-size:24px;font-weight:800;margin-bottom:10px}
+.clph-s{font-size:15px;opacity:.75;line-height:1.45}.clph-s span{display:block;margin-top:6px;font-size:13px;opacity:.8}
+.clph-e{margin-top:16px;color:#ffb4b4;font-size:14px}
+.clph-b{position:fixed;left:20px;right:20px;bottom:calc(24px + env(safe-area-inset-bottom));height:56px;border:0;border-radius:18px;
+ background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;font-size:17px;font-weight:800;box-shadow:0 10px 30px rgba(109,40,217,.45)}
 </style>
 </head>
 <body>
@@ -5303,10 +5329,53 @@ function squareJpeg(file) {
 function toast(t) { const el = $("toast"); el.textContent = t; el.style.display = "block";
   clearTimeout(el._h); el._h = setTimeout(() => el.style.display = "none", 3000); }
 
+/* XUPING Bonus «👛 Hamyon» из нижнего меню: Telegram не даёт подпись (initData) — вход по номеру один раз (clientauth.py) */
+const WALLET_SVG = `<svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><defs>
+<linearGradient id="wg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe2a0"/><stop offset=".55" stop-color="#e3a94b"/><stop offset="1" stop-color="#9c6a1f"/></linearGradient>
+<linearGradient id="wg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#5b21b6"/></linearGradient></defs>
+<rect x="10" y="12" width="36" height="16" rx="4" transform="rotate(-12 28 20)" fill="url(#wg1)" opacity=".9"/>
+<rect x="6" y="20" width="52" height="36" rx="9" fill="url(#wg2)"/>
+<rect x="6" y="20" width="52" height="9" rx="4.5" fill="#fff" opacity=".12"/>
+<rect x="38" y="31" width="22" height="14" rx="7" fill="url(#wg1)"/><circle cx="45" cy="38" r="3" fill="#5b21b6"/></svg>`;
+const CLK = "xp_cl";
+const clTok = {get() { try { return localStorage.getItem(CLK) || ""; } catch (e) { return ""; } },
+  set(v) { try { localStorage.setItem(CLK, v); } catch (e) {} try { tg.CloudStorage && tg.CloudStorage.setItem(CLK, v); } catch (e) {} },
+  del() { try { localStorage.removeItem(CLK); } catch (e) {} try { tg.CloudStorage && tg.CloudStorage.removeItem(CLK); } catch (e) {} }};
+const tgInit = () => tg.initData || (clTok.get() ? "cl:" + clTok.get() : "");
+function clCloud() {  // токен из облака Telegram (если память телефона очистилась)
+  return new Promise(ok => { try { if (!tg.CloudStorage) return ok("");
+    const t = setTimeout(() => ok(""), 1500); tg.CloudStorage.getItem(CLK, (e, v) => { clearTimeout(t); ok(e ? "" : (v || "")); }); }
+    catch (e) { ok(""); } });
+}
+function clPhoneScreen(msg) {
+  hideSplash();
+  $("loading").classList.add("hidden");
+  let el = document.getElementById("clph"); if (!el) { el = document.createElement("div"); el.id = "clph"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="clph"><div class="clph-ic">${WALLET_SVG}</div>
+    <div class="clph-t">Telefon raqamingizni yuboring</div>
+    <div class="clph-s">Hamyon ochilishi uchun raqamingizni bir marta yuboring<br><span>Отправьте номер один раз — и кошелёк откроется</span></div>
+    ${msg ? `<div class="clph-e">${msg}</div>` : ""}
+    <button class="clph-b" id="clph-b">Yuborish · Отправить</button></div>`;
+  $("clph-b").onclick = () => {
+    if (!tg.requestContact) return clPhoneScreen("Telegram'ni yangilang · Обновите Telegram");
+    tg.requestContact((shared, res) => {
+      if (!shared) return;
+      const resp = res && (res.response || "");
+      if (!resp) return clPhoneScreen("Telegram'ni yangilang yoki chapdagi «Hamyon» tugmasini bosing · Обновите Telegram или нажмите «Hamyon» слева");
+      fetch("/api/cl_login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({response: resp})})
+        .then(r => r.json()).then(j => {
+          if (j.ok) { clTok.set(j.token); el.remove(); $("loading").classList.remove("hidden"); load(true); setInterval(bgLoad, 30000); }
+          else clPhoneScreen(j.why === "not_client" ? "🔒 Avval botda ro'yxatdan o'ting · Сначала зарегистрируйтесь в боте"
+                             : "Qaytadan urinib ko'ring · Попробуйте ещё раз");
+        }).catch(() => clPhoneScreen("Internet yo'q · Нет интернета"));
+    });
+  };
+}
+
 async function apiNet(path, body = {}, co = 0) {
   co = co || (() => { try { return shopCo; } catch (e) { return 0; } })();
   const r = await fetch(path, {method: "POST", headers: Object.assign({"Content-Type": "application/json"}, co ? {"X-Co": String(co)} : {}),
-    body: JSON.stringify(Object.assign({initData: tg.initData}, IS_APP ? {appToken: appToken.get()} : {}, body))});
+    body: JSON.stringify(Object.assign({initData: tgInit()}, IS_APP ? {appToken: appToken.get()} : {}, body))});
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Ошибка");
   return j;
@@ -7826,6 +7895,7 @@ async function load(fresh = false, cached = null) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
+    if (!IS_APP && !tg.initData && clTok.get() && /Telegram/.test(e.message)) { clTok.del(); return clPhoneScreen(); }  // «👛 Hamyon»: вход устарел
     if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); document.querySelectorAll('[id^="view-"]').forEach(el => el.classList.add("hidden")); return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
@@ -12816,6 +12886,12 @@ function erpFastStart() {
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
 if (IS_APP && APP === "team" && !appToken.get()) location.replace("/?app=erp");  // вход в RADI Team — только из RADI ERP
 else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); else teamFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+else if (!tg.initData && window.Telegram && Telegram.WebApp && Telegram.WebApp.platform !== "unknown") (async () => {
+  // открыт кнопкой «👛 Hamyon» нижнего меню: вход по сохранённому номеру, иначе — один раз попросить номер
+  if (!clTok.get()) { const v = await clCloud(); if (v) try { localStorage.setItem(CLK, v); } catch (e) {} }
+  if (!clTok.get()) return clPhoneScreen();
+  load(true); setInterval(bgLoad, 30000);
+})();
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +
