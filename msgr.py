@@ -59,6 +59,7 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_codes(code TEXT PRIMARY KEY, name TEXT, created_by INTEGER, expires REAL);
             CREATE TABLE IF NOT EXISTS msgr_links(tg_id INTEGER PRIMARY KEY, billz_id TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_kv(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_hidden(peer INTEGER PRIMARY KEY, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_assign(peer INTEGER PRIMARY KEY, staff_uid INTEGER, at TEXT, how TEXT);
             CREATE TABLE IF NOT EXISTS msgr_groups(peer INTEGER PRIMARY KEY, title TEXT, kind TEXT, seen TEXT);
@@ -884,7 +885,8 @@ def deleted(chat_id: int, limit: int = 100) -> list:
 # Группы и каналы — только назначенным.
 
 def staff_perms(staff_uid: int) -> dict:
-    """Доступы сотрудника: свои (если заданы) поверх общих «по умолчанию»; see_others: 0 — не видит чужие, 1 — только чтение."""
+    """Доступы сотрудника: свои (если заданы) поверх общих «по умолчанию»; see_others: 0 — не видит чужие,
+    1 — только чтение, 2 — «новый менеджер»: видит все чаты своего номера (старые и новые) и пишет во все."""
     s = settings()
     base = s["perms"]
     with core.db() as c:
@@ -905,7 +907,7 @@ def save_staff(staff_uid: int, perms=None, see_others=None, reset: bool = False,
                                  else (contacts_mode if contacts_mode in CONTACTS_MODES else ""))
     own = None if reset else ({k: bool(v) for k, v in (perms or {}).items() if k in PERMS} if perms is not None
                               else (cur["perms"] if cur["custom"] else None))
-    see = int(see_others) if see_others is not None else cur["see_others"]
+    see = max(0, min(2, int(see_others))) if see_others is not None else cur["see_others"]
     with core.db() as c:
         c.execute("INSERT INTO msgr_staff(staff_uid, perms, see_others, contacts_mode) VALUES(?, ?, ?, ?) "
                   "ON CONFLICT(staff_uid) DO UPDATE SET perms=excluded.perms, see_others=excluded.see_others, "
@@ -934,6 +936,8 @@ def claim(dev: dict, peer: int) -> dict:
     who = owner_of(peer)
     if who == me and me:
         return {"ok": True, "mine": True}
+    if me and staff_perms(me)["see_others"] == 2:  # «новый менеджер» — пишет во все чаты, ничего не закрепляя
+        return {"ok": True, "mine": True}
     if who:
         return {"ok": False, "taken": True, "by": core.name(who)}
     if num_settings((dev or {}).get("number_id"))["assign_mode"] == "first" and me and peer > 0:
@@ -949,15 +953,82 @@ def assignments_for(dev: dict) -> dict:
     with core.db() as c:
         rows = c.execute("SELECT peer, staff_uid FROM msgr_assign").fetchall()
     sp = staff_perms(me)
-    return {"enabled": bool(me), "mode": s["assign_mode"], "unassigned_visible": s["unassigned_visible"],
-            "see_others": sp["see_others"],
-            "contacts": sp["contacts_mode"],         # контакты и поиск: mine / none / all
-            "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
-            "others": [r["peer"] for r in rows if r["staff_uid"] != me],
+    hidden = hidden_peers()
+    mine = [r["peer"] for r in rows if r["staff_uid"] == me and r["peer"] not in hidden]
+    others = [r["peer"] for r in rows if r["staff_uid"] != me and r["peer"] not in hidden]
+    mode, unassigned, see, contacts = s["assign_mode"], s["unassigned_visible"], sp["see_others"], sp["contacts_mode"]
+    if see == 2 and me:
+        # «Новый менеджер»: все чаты номера — его (и те, что были до него), писать можно везде; скрытые — не видны.
+        # Для приложения это обычный режим «мои чаты», поэтому работает и в уже установленных версиях.
+        own = set(number_peers((dev or {}).get("number_id")))
+        mine = sorted((own | set(mine)) - hidden)
+        others = [p for p in others if p not in own]  # чаты других рабочих номеров — не его
+        mode, unassigned, see = "first", True, 0
+        if contacts == "mine":
+            contacts = "all"
+    return {"enabled": bool(me), "mode": mode, "unassigned_visible": unassigned,
+            "see_others": see, "all_chats": sp["see_others"] == 2,
+            "contacts": contacts,                    # контакты и поиск: mine / none / all
+            "mine": mine,
+            "others": others + sorted(hidden),       # скрытые — как чужие (не видны), и отдельным списком
+            "hidden": sorted(hidden),
             "funnels": funnels(),                   # 3 воронки (категории клиента)
             "stages": s["stages"],                  # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
             "chat_funnels": chat_funnels(me),       # peer -> номер воронки (1..3)
             "chat_stages": chat_stages(me)}         # peer -> номер этапа внутри воронки (1..10)
+
+
+def hidden_peers() -> set:
+    """Чаты, скрытые руководителем вручную (кабинет → номер → Чаты): их не видит ни один менеджер."""
+    with core.db() as c:
+        return {r["peer"] for r in c.execute("SELECT peer FROM msgr_hidden")}
+
+
+def set_hidden(peers, on: bool) -> int:
+    n = 0
+    with core.db() as c:
+        for p in (peers or [])[:1000]:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                continue
+            if not p:
+                continue
+            if on:
+                c.execute("INSERT OR REPLACE INTO msgr_hidden(peer, at) VALUES(?, ?)", (p, _now()))
+            else:
+                c.execute("DELETE FROM msgr_hidden WHERE peer=?", (p,))
+            n += 1
+    return n
+
+
+def assign_many(peers, staff_uid: int) -> int:
+    n = 0
+    for p in (peers or [])[:1000]:
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if p:
+            assign(p, staff_uid)
+            n += 1
+    return n
+
+
+def number_peers(nid) -> list:
+    """Все чаты рабочего номера: личные (с кем переписывался, по бизнес-боту) и его группы / каналы.
+    Без номера — все чаты всех рабочих аккаунтов."""
+    nid = int(nid or 0)
+    with core.db() as c:
+        if nid:
+            conns = [k for k, v in _conn_numbers().items() if v == nid]
+            ph = ",".join("?" * len(conns))
+            rows = c.execute(f"SELECT DISTINCT chat_id AS p FROM biz_messages WHERE conn_id IN ({ph})", conns).fetchall() if conns else []
+            groups = c.execute("SELECT peer AS p FROM msgr_groups WHERE number_id=?", (nid,)).fetchall()
+        else:
+            rows = c.execute("SELECT DISTINCT chat_id AS p FROM biz_messages").fetchall()
+            groups = c.execute("SELECT peer AS p FROM msgr_groups").fetchall()
+    return [r["p"] for r in rows if r["p"]] + [r["p"] for r in groups if r["p"]]
 
 
 def _on_shift(uid: int) -> bool:
@@ -1010,7 +1081,7 @@ def report_groups(items: list, number_id=None) -> None:
                        int(number_id) if number_id else None))
 
 
-def chats_admin(q: str = "", limit: int = 100, number_id: int = 0) -> list:
+def chats_admin(q: str = "", limit: int = 300, number_id: int = 0) -> list:
     """Для кабинета: последние чаты рабочих аккаунтов и кому назначены (number_id — только этого номера)."""
     q = (q or "").strip().lower()
     number_id = int(number_id or 0)
@@ -1028,20 +1099,22 @@ def chats_admin(q: str = "", limit: int = 100, number_id: int = 0) -> list:
             groups = c.execute("SELECT peer, title, kind, seen FROM msgr_groups WHERE number_id=? ORDER BY title",
                                (number_id,)).fetchall()
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
+    hidden = hidden_peers()
     out = []
     for g in groups:  # группы и каналы — сверху: по умолчанию их не видит никто
         if q and q not in (g["title"] or "").lower():
             continue
         who = assigned.get(g["peer"])
         out.append({"peer": g["peer"], "name": ("📢 " if g["kind"] == "channel" else "👥 ") + (g["title"] or str(g["peer"])),
-                    "username": "", "last": "", "staff_uid": who or 0, "staff": core.name(who) if who else "", "group": True})
+                    "username": "", "last": "", "staff_uid": who or 0, "staff": core.name(who) if who else "", "group": True,
+                    "hidden": g["peer"] in hidden})
     for r in rows:
         name = r["name"] or str(r["chat_id"])
         if q and q not in f"{name} {r['un'] or ''}".lower():
             continue
         who = assigned.get(r["chat_id"])
         out.append({"peer": r["chat_id"], "name": name, "username": r["un"] or "", "last": (r["last"] or "")[:16],
-                    "staff_uid": who or 0, "staff": core.name(who) if who else ""})
+                    "staff_uid": who or 0, "staff": core.name(who) if who else "", "hidden": r["chat_id"] in hidden})
         if len(out) >= limit:
             break
     return out
