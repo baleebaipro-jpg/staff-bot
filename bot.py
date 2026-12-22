@@ -154,6 +154,18 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await update.callback_query.answer()
             except TelegramError:
                 pass
+        if access == "erp" and config.WEBAPP_URL:
+            lang = "uz"  # без выбора языка — узбекский по умолчанию (как в кабинете)
+        if m and m.contact and m.contact.user_id == u.id and access == "erp" and config.WEBAPP_URL:
+            if not await hamyon_contact(update, m):  # номер из «👛 Hamyon»: есть в RADI ERP — регистрация, нет — отказ
+                await m.reply_text(i18n.t(lang, "access_denied"), reply_markup=hamyon_only_kb(lang))
+            raise ApplicationHandlerStop
+        if m and access == "erp" and config.WEBAPP_URL:  # новый человек — сразу «👛 Hamyon» (без языка и кнопки номера)
+            try:
+                await hamyon_start(m, lang)
+            except TelegramError:
+                pass
+            raise ApplicationHandlerStop
         if m and m.contact and m.contact.user_id == u.id:
             ok = (core.erp_client(m.contact.phone_number) if access == "erp"  # RADI ERP — мгновенно, без BILLZ
                   else (await asyncio.to_thread(core.in_billz, m.contact.phone_number)
@@ -277,13 +289,42 @@ async def silver_offer(update: Update, lang: str, cl: dict) -> None:
         [[InlineKeyboardButton(i18n.t(lang, "silver_btn"), url=config.SILVER_UPGRADE_URL)]]))
 
 
+def hamyon_only_kb(lang):
+    """Нижнее меню нового человека: только «👛 Hamyon» (номер и проверку в RADI ERP делает мини-приложение)."""
+    return ReplyKeyboardMarkup([[KeyboardButton(i18n.t(lang, "btn_hamyon"), web_app=WebAppInfo(url=config.WEBAPP_URL))]],
+                               resize_keyboard=True)
+
+
+async def hamyon_start(m, lang) -> None:
+    """Старт без шагов в чате: приветствие + «👛 Hamyon» (в меню и кнопкой в сообщении). Язык — узбекский по умолчанию."""
+    await m.reply_text(i18n.t(lang, "hamyon_start"), reply_markup=hamyon_only_kb(lang))
+    await m.reply_text(i18n.t(lang, "hamyon_msg"), reply_markup=cabinet_button(i18n.t(lang, "hamyon_btn")))
+
+
+async def hamyon_contact(update: Update, m) -> bool:
+    """Номер пришёл в чат (из мини-приложения «Hamyon»): зарегистрировать по RADI ERP, карточку убрать.
+    True — клиент зарегистрирован (показано меню), False — номера в RADI ERP нет."""
+    import clientauth
+    u = update.effective_user
+    was = (core.get_client(u.id) or {}).get("step") == "done"
+    clientauth.contact_seen(u.id, m.contact.phone_number)
+    ok = await asyncio.to_thread(clientauth.register, u.id, m.contact.phone_number, u.first_name or "", u.username or "")
+    try:
+        await m.delete()
+    except TelegramError:
+        pass
+    if ok and not was:
+        await client_menu(update, greet=True)
+    return ok
+
+
 def client_keyboard(uid: int):
     cl = core.get_client(uid) or {}
     lang = cl.get("lang")
     step = cl.get("step")
-    if not cl.get("phone"):
-        return ReplyKeyboardMarkup([[KeyboardButton(i18n.t(lang, "btn_phone"), request_contact=True)]],
-                                   resize_keyboard=True, one_time_keyboard=True)
+    if not cl.get("phone"):  # номер — через «👛 Hamyon» (мини-приложение), кнопки «Raqamni yuborish» больше нет
+        return hamyon_only_kb(lang) if config.WEBAPP_URL else ReplyKeyboardMarkup(
+            [[KeyboardButton(i18n.t(lang, "btn_phone"), request_contact=True)]], resize_keyboard=True, one_time_keyboard=True)
     if step in ("name", "birth"):
         return ReplyKeyboardRemove()
     # В меню — только «Мой менеджер», «Язык», «Выход». Кабинет (бонусы, покупки, долг, каталог) — синяя кнопка «Kabinet»
@@ -321,8 +362,13 @@ async def client_menu(update: Update, greet: bool = False) -> None:
     subs.apply_pending(u.id)  # статус из канала подписки, полученный до регистрации
     cl = core.get_client(u.id)
     lang = cl.get("lang")
+    if not lang and config.WEBAPP_URL:  # выбора языка в начале нет — узбекский (сменить: «🌐 Til» / кабинет)
+        core.update_client(u.id, lang="uz")
+        cl, lang = core.get_client(u.id), "uz"
     if not lang:  # шаг 1 — язык
         return await reply(update, i18n.t(None, "choose_lang"), reply_markup=lang_buttons())
+    if not cl.get("phone") and config.WEBAPP_URL and update.effective_message:  # номер — в «👛 Hamyon»
+        return await hamyon_start(update.effective_message, lang)
     if not cl.get("phone"):  # шаг 2 — номер
         return await reply(update, i18n.t(lang, "greet", name=u.first_name) + "\n\n" + i18n.t(lang, "ask_phone"),
                            reply_markup=client_keyboard(u.id))
@@ -388,13 +434,11 @@ async def got_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     lang = cl.get("lang")
     if contact.user_id != u.id:
         return await reply(update, i18n.t(lang, "wrong_contact"), reply_markup=client_keyboard(u.id))
-    if in_client_bot(context) and cl.get("step") == "done":  # номер для «👛 Hamyon» (кабинет попросил) — молча, карточку убрать
-        import clientauth
-        clientauth.contact_seen(u.id, contact.phone_number)
-        try:
-            await update.message.delete()
-        except TelegramError:
-            pass
+    if in_client_bot(context) and config.WEBAPP_URL and (cl.get("step") == "done" or cl.get("step") in (None, "")):
+        # номер из «👛 Hamyon»: регистрация по RADI ERP (имя, дата рождения), карточку из чата убрать
+        if await hamyon_contact(update, update.message):
+            return
+    if in_client_bot(context) and cl.get("step") == "done":
         return
     core.save_client(u.id, phone=contact.phone_number, first_name=u.first_name or "", username=u.username or "")
     if known(u.id) and not in_client_bot(context):
