@@ -1538,15 +1538,16 @@ async def _sale_from_message(m, context, text: str) -> None:
         import sale3
         import savdo_erp
         disputed = bool(p.get("problems"))  # спорный случай: бот не нашёл сумму, продавца и т.п.
+        from zoneinfo import ZoneInfo  # день сообщения с продажей (по времени компании) — дата пробития по умолчанию
+        cmd_day = m.date.astimezone(ZoneInfo(config.TIMEZONE)).strftime("%Y-%m-%d")
         try:
             plan = dict(await asyncio.to_thread(savdo_erp.plan, text, poster) or {})
-            from zoneinfo import ZoneInfo  # день команды — день, когда написали продажу (по времени компании)
-            plan["cmd_date"] = m.date.astimezone(ZoneInfo(config.TIMEZONE)).strftime("%Y-%m-%d")
+            plan["cmd_date"] = cmd_day
             sale3.save(sid, plan)
             disputed = disputed or bool((plan or {}).get("problems"))
         except Exception as e:  # noqa: BLE001
             logging.exception("3 в 1: план ERP")
-            sale3.save(sid, {"problems": [f"ERP: {str(e)[:150]}"]})
+            sale3.save(sid, {"problems": [f"ERP: {str(e)[:150]}"], "cmd_date": cmd_day})
             disputed = True
         try:
             if disputed:  # без вопросов и кнопок: бот сам отмечает, что не пробито
