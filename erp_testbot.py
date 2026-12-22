@@ -25,14 +25,12 @@ _st = {"app": None, "loop": None, "started": False}
 
 T = {
     "uz": {
-        "hello": "👋 Assalomu alaykum! Bu <b>XUPING Bonus TEST</b> — ma'lumotlar RADI ERP dan.\n\n"
-                 "Raqamingizni yuboring 👇",
-        "share": "📱 Raqamni yuborish",
-        "own": "Iltimos, o'z raqamingizni tugma orqali yuboring 👇",
-        "notfound": "😔 Bu raqam RADI ERP da topilmadi.\nAvval RADI ERP orqali xarid qiling — keyin /start bosing.",
-        "ok": "✅ Topildi: <b>{name}</b>\nEndi bonuslar va xaridlarni ko'rishingiz mumkin 👇",
+        "hello": "👋 Assalomu alaykum! RADI Hamyon'ga xush kelibsiz 💗\nBonuslaringiz, xaridlaringiz va qarzingiz — hamyonda.\n"
+                 "Ochish uchun «👛 Hamyon» tugmasini bosing 👇",
+        "wallet": "👛 Hamyoningiz: bonuslar, xaridlar va qarz — bir joyda 👇", "open": "👛 Hamyonni ochish",
+        "notfound": "🔒 Bu raqam mijozlar bazamizda topilmadi.\nHamyon faqat RADI mijozlari uchun. Xarid qilganingizdan so'ng qayta urinib ko'ring 💗",
+        "ok": "✅ <b>{name}</b>, hamyoningiz tayyor!",
         "bonus": "💰 Bonuslar", "buys": "🧾 Xaridlar", "debt": "📝 Qarz", "lang": "🌐 Til / Язык",
-        "need": "Avval /start bosing va raqamingizni yuboring.",
         "bal": "💰 <b>Bonuslar</b>\n\nBallar: <b>{bal}</b>\n{frozen}Jami xaridlar: <b>{total}</b> ({n} ta)",
         "frozen": "❄️ Muzlatilgan: <b>{sum}</b> ({date} gacha)\n",
         "nobuys": "Hali xarid yo'q.",
@@ -52,16 +50,15 @@ T = {
         "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
         "rel": "🎉 <b>Bonusingiz muzdan chiqdi: {sum}</b>\nEndi xaridda ishlatishingiz mumkin. Ballar: <b>{bal}</b>",
         "speed": "⚡ {ms} ms", "speed_sale": "⚡ Xariddan {sec} s o'tib keldi",
-        "cur": "so'm", "client": "Hurmatli mijoz", "app": "📱 Kabinet",
+        "cur": "so'm", "client": "Hurmatli mijoz", "app": "👛 Hamyon",
     },
     "ru": {
-        "hello": "👋 Здравствуйте! Это <b>XUPING Bonus TEST</b> — данные из RADI ERP.\n\nОтправьте свой номер 👇",
-        "share": "📱 Отправить номер",
-        "own": "Пожалуйста, отправьте свой номер кнопкой 👇",
-        "notfound": "😔 Номер не найден в RADI ERP.\nСначала сделайте покупку через RADI ERP — потом нажмите /start.",
-        "ok": "✅ Нашли: <b>{name}</b>\nТеперь можно смотреть бонусы и покупки 👇",
+        "hello": "👋 Здравствуйте! Добро пожаловать в RADI Hamyon 💗\nВаши бонусы, покупки и долг — в кошельке.\n"
+                 "Нажмите «👛 Hamyon», чтобы открыть 👇",
+        "wallet": "👛 Ваш кошелёк: бонусы, покупки и долг — в одном месте 👇", "open": "👛 Открыть Hamyon",
+        "notfound": "🔒 Этот номер не найден в базе наших клиентов.\nHamyon — только для клиентов RADI. Попробуйте снова после покупки 💗",
+        "ok": "✅ <b>{name}</b>, ваш кошелёк готов!",
         "bonus": "💰 Бонусы", "buys": "🧾 Покупки", "debt": "📝 Долг", "lang": "🌐 Til / Язык",
-        "need": "Сначала нажмите /start и отправьте номер.",
         "bal": "💰 <b>Бонусы</b>\n\nБаллы: <b>{bal}</b>\n{frozen}Всего покупок: <b>{total}</b> ({n} шт.)",
         "frozen": "❄️ Заморожено: <b>{sum}</b> (до {date})\n",
         "nobuys": "Покупок пока нет.",
@@ -81,7 +78,7 @@ T = {
         "frz": "❄️ Бонус {sum} заморожен до {date}\n",
         "rel": "🎉 <b>Бонус разморожен: {sum}</b>\nТеперь его можно потратить на покупку. Баллы: <b>{bal}</b>",
         "speed": "⚡ {ms} мс", "speed_sale": "⚡ Пришло через {sec} с после продажи",
-        "cur": "сум", "client": "Дорогой клиент", "app": "📱 Кабинет",
+        "cur": "сум", "client": "Дорогой клиент", "app": "👛 Hamyon",
     },
 }
 
@@ -92,6 +89,8 @@ def init() -> None:
                   "lang TEXT DEFAULT 'uz', created_at TEXT)")
         if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:
             c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
+        if "menu_at" not in {r[1] for r in c.execute("PRAGMA table_info(erp_test_users)")}:  # когда показано меню с «👛 Hamyon»
+            c.execute("ALTER TABLE erp_test_users ADD COLUMN menu_at TEXT")
 
 
 # ---------- компании: тестовый бот — только RADI; XUPING Bonus «пробно из ERP» — только XUPING ----------
@@ -304,7 +303,8 @@ def bind(uid: int, phone: str, lang: str = "uz"):
         r = shop.by_phone(c, tail)
         if not r or not c.execute("SELECT 1 FROM shop_client_co WHERE client_id=? AND company_id=? AND hidden=0", (r["id"], radi_co())).fetchone():
             return None  # тестовый бот — только клиенты компании RADI
-        c.execute("INSERT OR REPLACE INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?)",
+        c.execute("INSERT INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?) "
+                  "ON CONFLICT(user_id) DO UPDATE SET client_id=excluded.client_id, phone=excluded.phone, lang=excluded.lang",
                   (uid, r["id"], shop._phone(phone), lang, core.now().strftime(core.FMT)))
     return r["name"] or ""
 
@@ -410,40 +410,75 @@ def _kb(lang):
                                 [KeyboardButton(t["debt"]), KeyboardButton(t["lang"])]], resize_keyboard=True)
 
 
+def _hamyon_kb(lang):
+    """Меню нового человека: только «👛 Hamyon» (номер спросит и проверит мини-приложение)."""
+    from telegram import KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
+    return ReplyKeyboardMarkup([[KeyboardButton(T[lang]["app"], web_app=WebAppInfo(url=app_url()))]], resize_keyboard=True)
+
+
+def _open_btn(lang):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    return InlineKeyboardMarkup([[InlineKeyboardButton(T[lang]["open"], web_app=WebAppInfo(url=app_url()))]])
+
+
+def _menu_once(uid: int) -> bool:
+    """Меню после привязки — один раз (вход мог сделать и кабинет, раньше, чем бот получил карточку с номером)."""
+    with core.db() as c:
+        return c.execute("UPDATE erp_test_users SET menu_at=? WHERE user_id=? AND menu_at IS NULL",
+                         (core.now().strftime(core.FMT), uid)).rowcount > 0
+
+
 async def _start(update, context):
+    """/start — сразу «👛 Hamyon» (в меню и кнопкой в сообщении): без выбора языка и кнопки номера."""
+    m = update.effective_message
+    uid = update.effective_user.id
+    lang = _lang(uid)
+    linked = await asyncio.to_thread(_user, uid)
+    await m.reply_text(T[lang]["hello"], reply_markup=_kb(lang) if linked else _hamyon_kb(lang))
+    await m.reply_text(T[lang]["wallet"], reply_markup=_open_btn(lang))
+    if linked:
+        await asyncio.to_thread(_menu_once, uid)
+
+
+async def _ask_lang(update, context):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     await update.message.reply_text("Tilni tanlang / Выберите язык", reply_markup=InlineKeyboardMarkup(
         [[InlineKeyboardButton("🇺🇿 O'zbekcha", callback_data="tl:uz"), InlineKeyboardButton("🇷🇺 Русский", callback_data="tl:ru")]]))
 
 
 async def _lang_cb(update, context):
-    from telegram import KeyboardButton, ReplyKeyboardMarkup
     q = update.callback_query
     lang = q.data.split(":")[1] if q.data.split(":")[1] in T else "uz"
     await q.answer()
-    uid = q.from_user.id
-    u = _user(uid)
-    if u:  # уже привязан — только сменить язык
-        with core.db() as c:
-            c.execute("UPDATE erp_test_users SET lang=? WHERE user_id=?", (lang, uid))
+    if await asyncio.to_thread(set_lang, q.from_user.id, lang):
         await q.message.reply_text("✅", reply_markup=_kb(lang))
-        return
-    context.user_data["lang"] = lang
-    await q.message.reply_text(T[lang]["hello"], parse_mode="HTML", reply_markup=ReplyKeyboardMarkup(
-        [[KeyboardButton(T[lang]["share"], request_contact=True)]], resize_keyboard=True, one_time_keyboard=True))
+    else:  # старая кнопка выбора языка у непривязанного — сразу «👛 Hamyon»
+        await _start(update, context)
 
 
 async def _contact(update, context):
+    """Номер из «👛 Hamyon» (Telegram сам шлёт карточку в чат): привязать по RADI ERP, карточку убрать, показать меню."""
+    import radiauth
     m = update.message
-    lang = context.user_data.get("lang") or _lang(m.from_user.id)
-    if not m.contact or m.contact.user_id != m.from_user.id:
-        await m.reply_text(T[lang]["own"])
+    uid = m.from_user.id
+    if m.contact.user_id != uid:  # чужая карточка
+        await _start(update, context)
         return
-    name = await asyncio.to_thread(bind, m.from_user.id, m.contact.phone_number, lang)
-    if name is None:
-        await m.reply_text(T[lang]["notfound"])
-        return
-    await m.reply_text(T[lang]["ok"].format(name=html.escape(name) or "—"), parse_mode="HTML", reply_markup=_kb(lang))
+    await asyncio.to_thread(radiauth.contact_seen, uid, m.contact.phone_number)
+    ok = await asyncio.to_thread(radiauth.register, uid, m.contact.phone_number)
+    try:
+        await m.delete()
+    except Exception as e:  # noqa: BLE001
+        logging.warning("RADI Hamyon: карточка с номером не удалилась: %s", e)
+    lang = _lang(uid)
+    if not ok:
+        await context.bot.send_message(uid, T[lang]["notfound"], reply_markup=_hamyon_kb(lang))
+    elif await asyncio.to_thread(_menu_once, uid):
+        with core.db() as c:
+            r = c.execute("SELECT s.name FROM erp_test_users u JOIN shop_clients s ON s.id=u.client_id WHERE u.user_id=?", (uid,)).fetchone()
+        name = html.escape((r["name"] if r else "") or "") or T[lang]["client"]
+        await context.bot.send_message(uid, T[lang]["ok"].format(name=name), parse_mode="HTML", reply_markup=_kb(lang))
+        await context.bot.send_message(uid, T[lang]["wallet"], reply_markup=_open_btn(lang))
 
 
 async def _text(update, context):
@@ -452,7 +487,7 @@ async def _text(update, context):
     t0 = time.perf_counter()
     u = await asyncio.to_thread(_user, uid)
     if not u:
-        await m.reply_text(T["uz"]["need"] + "\n" + T["ru"]["need"])
+        await _start(update, context)
         return
     lang = u["lang"] if u["lang"] in T else "uz"
     txt = (m.text or "").strip()
@@ -461,7 +496,7 @@ async def _text(update, context):
         if txt in (T["uz"][k], T["ru"][k]):
             fn = f
     if txt in (T["uz"]["lang"], T["ru"]["lang"]):
-        await _start(update, context)
+        await _ask_lang(update, context)
         return
     if not fn:
         await m.reply_text("👇", reply_markup=_kb(lang))
@@ -570,7 +605,7 @@ async def _setup(app):
     """Старую кнопку мини-приложения (от прежнего бота) — заменить на кабинет ERP; имя бота — «XUPING Bonus TEST»."""
     from telegram import MenuButtonWebApp, WebAppInfo
     try:
-        await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Kabinet", WebAppInfo(url=app_url())))
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Hamyon", WebAppInfo(url=app_url())))
     except Exception as e:  # noqa: BLE001
         logging.warning("ERP тест-бот: кнопка меню: %s", e)
     try:
@@ -652,9 +687,13 @@ TEST_BIRTH = "1999-01-10"  # у кого в ERP нет даты рождения
 
 
 def check_any(init_data: str):
-    """(uid, main): тестовый бот → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False).
+    """(uid, main): тестовый бот (подпись или «rd:<токен>» — «👛 Hamyon» RADI, radiauth.py) → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False).
     «cl:<токен>» — XUPING Bonus, открыт кнопкой «👛 Hamyon» нижнего меню (вход по номеру, clientauth.py)."""
     import clientauth
+    import radiauth
+    if str(init_data or "").startswith(radiauth.PREFIX):
+        uid = radiauth.session_user(init_data)
+        return (uid, False) if uid else (None, False)
     if str(init_data or "").startswith(clientauth.PREFIX):
         uid = clientauth.session_user(init_data)
         return (uid, True) if uid and trial_client(uid) else (None, False)
@@ -1016,6 +1055,16 @@ html.xp .toast{position:fixed;left:14px;right:14px;bottom:24px;z-index:30;paddin
  border:1px solid rgba(168,140,255,.3);color:#f5f3ff;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 html.xp .e{color:var(--sub)}
 html.xp .load .xl{font-size:22px;font-weight:700;letter-spacing:.32em;color:var(--acc);animation:pulse 1.4s ease-in-out infinite}
+.rh{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 24px 130px;
+ background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,0) 60%),radial-gradient(90% 50% at 0% 40%,#fff0f6 0%,rgba(255,240,246,0) 70%),#fbf6f8}
+.rh-ic{width:124px;height:124px;border-radius:38px;display:grid;place-items:center;font-size:56px;margin-bottom:28px;background:linear-gradient(160deg,#fff,#ffeaf3);
+ box-shadow:0 18px 44px rgba(226,104,156,.28),inset 0 0 0 1px rgba(239,127,176,.18)}.rh-ic svg{width:76px;height:76px}
+.rh-t{font-size:25px;font-weight:700;letter-spacing:-.02em;line-height:1.2;margin-bottom:10px}
+.rh-s{font-size:15.5px;line-height:1.45;color:#6e6e73;max-width:320px}.rh-s span{display:block;margin-top:8px;font-size:13.5px;color:var(--sub)}
+.rh-e{margin-top:18px;padding:10px 14px;border-radius:14px;background:rgba(226,60,90,.1);color:#c2264b;font-size:14px;line-height:1.4;max-width:320px}
+.rh-b{position:fixed;left:20px;right:20px;max-width:480px;margin:0 auto;bottom:calc(24px + env(safe-area-inset-bottom));height:56px;border:0;border-radius:18px;
+ background:linear-gradient(135deg,#f285b5,#e2689c);color:#fff;font-family:inherit;font-size:17px;font-weight:700;box-shadow:0 12px 28px rgba(226,104,156,.4)}
+.rh-b:disabled{opacity:.6}
 </style><script>if (/[?&]bot=main\b/.test(location.search)) { document.documentElement.classList.add("xp"); document.title = "XUPING"; }</script></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
 <script>
 const XP = document.documentElement.classList.contains("xp");
@@ -1083,7 +1132,46 @@ const WALLET = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs>
 <rect x="6" y="20" width="52" height="36" rx="9" fill="url(#xw2)"/><rect x="6" y="20" width="52" height="9" rx="4.5" fill="#fff" opacity=".12"/>
 <rect x="38" y="31" width="22" height="14" rx="7" fill="url(#xw1)"/><circle cx="45" cy="38" r="3" fill="#5b21b6"/></svg>`;
 const clTok = () => { try { return localStorage.getItem("xp_cl") || ""; } catch (e) { return ""; } };
-const tgInit = () => (tg && tg.initData) || (clTok() ? "cl:" + clTok() : "");
+// RADI Hamyon: свой вход по номеру (radiauth.py) — свой токен «rd:…» в памяти телефона и облаке Telegram; к XUPING не относится
+const RDK = "rd_cl", RD_WALLET = WALLET.replace(/xw1/g, "rw1").replace(/xw2/g, "rw2").replace("#8b5cf6", "#f59ac2").replace(/#5b21b6/g, "#d9558d");
+let rdForce = false;  // подпись Telegram устарела — берём токен
+const rdTok = {get() { try { return localStorage.getItem(RDK) || ""; } catch (e) { return ""; } },
+  set(v) { try { localStorage.setItem(RDK, v); } catch (e) {} try { tg.CloudStorage.setItem(RDK, v); } catch (e) {} },
+  del() { try { localStorage.removeItem(RDK); } catch (e) {} try { tg.CloudStorage.removeItem(RDK); } catch (e) {} }};
+const rdCloud = () => new Promise(ok => { try { const h = setTimeout(() => ok(""), 1500);
+  tg.CloudStorage.getItem(RDK, (e, v) => { clearTimeout(h); ok(e ? "" : v || ""); }); } catch (e) { ok(""); } });
+const rdInit = () => { const s = (tg && tg.initData) || "", k = rdTok.get(); return s && !(rdForce && k) ? s : k ? "rd:" + k : ""; };
+function rdScreen(html) { let el = document.getElementById("rh"); if (!el) { el = document.createElement("div"); el.id = "rh"; document.body.appendChild(el); } el.innerHTML = `<div class="rh">${html}</div>`; return el; }
+function rdPhone(msg) {
+  rdScreen(`<div class="rh-ic">${RD_WALLET}</div><div class="rh-t">Telefon raqamingizni yuboring</div>
+    <div class="rh-s">Hamyon ochilishi uchun raqamingizni bir marta yuboring<span>Отправьте номер один раз — и кошелёк откроется</span></div>
+    ${msg ? `<div class="rh-e">${msg}</div>` : ""}<button class="rh-b" id="rh-b">Yuborish · Отправить</button>`);
+  const b = document.getElementById("rh-b");
+  b.onclick = () => {
+    const old = () => rdPhone("Telegram'ni yangilang yoki chapdagi «Hamyon» tugmasini bosing<br>Обновите Telegram или нажмите «Hamyon» слева");
+    b.disabled = true;
+    try { tg.requestContact((shared, res) => { if (!shared) { b.disabled = false; return; } const x = res && res.response; x ? rdLogin(x) : old(); }); }
+    catch (e) { old(); }
+  };
+}
+async function rdLogin(response) {
+  for (let i = 0; i < 4; i++) {
+    let j;
+    try { j = await (await fetch("/api/erptest/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({response})})).json(); }
+    catch (e) { return rdPhone("Internet yo'q · Нет интернета"); }
+    if (j.ok) { rdTok.set(j.token); rdForce = true; return boot(); }
+    if (j.why === "not_client") return rdDenied();
+    if (j.why !== "sign") break;
+    await new Promise(ok => setTimeout(ok, 1200));  // бот ещё не получил карточку с номером — подождать
+  }
+  rdPhone("Qaytadan urinib ko'ring · Попробуйте ещё раз");
+}
+function rdDenied() {  // номера нет у компании RADI — кабинет закрывается
+  rdScreen(`<div class="rh-ic">🔒</div><div class="rh-t">Hamyon faqat RADI mijozlari uchun</div>
+    <div class="rh-s">Bu raqam mijozlar bazamizda topilmadi<span>Только для клиентов RADI — этот номер не найден в базе</span></div>`);
+  setTimeout(() => { try { tg.close(); } catch (e) {} }, 4000);
+}
+const tgInit = () => !XP ? rdInit() : (tg && tg.initData) || (clTok() ? "cl:" + clTok() : "");
 const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tgInit()}, body))});
 let D = null, lang = "uz", timer = null, t0 = performance.now(), loadMs = 0;
 function slider(t) {
@@ -1282,11 +1370,19 @@ function render() {
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
   if (document.getElementById("trk")) bindSlider();
 }
-(async () => {
-  try { const r = await post("/api/erptest/me", {}); D = await r.json();
+async function boot() {
+  try {
+    if (!XP && !tgInit()) { const v = await rdCloud(); if (v) rdTok.set(v); else return rdPhone(); }  // «👛 Hamyon» из меню, первый раз
+    let r = await post("/api/erptest/me", {});
+    if (!XP && r.status === 403 && tg && tg.initData && !rdForce && rdTok.get()) { rdForce = true; r = await post("/api/erptest/me", {}); }
+    D = await r.json();
+    if (!XP && (r.status === 403 || (r.ok && !D.linked))) { if (r.status === 403) rdTok.del(); return rdPhone(); }  // не привязан / вход устарел
     if (!r.ok && !(tg && tg.initData) && clTok()) { try { localStorage.removeItem("xp_cl"); } catch (e) {} location.replace("/"); return; }  // вход устарел — заново по номеру
     if (!r.ok) throw 0; }
-  catch (e) { document.getElementById("app").innerHTML = `<div class="e">${L.uz.err}<br><br>${L.ru.err}</div>`; return; }
+  catch (e) { document.getElementById("app").innerHTML = `<div class="e">${XP ? `${L.uz.err}<br><br>${L.ru.err}` : "Internet yo'q. Qaytadan oching<br><br>Нет связи. Откройте ещё раз"}</div>`;
+    if (document.getElementById("rh")) document.getElementById("rh").remove(); return; }
+  if (document.getElementById("rh")) document.getElementById("rh").remove();
   loadMs = Math.round(performance.now() - t0); lang = D.lang in L ? D.lang : "uz"; document.documentElement.lang = lang; render();
-})();
+}
+boot();
 </script></body></html>"""
