@@ -465,6 +465,15 @@ def api_msgr_admin(uid, data):
     if my_number is not None:
         num = my_number
     num_cfg = None
+    try:  # список чатов номеров с сервера (раз в 10 мин; открытый номер — первый раз дожидаемся)
+        if num:
+            msgr.refresh_dialogs(num, first_wait=True)
+        else:
+            for x in tgnumbers.numbers():
+                if x.get("ready"):
+                    msgr.refresh_dialogs(x["id"])
+    except Exception as e:  # noqa: BLE001
+        print("msgr dialogs", e, flush=True)
     if num:
         cfg = msgr.num_settings(num)
         num_cfg = dict(cfg, id=num, managers=[{"uid": u, "name": core.name(u)} for u in msgr.num_managers(num)])

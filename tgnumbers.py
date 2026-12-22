@@ -19,7 +19,9 @@ import os
 import threading
 import time
 
+import config
 import core
+from zoneinfo import ZoneInfo
 
 API_ID = int(os.getenv("TG_API_ID", "0") or 0)
 API_HASH = os.getenv("TG_API_HASH", "").strip()
@@ -219,6 +221,39 @@ def _session(nid: int):
     with core.db() as c:
         r = c.execute("SELECT * FROM msgr_numbers WHERE id=? AND status='ready'", (nid,)).fetchone()
     return (_dec(r["session_enc"]), _dec(r["password_enc"] or "")) if r else (None, None)
+
+
+# ---------- список чатов рабочего аккаунта (для кабинета RADI Chat) ----------
+
+def dialogs(nid: int, limit: int = 1000) -> list:
+    """Все чаты аккаунта номера (через серверную сессию): личные (без ботов) и группы / каналы.
+    peer — как в приложении: человек — его id, группа / канал — минус id. Не читает и не меняет сообщения."""
+    session, _pw = _session(nid)
+    if not session:
+        return []
+
+    async def go():
+        cl = _client(session)
+        await cl.connect()
+        out = []
+        try:
+            async for d in cl.iter_dialogs(limit=limit):
+                e = d.entity
+                if d.is_user:
+                    if getattr(e, "bot", False) or getattr(e, "is_self", False) or getattr(e, "deleted", False) or e.id == 777000:
+                        continue
+                    name = " ".join(x for x in (getattr(e, "first_name", "") or "", getattr(e, "last_name", "") or "") if x).strip()
+                    out.append({"peer": e.id, "title": name or getattr(e, "phone", "") or str(e.id),
+                                "username": getattr(e, "username", "") or "", "kind": "user"})
+                else:
+                    out.append({"peer": -e.id, "title": getattr(e, "title", "") or str(e.id), "username": "",
+                                "kind": "channel" if d.is_channel and not d.is_group else "group"})
+                out[-1]["last"] = d.date.astimezone(ZoneInfo(config.TIMEZONE)).strftime(core.FMT) if d.date else ""
+        finally:
+            await cl.disconnect()
+        return out
+
+    return _run(go(), timeout=120)
 
 
 # ---------- вход телефона по ключу ----------

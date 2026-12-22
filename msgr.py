@@ -11,6 +11,7 @@
 import hashlib
 import json
 import secrets
+import threading
 import time
 from datetime import timedelta
 
@@ -60,6 +61,8 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_links(tg_id INTEGER PRIMARY KEY, billz_id TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_kv(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS msgr_hidden(peer INTEGER PRIMARY KEY, at TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_dialogs(number_id INTEGER, peer INTEGER, title TEXT, username TEXT, kind TEXT,
+                last TEXT, PRIMARY KEY(number_id, peer));
             CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_assign(peer INTEGER PRIMARY KEY, staff_uid INTEGER, at TEXT, how TEXT);
             CREATE TABLE IF NOT EXISTS msgr_groups(peer INTEGER PRIMARY KEY, title TEXT, kind TEXT, seen TEXT);
@@ -514,15 +517,9 @@ def num_managers(nid: int) -> list:
 
 def num_stats() -> dict:
     """Для списка номеров: сколько менеджеров и чатов у каждого."""
-    conns = _conn_numbers()
-    chats = {}
     with core.db() as c:
-        for r in c.execute("SELECT conn_id, COUNT(DISTINCT chat_id) AS n FROM biz_messages GROUP BY conn_id"):
-            nid = conns.get(r["conn_id"])
-            if nid:
-                chats[nid] = chats.get(nid, 0) + r["n"]
         ids = [r["id"] for r in c.execute("SELECT id FROM msgr_numbers")]
-    return {str(n): {"managers": len(num_managers(n)), "chats": chats.get(n, 0)} for n in ids}
+    return {str(n): {"managers": len(num_managers(n)), "chats": len(number_peers(n))} for n in ids}
 
 
 def chat_funnels(staff_uid: int) -> dict:
@@ -958,6 +955,7 @@ def assignments_for(dev: dict) -> dict:
     others = [r["peer"] for r in rows if r["staff_uid"] != me and r["peer"] not in hidden]
     mode, unassigned, see, contacts = s["assign_mode"], s["unassigned_visible"], sp["see_others"], sp["contacts_mode"]
     if see == 2 and me:
+        refresh_dialogs((dev or {}).get("number_id"), first_wait=True)
         # «Новый менеджер»: все чаты номера — его (и те, что были до него), писать можно везде; скрытые — не видны.
         # Для приложения это обычный режим «мои чаты», поэтому работает и в уже установленных версиях.
         own = set(number_peers((dev or {}).get("number_id")))
@@ -1024,11 +1022,51 @@ def number_peers(nid) -> list:
             conns = [k for k, v in _conn_numbers().items() if v == nid]
             ph = ",".join("?" * len(conns))
             rows = c.execute(f"SELECT DISTINCT chat_id AS p FROM biz_messages WHERE conn_id IN ({ph})", conns).fetchall() if conns else []
-            groups = c.execute("SELECT peer AS p FROM msgr_groups WHERE number_id=?", (nid,)).fetchall()
+            groups = c.execute("SELECT peer AS p FROM msgr_groups WHERE number_id=? UNION "
+                               "SELECT peer AS p FROM msgr_dialogs WHERE number_id=?", (nid, nid)).fetchall()
         else:
             rows = c.execute("SELECT DISTINCT chat_id AS p FROM biz_messages").fetchall()
-            groups = c.execute("SELECT peer AS p FROM msgr_groups").fetchall()
-    return [r["p"] for r in rows if r["p"]] + [r["p"] for r in groups if r["p"]]
+            groups = c.execute("SELECT peer AS p FROM msgr_groups UNION SELECT peer AS p FROM msgr_dialogs").fetchall()
+    return list(dict.fromkeys([r["p"] for r in rows if r["p"]] + [r["p"] for r in groups if r["p"]]))
+
+
+_dlg_busy = set()
+
+
+def refresh_dialogs(nid, force: bool = False, wait: bool = False, first_wait: bool = False) -> None:
+    """Список чатов рабочего аккаунта (с сервера, через сессию номера) — раз в 10 мин, в фоне.
+    Нужен, чтобы в кабинете были все чаты номера, даже если бизнес-бот к аккаунту не подключён."""
+    nid = int(nid or 0)
+    if not nid or nid in _dlg_busy:
+        return
+    key = f"dialogs_at:{nid}"
+    with core.db() as c:
+        r = c.execute("SELECT value FROM msgr_kv WHERE key=?", (key,)).fetchone()
+    if not force and r and time.time() - float(r["value"] or 0) < 600:
+        return
+    _dlg_busy.add(nid)
+
+    def go():
+        try:
+            import tgnumbers
+            with core.db() as c:  # отметка — до запроса: при ошибке не повторять каждый раз
+                c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES(?, ?)", (key, str(time.time())))
+            items = tgnumbers.dialogs(nid)
+            with core.db() as c:
+                if items:
+                    c.execute("DELETE FROM msgr_dialogs WHERE number_id=?", (nid,))
+                    c.executemany("INSERT OR REPLACE INTO msgr_dialogs(number_id, peer, title, username, kind, last) "
+                                  "VALUES(?, ?, ?, ?, ?, ?)",
+                                  [(nid, d["peer"], d["title"][:120], d["username"][:64], d["kind"], d["last"]) for d in items])
+        except Exception as e:  # noqa: BLE001
+            print("msgr.refresh_dialogs", nid, e, flush=True)
+        finally:
+            _dlg_busy.discard(nid)
+
+    if wait or (first_wait and not r):  # первый раз — дождаться, чтобы список сразу был полный
+        go()
+    else:
+        threading.Thread(target=go, daemon=True).start()
 
 
 def _on_shift(uid: int) -> bool:
@@ -1098,6 +1136,13 @@ def chats_admin(q: str = "", limit: int = 300, number_id: int = 0) -> list:
                              conns).fetchall()
             groups = c.execute("SELECT peer, title, kind, seen FROM msgr_groups WHERE number_id=? ORDER BY title",
                                (number_id,)).fetchall()
+            dlg = c.execute("SELECT peer, title, username, kind, last FROM msgr_dialogs WHERE number_id=?", (number_id,)).fetchall()
+            known = {r["chat_id"] for r in rows} | {g["peer"] for g in groups}
+            groups = list(groups) + [{"peer": d["peer"], "title": d["title"], "kind": d["kind"], "seen": d["last"]}
+                                     for d in dlg if d["peer"] < 0 and d["peer"] not in known]
+            extra = [{"chat_id": d["peer"], "name": d["title"], "un": d["username"], "last": d["last"]}
+                     for d in dlg if d["peer"] > 0 and d["peer"] not in known]
+            rows = sorted(list(rows) + extra, key=lambda x: x["last"] or "", reverse=True)
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
     hidden = hidden_peers()
     out = []
