@@ -70,7 +70,11 @@
   в **RADI ERP** (`config.CLIENT_ACCESS="erp"`, `core.erp_client`, `core.client_allowed`; уже пущенные с `billz_id` — входят;
   `"billz"` — старый режим через BILLZ). Секретная ссылка `/invite` (бот сотрудников)
   тоже пускает (`core.client_invite_code`, `mark_invited`). Мини-приложение без доступа — 403.
-- **Регистрация:** язык → номер → имя и дата рождения из RADI ERP (`after_phone`, `core.erp_client`; при `CLIENT_BILLZ` — `erp.find_client`) → если нет — спросить.
+- **Регистрация — через «👛 Hamyon»** (решение владельца, без шагов в чате): /start нового человека (`client_invite_gate` → `hamyon_start`)
+  — приветствие + «👛 Hamyon» (меню и inline). Языка в начале нет (узбекский; «🌐 Til» / кабинет), кнопки «Raqamni yuborish» нет.
+  Мини-приложение: `/api/me` → `need_phone` → номер (`requestContact`) → `clientauth.register`: номер есть в RADI ERP — имя, дата
+  рождения оттуда, step=done, кабинет; нет — экран «🔒 Hamyon faqat XUPING mijozlari uchun» (`clDenied`) и закрытие. Номер, пришедший
+  в чат, — `hamyon_contact` (регистрация, карточка удаляется, меню). Старые шаги имя / дата рождения — только для старых клиентов.
 - **Меню** (`client_keyboard`): «👛 Hamyon» (кабинет, web_app), Мой менеджер, Язык, Выход. Синяя кнопка слева — «Hamyon» (Menu Button).
   После меню (`client_menu`) — сообщение «👛 Hamyoningiz…» с inline-кнопкой «👛 Hamyonni ochish» (передаёт initData, номер не нужен).
   Кнопки нижнего меню с мини-приложением (web_app) **не передают initData** — поэтому вход по номеру (`clientauth.py`): кабинет

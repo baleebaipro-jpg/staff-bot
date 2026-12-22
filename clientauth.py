@@ -41,6 +41,27 @@ def contact_seen(uid: int, phone: str) -> None:
                   (int(uid), _digits(phone), time.time()))
 
 
+def register(uid: int, phone: str, first_name: str = "", username: str = "") -> bool:
+    """Регистрация через «👛 Hamyon» (без шагов в чате): номер есть в RADI ERP — имя и дата рождения оттуда, сразу «done».
+    Уже зарегистрированный — True. Сотрудник / руководитель / пущенный по /invite — тоже пускаем (имя из Telegram).
+    Номера в RADI ERP нет — False (в базу не пишем)."""
+    cl = core.get_client(uid) or {}
+    if cl.get("step") == "done" and cl.get("phone") and core.client_allowed(uid):
+        return True
+    found = core.erp_client(phone) if _digits(phone) else None
+    special = core.employee(uid) or core.is_admin(uid) or uid in (core.flag_json("client_invited") or [])
+    if not found and not special:
+        return False
+    core.save_client(uid, phone=phone, first_name=first_name or cl.get("first_name") or "", username=username or "")
+    upd = {"lang": cl.get("lang") or "uz", "step": "done"}  # язык по умолчанию — узбекский (сменить: «🌐 Til» / кабинет)
+    if found and (found.get("name") or "").strip():
+        parts = found["name"].split()
+        upd.update(first_name=parts[0], last_name=" ".join(parts[1:]) or None,
+                   birth_date=found.get("birth") or cl.get("birth_date"))
+    core.update_client(uid, **upd)
+    return True
+
+
 def _signed(pairs: dict, received: str) -> bool:
     token = getattr(config, "CLIENT_BOT_TOKEN", "") or ""
     if not token or not received:
@@ -70,8 +91,7 @@ def login(response: str):
         ok = bool(r and tail and r["phone"].endswith(tail) and time.time() - r["at"] < SEEN_SECONDS)
     if not ok:
         return None, "sign"
-    cl = core.get_client(uid) or {}
-    if cl.get("step") != "done" or not core.client_allowed(uid):
+    if not register(uid, contact.get("phone_number") or "", contact.get("first_name") or ""):
         return None, "not_client"
     token = secrets.token_urlsafe(32)
     now = core.now().strftime(core.FMT)

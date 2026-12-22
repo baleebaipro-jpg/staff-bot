@@ -111,6 +111,8 @@ def need_user(admin=False, staff=False):
                 return jsonify(error="Только для руководителя."), 403
             if staff and not (core.employee(uid) or core.is_admin(uid)):
                 return jsonify(error="Только для сотрудников."), 403
+            if g.via == "client" and not core.client_allowed(uid) and request.path == "/api/me":
+                return jsonify(need_phone=True)  # новый человек: «👛 Hamyon» попросит номер и проверит в RADI ERP
             if g.via == "client" and not core.client_allowed(uid):  # закрытый клиентский бот
                 return jsonify(error="🔒 Faqat XUPING mijozlari uchun · Только для клиентов XUPING"), 403
             if request.path.startswith("/api/shop"):  # ERP: только компания, где у сотрудника есть доступ
@@ -842,6 +844,8 @@ def api_app_sections(uid, data):
 @app.post("/api/me")
 @need_user()
 def api_me(uid, data):
+    if g.via == "client" and (core.get_client(uid) or {}).get("step") != "done":  # ещё не зарегистрирован — номер в «👛 Hamyon»
+        return jsonify(need_phone=True)
     staff_view = g.via == "staff"  # из бота клиентов — всегда кабинет клиента, даже у сотрудника
     res = {"is_admin": staff_view and core.is_admin(uid), "is_employee": staff_view and bool(core.employee(uid)),
            "branding": core.flag_json("branding") or {},
@@ -4356,7 +4360,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 .clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 120px}
 .clph-ic{width:120px;height:120px;border-radius:36px;display:flex;align-items:center;justify-content:center;margin-bottom:26px;
  background:radial-gradient(circle at 30% 25%,rgba(139,92,246,.35),rgba(20,14,40,.9));box-shadow:0 0 60px rgba(139,92,246,.45),inset 0 0 0 1px rgba(255,255,255,.08)}
-.clph-ic svg{width:72px;height:72px}
+.clph-ic svg{width:72px;height:72px}.clph-ic{font-size:56px}
 .clph-t{font-size:24px;font-weight:800;margin-bottom:10px}
 .clph-s{font-size:15px;opacity:.75;line-height:1.45}.clph-s span{display:block;margin-top:6px;font-size:13px;opacity:.8}
 .clph-e{margin-top:16px;color:#ffb4b4;font-size:14px}
@@ -5365,11 +5369,19 @@ function clPhoneScreen(msg) {
       fetch("/api/cl_login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({response: resp})})
         .then(r => r.json()).then(j => {
           if (j.ok) { clTok.set(j.token); el.remove(); $("loading").classList.remove("hidden"); load(true); setInterval(bgLoad, 30000); }
-          else clPhoneScreen(j.why === "not_client" ? "🔒 Avval botda ro'yxatdan o'ting · Сначала зарегистрируйтесь в боте"
-                             : "Qaytadan urinib ko'ring · Попробуйте ещё раз");
+          else if (j.why === "not_client") clDenied();
+          else clPhoneScreen("Qaytadan urinib ko'ring · Попробуйте ещё раз");
         }).catch(() => clPhoneScreen("Internet yo'q · Нет интернета"));
     });
   };
+}
+
+function clDenied() {  // номера нет в RADI ERP — «только для клиентов XUPING», мини-приложение закрывается
+  hideSplash(); $("loading").classList.add("hidden");
+  let el = document.getElementById("clph"); if (!el) { el = document.createElement("div"); el.id = "clph"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="clph"><div class="clph-ic">🔒</div><div class="clph-t">Hamyon faqat XUPING mijozlari uchun</div>
+    <div class="clph-s">Bu raqam mijozlar bazamizda topilmadi<br><span>Только для клиентов XUPING — этот номер не найден в базе</span></div></div>`;
+  setTimeout(() => { try { tg.close(); } catch (e) {} }, 4000);
 }
 
 async function apiNet(path, body = {}, co = 0) {
@@ -7840,6 +7852,7 @@ function teamFastStart() {
 async function load(fresh = false, cached = null) {
   try {
     const d = cached || await api("/api/me", fresh ? {fresh: true} : {});
+    if (d && d.need_phone && !IS_APP) { hideSplash(); return clPhoneScreen(); }  // XUPING Bonus: новый клиент — номер, проверка в RADI ERP
     data = d; if (!cached) teamFresh = true;  // teamFresh — данные с сервера в этом запуске (для отметки прихода)
     if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
