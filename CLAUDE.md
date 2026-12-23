@@ -93,7 +93,10 @@
   в канале, — `subs.sync_loop` (один раз на канал, только повышение). Админы канала (creator / administrator) — не подписчики, статус
   им не меняется. `/subs` в боте сотрудников — состояние.
 - **«🥈 Стать Silver»:** `config.SILVER_UPGRADE_URL`, `SILVER_UPGRADE_SOON=True` (кнопка видна, «Tez orada ⏳»);
-  `_silver_offer_for`, `silver_offer`; мини-приложение — блок `#cl-silver`. Подписка Silver / Gold — задание `docs/SUBSCRIPTION.md`.
+  `_silver_offer_for`, `silver_offer`; мини-приложение — блок `#cl-silver`. **Выключатель «🥈 Повышение до Silver»** у каждого клиента
+  (R-Kassa → карточка клиента, компания XUPING, `#rk-silver`; кабинет → Клиенты → карточка, `#cc-silver`): `shop_clients.silver_offer`,
+  `erp_clients.set_silver` / `silver_offer`; включили — в кабинете клиента вместо «Tez orada» кнопка в бот подписки и сообщение
+  `silver_open` в XUPING Hamyon (через `xp_bot_uid`); выключили — тихо снова «Tez orada». Подписка Silver / Gold — задание `docs/SUBSCRIPTION.md`.
 - **Закрытый канал:** `config.CLIENT_CHANNEL_ID`; `channel_link` — личная одноразовая ссылка-заявка (24 ч, только с покупкой),
   `channel_join_request` — одобряет только владельца ссылки; «Открыть канал» — `core.channel_open_url`.
   Кнопка под постом: `t.me/<бот>?start=channel`.

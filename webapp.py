@@ -857,6 +857,26 @@ def api_app_sections(uid, data):
     return jsonify(ok=True, msg=msg, titles=APP_SECTIONS, **app_sections())
 
 
+def _silver_open(uid) -> bool:
+    """Клиенту открыт переход на Silver (выключатель «🥈 Повышение до Silver» в карточке R-Kassa / кабинета)."""
+    try:
+        import erp_clients
+        x = erp_testbot_xp_client(uid)
+        return erp_clients.silver_offer(x) if x else False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def erp_testbot_xp_client(uid):
+    """id клиента RADI ERP по боту XUPING Bonus (привязка bot_uid или номер)."""
+    with core.db() as c:
+        r = c.execute("SELECT phone FROM clients WHERE user_id=?", (int(uid),)).fetchone()
+        sc = shop.by_phone(c, r["phone"], "id") if r and shop._tail(r["phone"] or "") else None
+        if not sc:
+            sc = c.execute("SELECT id FROM shop_clients WHERE bot_uid=?", (int(uid),)).fetchone()
+    return sc["id"] if sc else None
+
+
 @app.post("/api/me")
 @need_user()
 def api_me(uid, data):
@@ -914,7 +934,7 @@ def api_me(uid, data):
                          "channel": i18n.t(i18n.lang_of(cl.get("lang")), "btn_channel") if _channel_on() else "",
                          # «🥈 Стать Silver» — клиентам Bronza: ссылка на бот подписки
                          "upgrade": (getattr(config, "SILVER_UPGRADE_URL", "") or "") if tier == "bronza" else "",
-                         "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False)),
+                         "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False)) and not _silver_open(uid),
                          "receipts": receipts.count_for_client(uid),
                          "staff": bool(core.employee(uid) or core.is_admin(uid))}  # сотрудник — «📦 Квитанции о доставке»
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
@@ -1516,6 +1536,9 @@ def api_shop_clients(uid, data):
         return jsonify(ok=ok, msg=msg)
     if a == "delete":
         ok, msg = ec.delete_client(uid, int(data.get("id") or 0))
+        return jsonify(ok=ok, msg=msg)
+    if a == "silver":  # XUPING: «🥈 Повышение до Silver» вкл / выкл
+        ok, msg = ec.set_silver(uid, int(data.get("id") or 0), bool(data.get("on")))
         return jsonify(ok=ok, msg=msg)
     if a == "trial":  # XUPING Bonus «пробно из ERP» — только владелец
         ok, msg = ec.set_trial(uid, int(data.get("id") or 0), bool(data.get("on")))
@@ -2289,6 +2312,9 @@ def api_import_undo(uid, data):
 def api_client_card(uid, data):
     """Карточка клиента: профиль, заметки и покупки из RADI Kassa."""
     import erp_clients as ec
+    if data.get("action") == "silver":  # «🥈 Повышение до Silver» — то же, что в карточке R-Kassa
+        ok, msg = ec.set_silver(uid, int(data.get("id") or 0), bool(data.get("on")))
+        return jsonify(ok=ok, msg=msg)
     if data.get("action") == "note_add":  # новая заметка — в RADI Kassa, с датой и автором
         with core.db() as c:
             cid = shop._client_id(c, data.get("phone") or "", data.get("name") or "")
@@ -3415,6 +3441,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     background: #fff; transition: .2s; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
   .sw input:checked + span { background: linear-gradient(135deg, #34d399, #10b981); }
   .sw input:checked + span::before { transform: translateX(20px); }
+  .cc-silv { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(192,192,210,.10); font-weight: 600; }
+  .cc-silv > span { flex: 1; min-width: 0; }
+  .cc-silv small { display: block; font-size: 11.5px; font-weight: 400; margin-top: 2px; }
   .sw-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
   .sw-row:first-child { border-top: none; }
   .f-lbl { font-size: 12.5px; color: var(--hint); margin: 10px 0 5px; }
@@ -4393,15 +4422,23 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   @keyframes erpPopBack { from { transform: translate3d(-22%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
   #view-shop { overflow-x: clip; }
 /* XUPING Bonus «👛 Hamyon»: экран «Telefon raqamingizni yuboring» (вход по номеру) */
-.clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 120px}
+.clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 40px}
 .clph-ic{width:120px;height:120px;border-radius:36px;display:flex;align-items:center;justify-content:center;margin-bottom:26px;
  background:radial-gradient(circle at 30% 25%,rgba(139,92,246,.35),rgba(20,14,40,.9));box-shadow:0 0 60px rgba(139,92,246,.45),inset 0 0 0 1px rgba(255,255,255,.08)}
 .clph-ic svg{width:72px;height:72px}.clph-ic{font-size:56px}
 .clph-t{font-size:24px;font-weight:800;margin-bottom:10px}
 .clph-s{font-size:15px;opacity:.75;line-height:1.45}.clph-s span{display:block;margin-top:6px;font-size:13px;opacity:.8}
 .clph-e{margin-top:16px;color:#ffb4b4;font-size:14px}
-.clph-b{position:fixed;left:20px;right:20px;bottom:calc(24px + env(safe-area-inset-bottom));height:56px;border:0;border-radius:18px;
- background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;font-size:17px;font-weight:800;box-shadow:0 10px 30px rgba(109,40,217,.45)}
+.clph-b{position:relative;overflow:hidden;width:100%;max-width:340px;margin-top:30px;height:58px;border:0;border-radius:18px;
+ background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;font-size:17px;font-weight:800;box-shadow:0 10px 30px rgba(109,40,217,.45);
+ animation:clphPulse 1.8s ease-in-out infinite}
+.clph-b::after{content:"";position:absolute;top:0;bottom:0;left:-60%;width:45%;transform:skewX(-20deg);
+ background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);animation:clphShine 2.6s ease-in-out infinite}
+.clph-hand{font-size:34px;margin-top:10px;animation:clphHand 1.1s ease-in-out infinite;filter:drop-shadow(0 4px 10px rgba(139,92,246,.6))}
+@keyframes clphPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(139,92,246,.55),0 10px 30px rgba(109,40,217,.45)}
+ 50%{transform:scale(1.03);box-shadow:0 0 0 14px rgba(139,92,246,0),0 10px 30px rgba(109,40,217,.45)}}
+@keyframes clphShine{0%,55%{left:-60%}100%{left:130%}}
+@keyframes clphHand{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 </style>
 </head>
 <body>
@@ -5395,7 +5432,7 @@ function clPhoneScreen(msg) {
     <div class="clph-t">Telefon raqamingizni yuboring</div>
     <div class="clph-s">Hamyon ochilishi uchun raqamingizni bir marta yuboring<br><span>Отправьте номер один раз — и кошелёк откроется</span></div>
     ${msg ? `<div class="clph-e">${msg}</div>` : ""}
-    <button class="clph-b" id="clph-b">Yuborish · Отправить</button></div>`;
+    <button class="clph-b" id="clph-b">📲 Yuborish · Отправить</button><div class="clph-hand">👆</div></div>`;
   $("clph-b").onclick = () => {
     if (!tg.requestContact) return clPhoneScreen("Telegram'ni yangilang · Обновите Telegram");
     tg.requestContact((shared, res) => {
@@ -8426,6 +8463,7 @@ function renderCard() {
           ${(k.group_names || []).map(g => `<span class="badge">👥 ${esc(g)}</span>`).join("")}${(k.tag_names || []).map(g => `<span class="badge">🏷 ${esc(g)}</span>`).join("")}</div></div></div>
       <div id="cc-tier" style="margin:12px 0 0;padding:11px 14px;border-radius:12px;background:var(--card2);font-weight:700">${esc(tiers[c.tier] || c.tier)}
         <div class="hint" style="font-size:12px;font-weight:400;margin-top:2px">Статус — только по подписке (каналы Silver / Gold)</div></div>
+      ${c.rk_client ? `<div class="cc-silv"><span>🥈 Повышение до Silver<small class="hint">клиент получит сообщение и кнопку в бот подписки</small></span><label class="sw"><input type="checkbox" id="cc-silver" ${c.rk_client.silver_offer ? "checked" : ""}><span></span></label></div>` : ""}
       <div class="hint" style="font-size:12.5px;margin:10px 0 4px">👤 Личный менеджер — клиент видит его в боте (Silver и Gold)</div>
       <select id="cc-manager"><option value="0">— не назначен —</option>${(c.managers || []).map(e => `<option value="${e.id}" ${e.id === c.manager ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></div>
     ${data.invest_cfg ? invPersonCard(c.invest, c.bot_id, "client", !c.bot_id) : ""}
@@ -8437,6 +8475,8 @@ function renderCard() {
     <div class="card"><div class="head"><b style="font-size:18px">🛍 Покупки (RADI Kassa)</b><span class="hint" style="font-size:12.5px">${(c.rk_sales || []).length} шт.</span></div>
       ${(c.rk_sales || []).length ? c.rk_sales.map(x => `<div class="sale"><div class="inv-top"><b style="${x.status !== "ok" ? "color:var(--red)" : ""}">🛍 ${esc(x.date)} ${esc(x.time)}</b><b>${m(x.amount)}</b></div>
         <div class="pmeta"><span>№${x.id}</span>${x.status !== "ok" ? `<span>${esc(x.status)}</span>` : ""}${x.debt ? `<span style="color:var(--red)">в долг ${m(x.debt)}</span>` : ""}</div></div>`).join("") : `<div class="empty">Покупок в RADI Kassa пока нет</div>`}</div>`;
+  if ($("cc-silver")) $("cc-silver").onchange = e => api("/api/client_card", {action: "silver", id: c.rk_client.id, on: e.target.checked})
+    .then(r => { toast(r.msg); if (r.ok) c.rk_client.silver_offer = e.target.checked; else e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   $("cc-manager").onchange = e => action("/api/client_manager", {user_id: c.bot_id || 0, store_id: c.store_id || "", manager: +e.target.value});
   $("cc-note-save").onclick = () => api("/api/client_card", {action: "note_add", phone: c.phone, name: c.name, text: $("cc-note").value})
     .then(r => { toast(r.msg); if (r.ok) loadCard(); }).catch(e => toast(e.message));
@@ -10726,7 +10766,8 @@ async function shopClient() {
   if (cliTab === "dash") body = `<div class="cc-two">
       <div class="card cc-box"><b>Статус и менеджер</b><div class="cc-pills">
         <button class="cc-pill tier-${c.tier.key}" id="cc-tier" disabled title="Статус меняется сам — по подписке на каналы Silver / Gold">${c.tier.emoji} ${esc(c.tier.title)}</button>
-        <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div></div>
+        <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div>
+        ${owner && shopS.company === 1 ? `<div class="cc-silv"><span>🥈 Повышение до Silver<small class="hint">клиент получит сообщение и кнопку в бот подписки</small></span><label class="sw"><input type="checkbox" id="rk-silver" ${c.silver_offer ? "checked" : ""}><span></span></label></div>` : ""}</div>
       <div class="card cc-box"><b>Метки</b><div class="cc-pills">${(c.tags || []).map(t => `<span class="cc-pill off">${esc(t)}</span>`).join("") || '<span class="hint">нет</span>'}</div></div></div>
     <div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
@@ -10831,6 +10872,8 @@ async function shopClient() {
     cpost({action: "delete", id: c.id}).then(r => { toast(r.msg); if (r.ok) { shopSub = shopSubPrev || "clients"; shopSubPrev = null; renderShop(); } }).catch(e => toast(e.message)));
   if ($("cn-add")) $("cn-add").onclick = () => { const t = $("cn-text").value.trim(); if (!t) return toast("Напишите заметку");
     cpost({action: "note_add", id: c.id, text: t}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); };
+  if ($("rk-silver")) $("rk-silver").onchange = e => cpost({action: "silver", id: c.id, on: e.target.checked})
+    .then(r => { toast(r.msg); if (r.ok) c.silver_offer = e.target.checked; else e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   if ($("cc-trial")) $("cc-trial").onchange = e => cpost({action: "trial", id: c.id, on: e.target.checked})
     .then(r => { toast(r.msg); if (!r.ok) e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   document.querySelectorAll("[data-cns]").forEach(b => b.onclick = () => {  // заметка продажи → открыть эту продажу в «Истории»
