@@ -307,6 +307,33 @@ def srp_check(nid: int, params: dict) -> dict:
         return {"ok": False, "error": f"SRP: {e}"}
 
 
+def authorizations(nid: int) -> list:
+    """Все входы (сессии) в Telegram-аккаунт номера — для кабинета: «🔐 Активные сессии»."""
+    session, _pw = _session(nid)
+    if not session:
+        return []
+    from telethon.tl.functions.account import GetAuthorizationsRequest
+    tz = ZoneInfo(config.TIMEZONE)
+
+    def ts(d):
+        return d.astimezone(tz).strftime(core.FMT) if d else ""
+
+    async def go():
+        cl = _client(session)
+        await cl.connect()
+        try:
+            res = await cl(GetAuthorizationsRequest())
+        finally:
+            await cl.disconnect()
+        return [{"hash": str(a.hash), "current": bool(a.current), "device": a.device_model or "", "platform": a.platform or "",
+                 "system": a.system_version or "", "app": a.app_name or "", "app_version": a.app_version or "",
+                 "created": ts(a.date_created), "active": ts(a.date_active), "ip": a.ip or "",
+                 "country": a.country or "", "region": a.region or "", "official": bool(a.official_app)}
+                for a in res.authorizations]
+
+    return _run(go(), timeout=60)
+
+
 def reset_authorization(nid: int, auth_hash: str) -> bool:
     """Завершить сеанс Telegram телефона сотрудника (при отключении в кабинете)."""
     session, _pw = _session(nid)

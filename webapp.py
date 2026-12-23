@@ -449,6 +449,16 @@ def api_msgr_admin(uid, data):
     if a == "assign_many":  # массово: выбранные чаты → менеджеру (0 — свободные)
         n = msgr.assign_many(data.get("peers") or [], int(data.get("staff_uid") or 0))
         msg = f"✅ Назначено чатов: {n}" if data.get("staff_uid") else f"Свободных чатов: {n}"
+    if a == "dialogs_refresh":  # «🔄 Обновить сейчас» в чатах номера
+        msgr.refresh_dialogs(int(data.get("num") or 0), force=True, wait=True)
+        msg = "🔄 Список чатов обновлён"
+    if a == "sess_kick":  # завершить один вход в рабочий аккаунт
+        ok = msgr.kick_session(int(data.get("num") or 0), str(data.get("hash") or ""))
+        if not ok:
+            return jsonify(ok=False, msg="Telegram не дал завершить этот вход (новые входы младше суток Telegram завершать запрещает)"), 400
+        msg = "🚪 Вход завершён"
+    if a == "sess_kick_others":
+        msg = f"🚪 Завершено других входов: {msgr.kick_others(int(data.get('num') or 0))}"
     if a == "hide":  # скрыть / вернуть чаты (их не видит ни один менеджер)
         on = bool(data.get("on"))
         n = msgr.set_hidden(data.get("peers") or ([data.get("peer")] if data.get("peer") else []), on)
@@ -488,7 +498,8 @@ def api_msgr_admin(uid, data):
                    peer_owner=(msgr.owner_of(int(data.get("peer") or 0)) if data.get("peer") else None),
                    chats=msgr.chats_admin(str(data.get("q") or ""), number_id=num), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled(), num_stats=msgr.num_stats(), num_cfg=num_cfg, my_number=my_number,
-                   perm_order=list(msgr.PERMS))
+                   perm_order=list(msgr.PERMS),
+                   num_sessions=(msgr.num_sessions(num) if num and data.get("sessions") else None))
 
 
 @app.post("/api/app/team_token")
@@ -12024,7 +12035,7 @@ $("as-save").onclick = () => {
 const MS_KIND = {delete: "удаление", contact: "контакт/ссылка", edit: "редактирование", ttl: "исчезающее", other: "другое"};
 // Приложение RADI Chat (вход по номеру) передаёт аккаунт — показываем только его номер.
 const MS_ME = (() => { const q = new URLSearchParams(location.search); return {tg: q.get("me_tg") || "", phone: q.get("me_phone") || ""}; })();
-const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты"};
+const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты", sessions: "🔐 Активные сессии"};
 let msAdd = null;          // подключение номера: {id}
 let msPage = {num: 0, sub: ""};  // открытый номер и раздел ("" — меню номера; general — «Общие»)
 let msLocked = false;      // приложение: только свой номер, без списка
@@ -12062,7 +12073,7 @@ function msDraw() {
   if (onNum) {
     $("ms-title").textContent = msPage.sub ? MS_SUBS[msPage.sub] : "📞 " + n.title;
     $("ms-sub").textContent = msPage.sub ? n.title + " · " + n.phone : n.phone + " · " + (n.ready ? "подключён" : "подключение не завершено");
-    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats}[msPage.sub] || msDrawNum)(r, n);
+    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats, sessions: msDrawSessions}[msPage.sub] || msDrawNum)(r, n);
     return;
   }
   $("ms-title").textContent = "📱 RADI Chat";
@@ -12102,6 +12113,7 @@ function msDrawNum(r, n) {
     row("mgr", "👥", "Менеджеры", mg.length ? mg.join(", ") : "пока нет — добавьте") +
     row("robot", "🤖", "Робот-распределитель", (r.assign_modes || {})[c.assign_mode] || "") +
     row("chats", "💬", "Чаты", `${st.chats || 0} чатов`) +
+    row("sessions", "🔐", "Активные сессии", "все входы в этот Telegram-аккаунт: где, когда, кто") +
     `<div class="card" style="margin-top:6px"><div id="ms-ren-box" style="display:flex;gap:8px;align-items:center">
         <span style="flex:1"><b>✏️ Название номера</b><div class="hint" style="font-size:12px">видно сотруднику в профиле приложения</div></span>
         <button class="btn btn-soft" id="ms-ren" style="padding:8px 12px">Изменить</button></div>
@@ -12286,7 +12298,8 @@ function msDrawChats(r, n) {
   const nh = all.filter(ch => ch.hidden).length;
   const tab = (k, t) => `<button class="btn ${flt === k ? "btn-main" : "btn-soft"}" data-msf="${k}" style="flex:1;padding:7px 4px;font-size:13px">${t}</button>`;
   $("ms-root").innerHTML = `<div class="card">
-      <input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0 0 8px">
+      <div style="display:flex;gap:8px;margin:0 0 8px"><input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0;flex:1">
+        <button class="btn btn-soft" id="ms-dlg-ref" title="Обновить список сейчас" style="padding:8px 12px;flex:none">🔄</button></div>
       <div style="display:flex;gap:6px;margin-bottom:8px">${tab("all", "Все")}${tab("free", "Свободные")}${tab("hidden", "🙈 Скрытые" + (nh ? " " + nh : ""))}</div>
       <div class="hint" style="font-size:12px;margin-bottom:6px">Отметьте чаты галочками — и назначьте их менеджеру или скройте разом. Скрытые чаты не видит ни один менеджер; вы видите их здесь и можете вернуть.</div>
       <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px"><input type="checkbox" id="ms-all" style="width:auto;margin:0"> выбрать все (${list.length})</label>
@@ -12307,6 +12320,7 @@ function msDrawChats(r, n) {
   let t = null;
   $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
   document.querySelectorAll("[data-msf]").forEach(b => b.onclick = () => { window._msF = b.dataset.msf; msDrawChats(r, n); });
+  $("ms-dlg-ref").onclick = () => { $("ms-dlg-ref").disabled = true; $("ms-dlg-ref").textContent = "⏳"; msgrApi({action: "dialogs_refresh"}); };
   document.querySelectorAll("[data-as-peer]").forEach(sel => {
     const ch = all.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
     sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value)});
@@ -12319,6 +12333,43 @@ function msDrawChats(r, n) {
   $("ms-bassign").onclick = () => msgrApi({action: "assign_many", peers: picks(), staff_uid: Number($("ms-bwho").value)});
   $("ms-bhide").onclick = () => msgrApi({action: "hide", peers: picks(), on: true});
   $("ms-bshow").onclick = () => msgrApi({action: "hide", peers: picks(), on: false});
+}
+
+/* --- 🔐 Активные сессии рабочего аккаунта --- */
+function msDrawSessions(r, n) {
+  const S = r.num_sessions;
+  if (!S) { $("ms-root").innerHTML = `<div class="card hint">Загружаю…</div>`; return; }
+  if (!S.ok) { $("ms-root").innerHTML = `<div class="card hint">⚠️ ${esc(S.error || "Не удалось получить сессии")}</div>`; return; }
+  const ic = a => /desktop|windows|mac|linux|web/i.test(a.platform + a.app + a.device) ? "💻" : "📱";
+  const place = a => [a.region, a.country].filter(Boolean).join(", ");
+  const dm = d => d ? `${d.slice(8, 10)}.${d.slice(5, 7)} ${d.slice(11, 16)}` : "—";
+  const row = a => `<div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)">
+      <span style="font-size:24px;width:30px;text-align:center;flex:none">${a.kind === "server" ? "🖥" : ic(a)}</span>
+      <span style="flex:1;min-width:0"><b>${esc([a.device, a.app && (a.app + (a.app_version ? " " + a.app_version : ""))].filter(Boolean).join(" · ") || "Устройство")}</b>
+        <div class="hint" style="font-size:12px;line-height:1.4">${esc([place(a), a.ip].filter(Boolean).join(" · "))}${a.kind === "server" ? "" : `<br>вошёл ${esc(dm(a.created))} · был в сети ${esc(dm(a.active))}`}</div>
+        ${a.kind === "server" ? `<span class="pill" style="background:#2a2f63;color:#a9b8ff">🛡 сервер RADI</span>`
+          : a.kind === "manager" ? `<span class="pill" style="background:#1f4d33;color:#8ff0b0">👤 ${esc(a.staff || "RADI Chat")}</span>`
+          : `<span class="pill" style="background:#4a3d12;color:#ffd970">❔ не RADI Chat</span>`}
+        ${a.new ? `<span class="pill" style="background:#5a1f2a;color:#ff9aa8">⚠️ новый вход</span>` : ""}</span>
+      ${a.kind === "server" ? "" : `<button class="btn btn-soft" data-sk="${esc(a.hash)}" style="padding:8px 10px;color:var(--red);flex:none">🚪 Завершить</button>`}</div>`;
+  const grp = (k, t) => { const L = S.items.filter(a => a.kind === k); return L.length ? `<div class="card"><div class="hint" style="font-size:12px">${t}</div>${L.map(row).join("")}</div>` : ""; };
+  const others = S.items.filter(a => a.kind === "other").length;
+  $("ms-root").innerHTML = `<div class="hint" style="margin:0 2px 8px">Все входы в этот Telegram-аккаунт. Чужой вход — нажмите «🚪 Завершить».</div>` +
+    grp("server", "ЭТОТ СЕРВЕР (завершать нельзя — перестанет работать)") +
+    grp("manager", "ТЕЛЕФОНЫ МЕНЕДЖЕРОВ (RADI Chat)") +
+    grp("other", "ДРУГИЕ ВХОДЫ") +
+    (others ? `<button class="btn btn-main" id="ms-sk-all" style="width:100%">🚪 Завершить все другие входы (${others})</button>
+      <div class="hint" style="font-size:12px;margin:6px 2px 0">Телефоны менеджеров и сервер не трогаются</div>` : "") +
+    `<button class="btn btn-soft" id="ms-sk-ref" style="width:100%;margin-top:10px">🔄 Обновить</button>`;
+  document.querySelectorAll("[data-sk]").forEach(b => b.onclick = async () => {
+    if (!await msConfirm("Завершить этот вход? Устройство выйдет из аккаунта.")) return;
+    msgrApi({action: "sess_kick", hash: b.dataset.sk});
+  });
+  if ($("ms-sk-all")) $("ms-sk-all").onclick = async () => {
+    if (!await msConfirm(`Завершить все другие входы (${others})? Телефоны менеджеров и сервер останутся.`)) return;
+    msgrApi({action: "sess_kick_others"});
+  };
+  $("ms-sk-ref").onclick = () => msgrApi({});
 }
 
 /* --- ⚙️ Общие --- */
@@ -12360,7 +12411,7 @@ $("ms-save").onclick = () => {
 };
 
 async function msgrApi(body) {
-  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : ""}, body);
+  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : "", sessions: msPage.sub === "sessions"}, body);
   if (RC_APP && (MS_ME.tg || MS_ME.phone)) Object.assign(b, {me_tg: MS_ME.tg, me_phone: MS_ME.phone});
   try { const r = await api("/api/msgr/admin", b); msgrRender(r); if (r.msg) toast(r.msg); return r; } catch (e) { toast(e.message); }
 }

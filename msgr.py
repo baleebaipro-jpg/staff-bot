@@ -1069,6 +1069,52 @@ def refresh_dialogs(nid, force: bool = False, wait: bool = False, first_wait: bo
         threading.Thread(target=go, daemon=True).start()
 
 
+def num_sessions(nid: int) -> dict:
+    """Все входы в рабочий аккаунт номера: сервер, телефоны менеджеров (RADI Chat), другие."""
+    import tgnumbers
+    try:
+        items = tgnumbers.authorizations(int(nid))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Telegram не ответил: {e}", "items": []}
+    with core.db() as c:
+        devs = {str(r["auth_hash"]): r["staff_uid"] for r in c.execute(
+            "SELECT auth_hash, staff_uid FROM msgr_devices WHERE auth_hash IS NOT NULL AND number_id=?", (int(nid),))}
+    day_ago = (core.now() - timedelta(days=1)).strftime(core.FMT)
+    for a in items:
+        uid = devs.get(a["hash"])
+        if a["current"]:
+            a["kind"] = "server"
+        elif uid is not None or "radi" in (a["app"] or "").lower():
+            a["kind"] = "manager"
+            a["staff"] = core.name(uid) if uid else ""
+        else:
+            a["kind"] = "other"
+        a["new"] = bool(a["created"] and a["created"] >= day_ago and not a["current"])
+    order = {"server": 0, "manager": 1, "other": 2}
+    items.sort(key=lambda a: a["active"] or "", reverse=True)  # свежие сверху
+    items.sort(key=lambda a: order[a["kind"]])
+    return {"ok": True, "items": items}
+
+
+def kick_session(nid: int, auth_hash: str) -> bool:
+    import tgnumbers
+    ok = tgnumbers.reset_authorization(int(nid), str(auth_hash))
+    if ok:
+        with core.db() as c:
+            c.execute("UPDATE msgr_devices SET auth_hash=NULL WHERE auth_hash=?", (str(auth_hash),))
+    return ok
+
+
+def kick_others(nid: int) -> int:
+    """Завершить все «другие входы» (не сервер и не телефоны менеджеров в RADI Chat)."""
+    r = num_sessions(nid)
+    n = 0
+    for a in r.get("items", []):
+        if a["kind"] == "other" and kick_session(nid, a["hash"]):
+            n += 1
+    return n
+
+
 def _on_shift(uid: int) -> bool:
     try:
         with core.db() as c:
@@ -1119,7 +1165,7 @@ def report_groups(items: list, number_id=None) -> None:
                        int(number_id) if number_id else None))
 
 
-def chats_admin(q: str = "", limit: int = 300, number_id: int = 0) -> list:
+def chats_admin(q: str = "", limit: int = 5000, number_id: int = 0) -> list:
     """Для кабинета: последние чаты рабочих аккаунтов и кому назначены (number_id — только этого номера)."""
     q = (q or "").strip().lower()
     number_id = int(number_id or 0)
@@ -1146,6 +1192,7 @@ def chats_admin(q: str = "", limit: int = 300, number_id: int = 0) -> list:
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
     hidden = hidden_peers()
     out = []
+    groups = sorted(groups, key=lambda g: g["seen"] or "", reverse=True)  # новые группы — сверху
     for g in groups:  # группы и каналы — сверху: по умолчанию их не видит никто
         if q and q not in (g["title"] or "").lower():
             continue
