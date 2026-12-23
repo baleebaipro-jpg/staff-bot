@@ -33,6 +33,8 @@ def init() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS shop_client_notes_c ON shop_client_notes(client_id)")
         if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:  # XUPING Bonus «пробно из ERP»
             c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
+        if "silver_offer" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:  # XUPING: «🥈 Повышение до Silver»
+            c.execute("ALTER TABLE shop_clients ADD COLUMN silver_offer INTEGER DEFAULT 0")
     if core.flag_once("client_notes_v1"):
         _migrate_notes()
 
@@ -83,7 +85,7 @@ def card_extra(bot_id=None, phone: str = "") -> dict:
         sales = [dict(r) for r in c.execute(
             "SELECT id, created_at, amount, status, debt_amount FROM shop_sales WHERE client_id=? AND company_id=? "
             "ORDER BY id DESC LIMIT 200", (cid, shop.company()))]
-    return {"rk_client": {"id": cid, "name": sc["name"] or ""}, "rk_notes": notes(cid),
+    return {"rk_client": {"id": cid, "name": sc["name"] or "", "silver_offer": silver_offer(cid)}, "rk_notes": notes(cid),
             "rk_sales": [{"id": x["id"], "date": _dmy(x["created_at"]), "time": (x["created_at"] or "")[11:16],
                           "amount": round(x["amount"] or 0), "status": x["status"] or "ok",
                           "debt": round(x["debt_amount"] or 0)} for x in sales]}
@@ -297,6 +299,49 @@ def set_trial(uid: int, cid: int, on: bool):
         if not c.execute("UPDATE shop_clients SET erp_trial=? WHERE id=?", (1 if on else 0, int(cid))).rowcount:
             return False, "Клиент не найден."
     return True, ("Пробно включено: в XUPING Bonus клиент видит данные из RADI ERP" if on else "Пробно выключено: снова данные BILLZ")
+
+
+def silver_offer(cid) -> bool:
+    """XUPING: клиенту открыт переход на Silver (выключатель в карточке R-Kassa и в кабинете → Клиенты)."""
+    if not cid:
+        return False
+    with core.db() as c:
+        r = c.execute("SELECT silver_offer FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+    return bool(r and r["silver_offer"])
+
+
+def set_silver(uid: int, cid: int, on: bool):
+    """«🥈 Повышение до Silver» вкл / выкл (владелец или руководитель). Включили — в кабинете клиента вместо «Tez orada ⏳»
+    кнопка в бот подписки и сообщение в XUPING Hamyon (один раз на включение); выключили — тихо снова «Tez orada»."""
+    if shop.staff_row(uid).get("role") != "owner" and not core.is_admin(uid):
+        return False, "Только владелец."
+    with core.db() as c:
+        r = c.execute("SELECT silver_offer FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not r:
+            return False, "Клиент не найден."
+        c.execute("UPDATE shop_clients SET silver_offer=? WHERE id=?", (1 if on else 0, int(cid)))
+        _blog(c, int(cid), "silver", "🥈 Повышение до Silver: " + ("включено" if on else "выключено"), None, uid)
+    if not on:
+        return True, "🥈 Повышение до Silver выключено — у клиента снова «Tez orada ⏳»"
+    if r["silver_offer"]:
+        return True, "🥈 Повышение до Silver уже включено"
+    sent = False
+    try:
+        import erp_testbot
+        import i18n
+        import json
+        buid = erp_testbot.xp_bot_uid(int(cid))
+        url = getattr(config, "SILVER_UPGRADE_URL", "") or ""
+        cl = core.get_client(buid) if buid else None
+        if cl and cl.get("step") == "done" and url:  # только зарегистрированным в XUPING Hamyon
+            lang = cl.get("lang")
+            with core.db() as c:
+                c.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, ?, 'client')",
+                          (buid, i18n.t(lang, "silver_open"), json.dumps([[[i18n.t(lang, "silver_open_btn"), "url:" + url]]])))
+            sent = True
+    except Exception:  # noqa: BLE001 — выключатель уже сохранён
+        logging.exception("XUPING: сообщение «Повышение до Silver»")
+    return True, "🥈 Повышение до Silver включено" + (" — клиенту отправлено сообщение" if sent else " (клиента нет в боте — увидит в кабинете)")
 
 
 def set_tier(uid: int, cid: int, tier: str):
@@ -853,7 +898,8 @@ def client(uid: int, cid: int):
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "all_notes": _merge_notes(nl, sale_notes),
-            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]), "birth": r["birth"] or "",
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]),
+            "silver_offer": bool("silver_offer" in r.keys() and r["silver_offer"]), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "cf": {k: (r["cf_" + k] if "cf_" + k in r.keys() else "") or "" for k, _t, _i in CF_KEYS},
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),

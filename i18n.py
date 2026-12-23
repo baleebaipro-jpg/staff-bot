@@ -155,6 +155,12 @@ T = {
         "en": "🔒 This bot is for XUPING clients only.\nAccess is via a personal link from our store. Ask our manager for the link 💜",
     },
     "btn_hamyon": {"uz": "👛 Hamyon", "ru": "👛 Hamyon", "en": "👛 Hamyon"},
+    "silver_open": {
+        "uz": "🥈 Sizda Silver darajasiga o'tish imkoniyati paydo bo'ldi!\nMaxsus narxlar, shaxsiy menejer va yopiq takliflar ✨",
+        "ru": "🥈 Теперь вы можете перейти на Silver!\nСпециальные цены, личный менеджер и закрытые предложения ✨",
+        "en": "🥈 You can now upgrade to Silver!\nSpecial prices, a personal manager and private offers ✨",
+    },
+    "silver_open_btn": {"uz": "🥈 Silver bo'lish", "ru": "🥈 Стать Silver", "en": "🥈 Become Silver"},
     "hamyon_start": {
         "uz": "👋 Assalomu alaykum! XUPING Hamyon'ga xush kelibsiz 💜\nBonuslaringiz, xaridlaringiz va qarzingiz — hamyonda.\nOchish uchun «👛 Hamyon» tugmasini bosing 👇",
         "ru": "👋 Здравствуйте! Добро пожаловать в XUPING Hamyon 💜\nВаши бонусы, покупки и долг — в кошельке.\nНажмите «👛 Hamyon», чтобы открыть 👇",

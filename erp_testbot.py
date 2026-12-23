@@ -753,8 +753,9 @@ def me_data(uid: int, main: bool = False) -> dict:
             tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
         res["tier"] = erp_clients.tier_info(tk)
         if tk == "bronza" and getattr(config, "SILVER_UPGRADE_URL", ""):  # «🥈 Стать Silver» — как в старом кабинете XUPING Bonus
-            res["upgrade"] = "" if getattr(config, "SILVER_UPGRADE_SOON", False) else config.SILVER_UPGRADE_URL
-            res["upgrade_soon"] = bool(getattr(config, "SILVER_UPGRADE_SOON", False))
+            soon = bool(getattr(config, "SILVER_UPGRADE_SOON", False)) and not erp_clients.silver_offer(cid)  # выключатель в карточке
+            res["upgrade"] = "" if soon else config.SILVER_UPGRADE_URL
+            res["upgrade_soon"] = soon
     if cl and main:  # «💰 Кэшбэк N%»: личный % клиента в XUPING (shop_client_co.loyalty_pct), пусто — общий из настроек ERP
         try:
             import shop
