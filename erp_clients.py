@@ -608,6 +608,9 @@ def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
     return True
 
 
+WEEK_DAYS, LOST_DAYS, BDAY_DAYS = 7, 90, 7  # плитки «Все клиенты»: новые за неделю, не возвращаются (1 покупка, 90+ дней), ДР
+
+
 def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False, flt: dict = None) -> dict:
     q = str(q or "").strip().lower()
     flt = flt if isinstance(flt, dict) else {}
@@ -667,6 +670,13 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                     hay_extra[cid_] = hay_extra.get(cid_, "") + " " + str(ct_)
     owner = _owner_view(uid)
     out, mgr_ids, shops = [], set(), set()
+    # плитки над списком (как в BILLZ): всего · новые за 7 дней · не возвращаются · дни рождения в ближайшие 7 дней
+    today = core.now().date()
+    week_cut = (today - timedelta(days=WEEK_DAYS)).strftime("%Y-%m-%d")
+    lost_cut = (core.now() - timedelta(days=LOST_DAYS)).strftime(core.FMT)
+    bdays = {(today + timedelta(days=i)).strftime("%m-%d"): i for i in range(BDAY_DAYS + 1)}  # «ММ-ДД» → через сколько дней
+    stats = {"total": 0, "week": 0, "lost": 0, "bday": 0}
+    quick = str(flt.get("quick") or "")
     for r in rows:
         a = agg.get(r["id"])
         if mine and r["id"] not in my:
@@ -677,13 +687,20 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             continue
         if r.get("manager_id"):
             mgr_ids.add(r["manager_id"])
-        if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
-            continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
-        tier = _tier_of(r, tbot, tstore)
-        cos = cos_of.get(r["id"]) or set()
         b = bx.get(r.get("billz_id") or "") or {}
         reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
+        qk = {"week": reg[:10] >= week_cut, "lost": a["n"] == 1 and a["last"] < lost_cut,
+              "bday": len(str(r.get("birth") or "")) >= 10 and str(r["birth"])[5:10] in bdays}
+        stats["total"] += 1
+        for k_, v_ in qk.items():
+            stats[k_] += 1 if v_ else 0
+        if quick in qk and not qk[quick]:
+            continue
+        if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
+            continue
+        tier = _tier_of(r, tbot, tstore)
+        cos = cos_of.get(r["id"]) or set()
         shop_n = b.get("shop") or pt_title.get(first_pt.get(r["id"])) or ""
         if shop_n:
             shops.add(shop_n)
@@ -697,13 +714,15 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
                     "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": shop_n,
                     "cf": {k: r.get("cf_" + k) or "" for k, _t, _i in CF_KEYS}, "contracts": con_hit.get(r["id"]) or [],
-                    "_reg": reg, "_id": r["id"]})
+                    "_reg": reg, "_id": r["id"], "_bd": bdays.get(str(r.get("birth") or "")[5:10], 99)})
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     out.sort(key=lambda x: not x["contracts"])  # найден по № договора рассрочки — первым
+    if quick == "bday":  # дни рождения — ближайшие сверху
+        out.sort(key=lambda x: x["_bd"])
     for o in out:
-        o.pop("_reg"); o.pop("_id")
+        o.pop("_reg"); o.pop("_id"); o.pop("_bd")
     mgrs = sorted(({"id": m, "name": manager_name(m)} for m in mgr_ids if manager_name(m)), key=lambda x: x["name"])
-    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my),
+    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my), "stats": stats,
             "managers": mgrs, "shops": sorted(shops), "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
 
 
