@@ -4283,6 +4283,16 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
+  .cl-sts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0 0 12px; }
+  .cl-st { text-align: left; border: 1.5px solid transparent; background: var(--card); border-radius: 18px; padding: 14px 16px; cursor: pointer;
+    font: inherit; color: var(--text); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .cl-st .cl-sti { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(124,58,237,.12); color: var(--accent, #7c3aed); }
+  .cl-st .cl-sti svg { width: 20px; height: 20px; }
+  .cl-st span { font-size: 13px; color: var(--hint); }
+  .cl-st b { font-size: 22px; font-weight: 700; color: var(--accent, #7c3aed); }
+  .cl-st b small { font-size: 13px; font-weight: 600; color: var(--text); }
+  .cl-st.on { border-color: var(--accent, #7c3aed); }
+  @media (max-width: 760px) { .cl-sts { grid-template-columns: 1fr 1fr; gap: 8px; } .cl-st { padding: 11px 12px; } .cl-st b { font-size: 18px; } }
   .cl-cnt { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 4px 8px; }
   .cl-bulk { padding: 8px 14px !important; font-size: 13.5px !important; width: auto !important; }
   .tbl .cl-ck { width: 34px; padding-right: 0 !important; cursor: pointer; } .tbl .cl-ck input { width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: #7c3aed; }
@@ -10365,6 +10375,7 @@ function cliFList() {  // выбранные условия — коротким
   if (f.last) out.push((CLI_LAST.find(x => x[0] === f.last) || [, ""])[1]);
   if (f.bot) out.push(f.bot === "yes" ? "В боте" : "Не в боте");
   if (f.bday) out.push("День рождения в этом месяце");
+  if (f.quick) out.push({week: "Новые за неделю", lost: "Не возвращающиеся", bday: "День рождения — 7 дней"}[f.quick] || "");
   if (f.shop) out.push("Магазин: " + f.shop);
   CF().keys.forEach(([k, t]) => { if (f["cf_" + k]) out.push(t + ": " + (f["cf_" + k] === "-" ? "не указано" : f["cf_" + k])); });
   const rg = (a, b) => a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`, md = v => v ? v.split("-").reverse().join(".") : "";
@@ -10440,10 +10451,22 @@ async function shopClients(more) {
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button>
       ${can ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}</div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
-    <div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
+    <div id="cl-tiles" class="cl-sts"></div><div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
   cliFacets = {managers: r.managers || [], companies: r.companies || [], shops: r.shops || []};
+  if (!more && r.stats && $("cl-tiles")) {  // плитки как в BILLZ: нажатие — показать только этих клиентов, ещё раз — всех
+    const st = r.stats, ic = d => `<i class="cl-sti">${_sv(d)}</i>`;
+    const T = [["", "Всего клиентов", st.total, '<circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.6.2 4.4 1.9 5 4.8"/>'],
+      ["week", "Последняя неделя", "+" + st.week, '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6"/>'],
+      ["lost", "Не возвращающиеся", st.lost, '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'],
+      ["bday", "Дни рождения", st.bday, '<path d="M4 20h16v-7H4zM6 13v-2.5h12V13M12 10.5V7"/><path d="M12 4.2c.9 1 .9 1.9 0 2.6-.9-.7-.9-1.6 0-2.6z"/>']];
+    const tip = {week: "Новые за 7 дней", lost: "1 покупка и больше 90 дней не приходили", bday: "Сегодня и ближайшие 7 дней"};
+    $("cl-tiles").innerHTML = T.map(([k, t, n, d]) => `<button class="cl-st${(cliF.quick || "") === k && k ? " on" : ""}" data-clq="${k}" title="${tip[k] || "Все клиенты"}">${ic(d)}<span>${t}</span><b>${n} <small>клиентов</small></b></button>`).join("");
+    document.querySelectorAll("[data-clq]").forEach(b => b.onclick = () => {
+      const k = b.dataset.clq; cliF = Object.assign({}, cliF); if (!k || cliF.quick === k) delete cliF.quick; else cliF.quick = k;
+      cliPick = new Set(); shopClients(); });
+  }
   if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
