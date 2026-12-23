@@ -4402,15 +4402,23 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   @keyframes erpPopBack { from { transform: translate3d(-22%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
   #view-shop { overflow-x: clip; }
 /* XUPING Bonus «👛 Hamyon»: экран «Telefon raqamingizni yuboring» (вход по номеру) */
-.clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 120px}
+.clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 40px}
 .clph-ic{width:120px;height:120px;border-radius:36px;display:flex;align-items:center;justify-content:center;margin-bottom:26px;
  background:radial-gradient(circle at 30% 25%,rgba(139,92,246,.35),rgba(20,14,40,.9));box-shadow:0 0 60px rgba(139,92,246,.45),inset 0 0 0 1px rgba(255,255,255,.08)}
 .clph-ic svg{width:72px;height:72px}.clph-ic{font-size:56px}
 .clph-t{font-size:24px;font-weight:800;margin-bottom:10px}
 .clph-s{font-size:15px;opacity:.75;line-height:1.45}.clph-s span{display:block;margin-top:6px;font-size:13px;opacity:.8}
 .clph-e{margin-top:16px;color:#ffb4b4;font-size:14px}
-.clph-b{position:fixed;left:20px;right:20px;bottom:calc(24px + env(safe-area-inset-bottom));height:56px;border:0;border-radius:18px;
- background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;font-size:17px;font-weight:800;box-shadow:0 10px 30px rgba(109,40,217,.45)}
+.clph-b{position:relative;overflow:hidden;width:100%;max-width:340px;margin-top:30px;height:58px;border:0;border-radius:18px;
+ background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;font-size:17px;font-weight:800;box-shadow:0 10px 30px rgba(109,40,217,.45);
+ animation:clphPulse 1.8s ease-in-out infinite}
+.clph-b::after{content:"";position:absolute;top:0;bottom:0;left:-60%;width:45%;transform:skewX(-20deg);
+ background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);animation:clphShine 2.6s ease-in-out infinite}
+.clph-hand{font-size:34px;margin-top:10px;animation:clphHand 1.1s ease-in-out infinite;filter:drop-shadow(0 4px 10px rgba(139,92,246,.6))}
+@keyframes clphPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(139,92,246,.55),0 10px 30px rgba(109,40,217,.45)}
+ 50%{transform:scale(1.03);box-shadow:0 0 0 14px rgba(139,92,246,0),0 10px 30px rgba(109,40,217,.45)}}
+@keyframes clphShine{0%,55%{left:-60%}100%{left:130%}}
+@keyframes clphHand{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 </style>
 </head>
 <body>
@@ -5404,7 +5412,7 @@ function clPhoneScreen(msg) {
     <div class="clph-t">Telefon raqamingizni yuboring</div>
     <div class="clph-s">Hamyon ochilishi uchun raqamingizni bir marta yuboring<br><span>Отправьте номер один раз — и кошелёк откроется</span></div>
     ${msg ? `<div class="clph-e">${msg}</div>` : ""}
-    <button class="clph-b" id="clph-b">Yuborish · Отправить</button></div>`;
+    <button class="clph-b" id="clph-b">📲 Yuborish · Отправить</button><div class="clph-hand">👆</div></div>`;
   $("clph-b").onclick = () => {
     if (!tg.requestContact) return clPhoneScreen("Telegram'ni yangilang · Обновите Telegram");
     tg.requestContact((shared, res) => {
