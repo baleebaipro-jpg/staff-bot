@@ -1359,6 +1359,16 @@ def api_cl_login():
     return jsonify(ok=True, token=res)
 
 
+@app.post("/api/erptest/login")
+def api_erptest_login():
+    """RADI Hamyon (тестовый бот): вход по номеру из requestContact — только клиенты компании RADI (radiauth.py)."""
+    import radiauth
+    uid, res = radiauth.login((request.get_json(silent=True) or {}).get("response") or "")
+    if not uid:
+        return jsonify(ok=False, why=res), 403
+    return jsonify(ok=True, token=res)
+
+
 @app.post("/api/erptest/lang")
 def api_erptest_lang():
     import erp_testbot
