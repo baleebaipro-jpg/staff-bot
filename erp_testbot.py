@@ -20,7 +20,6 @@ import core
 
 TOKEN = os.getenv("ERP_TEST_BOT_TOKEN", "").strip()
 RETRY_SECONDS = 60
-BOT_NAME = "XUPING Bonus TEST"
 _st = {"app": None, "loop": None, "started": False}
 
 T = {
@@ -602,17 +601,13 @@ def notify_sale(sid: int) -> None:
 
 
 async def _setup(app):
-    """Старую кнопку мини-приложения (от прежнего бота) — заменить на кабинет ERP; имя бота — «XUPING Bonus TEST»."""
+    """Старую кнопку мини-приложения (от прежнего бота) — заменить на «Hamyon». Имя бота (сейчас «RADI Hamyon»)
+    программа не трогает — его меняет только владелец в BotFather."""
     from telegram import MenuButtonWebApp, WebAppInfo
     try:
         await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Hamyon", WebAppInfo(url=app_url())))
     except Exception as e:  # noqa: BLE001
         logging.warning("ERP тест-бот: кнопка меню: %s", e)
-    try:
-        if (await app.bot.get_my_name()).name != BOT_NAME:
-            await app.bot.set_my_name(BOT_NAME)
-    except Exception as e:  # noqa: BLE001 — имя меняется не чаще нескольких раз в день
-        logging.warning("ERP тест-бот: имя: %s", e)
 
 
 def _run_once():
