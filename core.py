@@ -604,6 +604,8 @@ def init_db():
                 c.execute(f"ALTER TABLE investments ADD COLUMN {col} TEXT")
         if "itype" not in icols:  # вид инвестиции: mudaraba (пусто) / murabaha
             c.execute("ALTER TABLE investments ADD COLUMN itype TEXT")
+        if "erp_client_id" not in icols:  # клиент RADI ERP (инвестиция добавлена вручную в карточке клиента ERP)
+            c.execute("ALTER TABLE investments ADD COLUMN erp_client_id INTEGER")
         for col in ("currency", "kind"):  # валюта (UZS / USD) и кто инвестор (staff / client)
             if col not in icols:
                 c.execute(f"ALTER TABLE investments ADD COLUMN {col} TEXT")

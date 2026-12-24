@@ -109,3 +109,8 @@
 - **ERP → Меню → Клиенты → «💰 Инвестиции»** (`data-xinv`, `openInvErp`; «назад» — в ERP). Право ERP `invest` (`shop.PERMS`):
   руководитель бота — всегда; роль «owner» ERP его не получает автоматически; выдаёт только руководитель бота (`shop.set_staff`).
   Проверка — `invest.admin_ok(uid)`; API управления инвестициями — `need_user(inv=True)`; `/api/me` → `invest_mgr`, `invest_admin`.
+- **ERP → карточка клиента:** плитка «Инвестиции» на Дашборде и вкладка «Инвестиции» (право `invest`), «＋ Добавить инвестицию»
+  (`invAddSheet` → `/api/shop/clients` action `inv_add` → `invest.manual_add`): вид, валюта, сумма, срок, дата начала (можно задним числом);
+  деньги уже получены — сразу `active`. Колонка `investments.erp_client_id`; клиент в боте (`erp_bot_uid`: `bot_uid` или тот же номер) —
+  попадает в список и получает сообщение; не в боте — `user_id` пусто, при входе в XUPING Bonus `invest.claim(uid)` (из `open_for`) привязывает.
+  Данные карточки — `invest.for_erp_client(cid)`.
