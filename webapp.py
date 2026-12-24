@@ -407,6 +407,12 @@ def api_msgr_admin(uid, data):
              tgnumbers.add_password(nid, str(data.get("password") or "")))
         r["numbers"] = tgnumbers.numbers()
         return jsonify(r), (200 if r.get("ok") else 400)
+    if a == "num_cloudpw":  # 🔑 обновить облачный пароль номера (проверяется в Telegram)
+        rr = tgnumbers.set_cloud_password(int(data.get("number_id") or 0), str(data.get("password") or ""))
+        if not rr.get("ok"):
+            return jsonify(ok=False, msg=rr.get("error"), error=rr.get("error")), 400
+        msg = ("✅ У аккаунта нет облачного пароля — вход пройдёт без него" if rr.get("none")
+               else "✅ Облачный пароль проверен и сохранён. Менеджеры могут входить.")
     if a == "num_remove":
         tgnumbers.remove(int(data.get("number_id") or 0))
         msg = "Рабочий номер удалён с сервера"
@@ -455,7 +461,8 @@ def api_msgr_admin(uid, data):
     if a == "sess_kick":  # завершить один вход в рабочий аккаунт
         ok = msgr.kick_session(int(data.get("num") or 0), str(data.get("hash") or ""))
         if not ok:
-            return jsonify(ok=False, msg="Telegram не дал завершить этот вход (новые входы младше суток Telegram завершать запрещает)"), 400
+            e = "Telegram не дал завершить этот вход (новые входы младше суток Telegram завершать запрещает)"
+            return jsonify(ok=False, msg=e, error=e), 400
         msg = "🚪 Вход завершён"
     if a == "sess_kick_others":
         msg = f"🚪 Завершено других входов: {msgr.kick_others(int(data.get('num') or 0))}"
@@ -12117,6 +12124,9 @@ function msDrawNum(r, n) {
     `<div class="card" style="margin-top:6px"><div id="ms-ren-box" style="display:flex;gap:8px;align-items:center">
         <span style="flex:1"><b>✏️ Название номера</b><div class="hint" style="font-size:12px">видно сотруднику в профиле приложения</div></span>
         <button class="btn btn-soft" id="ms-ren" style="padding:8px 12px">Изменить</button></div>
+      <div id="ms-pw-box" style="display:flex;gap:8px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <span style="flex:1"><b>🔑 Облачный пароль</b><div class="hint" style="font-size:12px">если сменили пароль в Telegram или вход менеджера пишет «пароль не принят»</div></span>
+        <button class="btn btn-soft" id="ms-pw" style="padding:8px 12px">Обновить</button></div>
       ${msLocked ? "" : `<button class="btn btn-soft" id="ms-num-del" style="width:100%;margin-top:12px;color:var(--red)">🗑 Удалить номер</button>`}</div>`;
   document.querySelectorAll("[data-ms-sub]").forEach(b => b.onclick = () => msGo(n.id, b.dataset.msSub));
   $("ms-ren").onclick = () => {
@@ -12127,6 +12137,17 @@ function msDrawNum(r, n) {
     const save = () => { const t = inp.value.trim(); if (!t) return toast("Введите название"); msgrApi({action: "num_rename", number_id: n.id, title: t}); };
     $("ms-ren-ok").onclick = save; inp.onkeydown = e => { if (e.key === "Enter") save(); };
     $("ms-ren-no").onclick = () => msDraw();
+  };
+  $("ms-pw").onclick = () => {
+    const box = $("ms-pw-box");
+    box.style.flexWrap = "wrap";
+    box.innerHTML = `<div class="hint" style="width:100%;font-size:12px">Введите текущий облачный пароль этого Telegram-аккаунта (Настройки → Конфиденциальность → Облачный пароль). Сервер проверит его в Telegram и сохранит зашифрованным.</div>
+      <input id="ms-pw-in" type="password" autocomplete="new-password" style="flex:1;margin:0;min-width:0" placeholder="Облачный пароль">
+      <button class="btn btn-main" id="ms-pw-ok" style="padding:8px 14px">✓</button><button class="btn btn-soft" id="ms-pw-no" style="padding:8px 12px">✕</button>`;
+    const inp = $("ms-pw-in"); inp.focus();
+    const save = () => { if (!inp.value) return toast("Введите пароль"); $("ms-pw-ok").disabled = true; toast("Проверяю в Telegram…"); msgrApi({action: "num_cloudpw", number_id: n.id, password: inp.value}).then(() => { if ($("ms-pw-ok")) $("ms-pw-ok").disabled = false; }); };
+    $("ms-pw-ok").onclick = save; inp.onkeydown = e => { if (e.key === "Enter") save(); };
+    $("ms-pw-no").onclick = () => msDraw();
   };
   if ($("ms-num-del")) $("ms-num-del").onclick = async () => {
     if (!await msConfirm("Удалить рабочий номер с сервера? Новые входы на него будут невозможны.")) return;

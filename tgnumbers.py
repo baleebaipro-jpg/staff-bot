@@ -281,6 +281,52 @@ def accept_login_token(nid: int, token_b64: str) -> dict:
         return {"ok": False, "error": f"Telegram не подтвердил вход: {e}"}
 
 
+def set_cloud_password(nid: int, password: str) -> dict:
+    """Обновить сохранённый облачный пароль номера (если его сменили в Telegram).
+    Сначала проверяем в Telegram через серверную сессию: неверный пароль не сохраняется."""
+    session, _old = _session(nid)
+    if not session:
+        return {"ok": False, "error": "Рабочий номер не подключён на сервере."}
+    password = password or ""
+    from telethon.password import compute_check
+    from telethon.tl.functions.account import GetPasswordRequest, GetPasswordSettingsRequest
+
+    async def go():
+        cl = _client(session)
+        await cl.connect()
+        try:
+            pwd = await cl(GetPasswordRequest())
+            if not pwd.has_password:
+                return "none"
+            if not password:
+                return "empty"
+            try:
+                await cl(GetPasswordSettingsRequest(password=compute_check(pwd, password)))
+            except Exception as e:  # noqa: BLE001
+                bad = type(e).__name__ == "PasswordHashInvalidError" or "PASSWORD_HASH_INVALID" in str(e)
+                return "bad" if bad else f"err:{e}"
+            return "ok"
+        finally:
+            await cl.disconnect()
+
+    try:
+        res = _run(go())
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Telegram не ответил: {e}"}
+    if res == "empty":
+        return {"ok": False, "error": "Введите облачный пароль."}
+    if res == "bad":
+        return {"ok": False, "error": "Пароль неверный — Telegram его не принял. Проверьте раскладку и большие буквы."}
+    if res.startswith("err:"):
+        if "FLOOD" in res:
+            return {"ok": False, "error": "Слишком много попыток — Telegram просит подождать. Попробуйте позже."}
+        return {"ok": False, "error": "Не удалось проверить пароль: " + res[4:]}
+    store = "" if res == "none" else password
+    with core.db() as c:
+        c.execute("UPDATE msgr_numbers SET password_enc=? WHERE id=?", (_enc(store), nid))
+    return {"ok": True, "none": res == "none"}
+
+
 def srp_check(nid: int, params: dict) -> dict:
     """Облачный пароль за телефон: из параметров account.getPassword считаем A и M1 (пароль остаётся на сервере)."""
     _s, password = _session(nid)
