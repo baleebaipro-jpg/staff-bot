@@ -336,8 +336,8 @@ def srp_check(nid: int, params: dict) -> dict:
     from telethon.tl.types import PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
     from telethon.tl.types.account import Password
 
-    def b(k):
-        v = params.get(k) or ""
+    def b(k):  # телефоны шлют base64url (- и _); обычный b64decode их молча выбрасывал → «пароль неверный»
+        v = (params.get(k) or "").replace("-", "+").replace("_", "/")
         return base64.b64decode(v + "=" * (-len(v) % 4))
 
     try:
