@@ -2616,6 +2616,8 @@ def api_invest_people(uid, data):
         ok, msg = invest.access_add(data.get("user_id"), kind, uid)
     elif act == "remove":
         ok, msg = invest.access_remove(int(data.get("user_id") or 0))
+    elif act == "mur":
+        ok, msg = invest.set_mur(int(data.get("user_id") or 0), bool(data.get("on")))
     else:
         ok, msg = False, "Неизвестное действие."
     return jsonify(ok=ok, msg=msg)
@@ -2632,6 +2634,22 @@ def api_invest_rate(uid, data):
 @need_user(inv=True)
 def api_invest_paid(uid, data):
     ok, msg = invest.mark_paid(int(data.get("id", 0)))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/invest_payout")
+@need_user(inv=True)
+def api_invest_payout(uid, data):
+    """Руководитель: «💸 Оплатил» выплату Мурабахи №n."""
+    ok, msg = invest.pay_out(uid, int(data.get("id", 0)), int(data.get("n", 0)))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/invest_received")
+@need_user()
+def api_invest_received(uid, data):
+    """Инвестор: «✅ Получил»."""
+    ok, msg = invest.received(uid, int(data.get("id", 0)), int(data.get("n", 0)))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -3005,6 +3023,88 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .ivt span { display: block; font-size: 13px; color: var(--hint); line-height: 1.4; margin-top: 4px; }
   .ivt .ar { color: #a78bfa; font-size: 22px; } .ivt .sn { flex: none; font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 999px; background: rgba(251,191,36,.15); color: #fbbf24; }
   .ivt-back { background: none; border: 0; color: #a78bfa; font-size: 14.5px; font-weight: 600; padding: 0 2px 10px; }
+  /* RADI Invest v2: портфель, раскрывающиеся инвестиции, выплаты «Оплатил / Получил», прогноз */
+  .iv-seg { display: flex; background: var(--card2); border-radius: 16px; padding: 4px; margin: 0 0 12px; gap: 2px; }
+  .iv-seg button { flex: 1; background: none; border: 0; padding: 9px 2px; border-radius: 12px; font-size: 13.5px; font-weight: 700; color: var(--hint); }
+  .iv-seg button.on { background: var(--text); color: var(--bg); }
+  .iv-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+  .iv-chips button { background: var(--card2); border: 1px solid var(--line); color: var(--hint); border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 600; }
+  .iv-chips button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .iv-card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 16px; margin: 0 0 12px; }
+  .iv-h { font-size: 13px; color: var(--hint); font-weight: 600; margin: 16px 4px 8px; display: flex; justify-content: space-between; align-items: center; }
+  .iv-h button { background: none; border: 0; color: var(--ea, #a78bfa); font-size: 13px; font-weight: 600; padding: 0; }
+  .iv-port { display: flex; gap: 16px; align-items: center; }
+  .iv-donut { width: 112px; height: 112px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; }
+  .iv-donut > div { width: 80px; height: 80px; border-radius: 50%; background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .iv-donut b { font-size: 15px; line-height: 1.15; } .iv-donut span { font-size: 10px; color: var(--hint); line-height: 1.2; }
+  .iv-lg { flex: 1; min-width: 0; } .iv-lg div { display: flex; align-items: center; gap: 7px; font-size: 13px; margin: 5px 0; }
+  .iv-lg i { width: 10px; height: 10px; border-radius: 3px; flex: none; } .iv-lg b { margin-left: auto; font-size: 13px; white-space: nowrap; }
+  .iv-alert { display: flex; align-items: center; gap: 10px; width: 100%; padding: 13px 14px; border-radius: 18px; margin: 0 0 12px; font-size: 14px; color: var(--text); text-align: left;
+    background: linear-gradient(90deg, rgba(251,191,36,.16), rgba(251,191,36,.05)); border: 1px solid rgba(251,191,36,.32); }
+  .iv-alert em { margin-left: auto; font-style: normal; background: #fbbf24; color: #1a1408; font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 9px; }
+  .iv-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 4px; }
+  .iv-kd { text-align: left; color: var(--text); padding: 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--card); }
+  .iv-kd.mu { background: linear-gradient(160deg, rgba(52,211,153,.13), transparent 70%), var(--card); }
+  .iv-kd.mr { background: linear-gradient(160deg, rgba(251,191,36,.13), transparent 70%), var(--card); }
+  .iv-kd .e { font-size: 20px; } .iv-kd b { display: block; font-size: 14.5px; margin-top: 4px; }
+  .iv-kd .v { font-size: 17px; font-weight: 800; margin-top: 4px; line-height: 1.25; } .iv-kd span { display: block; font-size: 11.5px; color: var(--hint); margin-top: 4px; }
+  .iv-av { width: 40px; height: 40px; border-radius: 13px; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; color: #fff; }
+  .iv-tag { font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 7px; white-space: nowrap; }
+  .iv-tag.mu { background: rgba(52,211,153,.15); color: #34d399; } .iv-tag.mr { background: rgba(251,191,36,.15); color: #f5b301; }
+  .iv-tag.cl { background: rgba(96,165,250,.15); color: #60a5fa; } .iv-tag.st { background: rgba(167,139,250,.17); color: #a78bfa; }
+  .iv-pc { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 12px 14px; margin: 0 0 10px; }
+  .iv-pc-top { display: flex; align-items: center; gap: 11px; }
+  .iv-pc-top .x { flex: 1; min-width: 0; } .iv-pc-top .n { font-size: 15px; font-weight: 700; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .iv-pc-top .s { font-size: 12px; color: var(--hint); margin-top: 2px; } .iv-pc-top .t { text-align: right; font-weight: 800; font-size: 15px; line-height: 1.3; }
+  .iv-pc .iva { margin: 8px 0 0; }
+  .iva { border: 1px solid var(--line); border-radius: 18px; margin: 0 0 8px; background: var(--card); overflow: hidden; transition: border-color .3s, box-shadow .3s; }
+  .iva.op { border-color: rgba(139,92,246,.55); box-shadow: 0 8px 28px rgba(124,58,237,.16); }
+  .iva-h { padding: 12px 14px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .iva-t { display: flex; align-items: center; gap: 7px; } .iva-t .am { margin-left: auto; font-size: 16px; font-weight: 800; white-space: nowrap; }
+  .iva-t .who { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .iva-cv { color: var(--hint); font-size: 12px; transition: transform .3s; flex: none; } .iva.op .iva-cv { transform: rotate(180deg); color: #a78bfa; }
+  .iva-s { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--hint); margin-top: 6px; flex-wrap: wrap; }
+  .iva .bar { margin-top: 8px; }
+  .iva-b { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .35s cubic-bezier(.2,.8,.2,1); }
+  .iva.op .iva-b { grid-template-rows: 1fr; } .iva-b > div { overflow: hidden; min-height: 0; }
+  .iva-in { padding: 0 14px 12px; border-top: 1px solid var(--line); }
+  .iva-mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 12px 0 6px; }
+  .iva-mini div { background: var(--card2); border-radius: 12px; padding: 8px; min-width: 0; } .iva-mini b { display: block; font-size: 13.5px; overflow-wrap: anywhere; }
+  .iva-mini span { font-size: 10.5px; color: var(--hint); }
+  .iva-pr { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-top: 1px solid var(--line); font-size: 13.5px; }
+  .iva-pr .d { width: 84px; color: var(--hint); flex: none; } .iva-pr .a { flex: 1; font-weight: 700; white-space: nowrap; }
+  .iva-pr.hl { background: rgba(16,185,129,.07); border-radius: 12px; }
+  .iva-st { font-size: 11.5px; font-weight: 700; padding: 5px 9px; border-radius: 9px; white-space: nowrap; }
+  .iva-st.ok { background: rgba(52,211,153,.14); color: #34d399; } .iva-st.wt { background: rgba(251,191,36,.15); color: #f5b301; }
+  .iva-st.fu { background: var(--card2); color: var(--hint); } .iva-st.late { background: rgba(248,113,113,.14); color: #f87171; }
+  .iva-btn { font-size: 12.5px; font-weight: 800; padding: 7px 12px; border-radius: 10px; border: 0; background: #7c3aed; color: #fff; white-space: nowrap; }
+  .iva-btn.g { background: #10b981; color: #04120c; }
+  .iva-more { display: block; width: 100%; background: none; border: 0; text-align: center; font-size: 12.5px; color: #a78bfa; padding: 8px 0 2px; }
+  .iva .inv-act { margin-top: 10px; }
+  .iv-hero { margin: 0 0 12px; padding: 20px; border-radius: 26px; color: #fff;
+    background: radial-gradient(120% 140% at 100% 0, #5b21b6 0, #241a4a 45%, #141126 100%); border: 1px solid #33285e; }
+  .iv-hero .t { font-size: 13px; color: #c9c1ee; } .iv-hero .v { font-size: 30px; font-weight: 800; letter-spacing: -.6px; margin-top: 2px; line-height: 1.15; }
+  .iv-hero .v2 { font-size: 16px; font-weight: 700; color: #d8d1ff; margin-top: 2px; }
+  .iv-eq { margin-top: 14px; background: rgba(255,255,255,.07); border-radius: 16px; padding: 2px 14px; }
+  .iv-eq div { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; font-size: 14px; border-top: 1px solid rgba(255,255,255,.08); }
+  .iv-eq div:first-child { border: 0; } .iv-eq span { color: #d8d1ff; } .iv-eq b { text-align: right; }
+  .iv-pay { padding: 14px; border-radius: 20px; margin: 0 0 10px; background: linear-gradient(90deg, rgba(52,211,153,.16), rgba(52,211,153,.04)); border: 1px solid rgba(52,211,153,.35); }
+  .iv-pay .r1 { display: flex; align-items: center; gap: 10px; font-size: 14px; } .iv-pay .r1 b { margin-left: auto; font-size: 17px; white-space: nowrap; }
+  .iv-pay .iva-btn { display: block; width: 100%; margin-top: 12px; padding: 13px; font-size: 15px; }
+  .iv-yr { display: flex; background: var(--card2); border-radius: 12px; padding: 3px; }
+  .iv-yr button { background: none; border: 0; padding: 6px 10px; font-size: 12.5px; font-weight: 700; color: var(--hint); border-radius: 9px; }
+  .iv-yr button.on { background: var(--text); color: var(--bg); }
+  .iv-fl { display: flex; gap: 14px; font-size: 12px; color: var(--hint); margin: 10px 0 6px; flex-wrap: wrap; }
+  .iv-fl i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+  .iv-res { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .iv-res div { background: var(--card2); border-radius: 14px; padding: 10px; min-width: 0; } .iv-res b { display: block; font-size: 15px; overflow-wrap: anywhere; }
+  .iv-res span { font-size: 11px; color: var(--hint); } .iv-res .hi { background: linear-gradient(135deg, rgba(124,58,237,.3), var(--card2)); } .iv-res .hi b { color: #c4b5fd; }
+  .iv-new { display: block; width: 100%; margin: 6px 0 12px; padding: 15px; border-radius: 18px; border: 0; font-weight: 800; font-size: 15px; color: #fff;
+    background: linear-gradient(135deg, #a78bfa, #7c3aed 55%, #6366f1); box-shadow: 0 10px 26px rgba(124,58,237,.3); }
+  .iv-sw { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--hint); margin-top: 8px; }
+  .iv-sw button { margin-left: auto; }
+  .iva-pr.x { display: none; } .iva.all .iva-pr.x { display: flex; }
+  .iva-more .m2 { display: none; } .iva.all .iva-more .m1 { display: none; } .iva.all .iva-more .m2 { display: inline; }
   .ivs summary { list-style: none; cursor: pointer; } .ivs summary::-webkit-details-marker { display: none; }
   .ivs summary::after { content: " ›"; color: var(--hint); }
   .ivs-h { font-size: 12.5px; color: var(--hint); margin: 14px 0 6px; font-weight: 600; }
@@ -4731,9 +4831,10 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <div class="hint" style="font-size:12.5px;margin:0 4px 14px;line-height:1.45" id="ivc-note"></div>
       <button class="btn btn-main ivc-go" style="width:100%" id="inv-send">Инвестировать</button>
     </div>
-    <div class="card" id="inv-main">
+    <div id="inv-main">
       <div id="inv-me"></div>
-      <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div>
+      <details class="iv-card"><summary class="hint" style="font-size:13px;cursor:pointer" id="inv-rules-t">ℹ️ Как это работает</summary>
+        <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div></details>
     </div>
   </div>
 
@@ -4965,8 +5066,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   <!-- ИНВЕСТИЦИИ (отдельная страница руководителя) -->
   <div id="view-invest-admin" class="hidden">
     <div class="page-title">💰 Инвестиции</div>
-    <div class="page-sub">Сотрудники и клиенты: кому можно, заявки, итоги продаж за месяц и выплаты</div>
-    <div class="card"><div id="inv-admin"></div></div>
+    <div class="page-sub">Портфель, инвесторы и выплаты</div>
+    <div id="inv-admin"></div>
   </div>
 
   <!-- ПАНЕЛЬ КЛИЕНТА -->
@@ -7056,69 +7157,301 @@ function invTiles(items) {
   return `<div class="inv-tiles">${items.map(([v, label, color]) =>
     `<div><b style="${color ? "color:" + color : ""}">${typeof v === "string" ? v : sumM(v).replace(/ · /g, "<br>")}</b><span>${label}</span></div>`).join("")}</div>`;
 }
-function invItem(r, admin) {
-  if (r.itype === "murabaha") return invItemMur(r, admin);
-  const sum = n => invSum(n, r.currency);
-  let sub = "", act = "", months = "";
-  if (r.status === "pending") {
-    sub = `<span>${IL("подана", "yuborilgan")} ${r.created} · ${IL("на " + r.months + " мес.", r.months + " oyga")}</span><span>${IL("ожидаемая прибыль", "kutilayotgan foyda")} ${sum(r.min_total)} – ${sum(r.max_total)}</span>`;
-    act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-ok="${r.id}">✅ Деньги получил</button>
-                   <button class="btn btn-soft btn-sm" data-inv-no="${r.id}">✕ Отклонить</button></div>`
-                : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-inv-cancel="${r.id}">${IL("Отменить заявку", "Arizani bekor qilish")}</button></div>`;
-  } else if (["active", "rating", "matured"].includes(r.status)) {
-    sub = `<span>${r.start} → ${r.end}</span><span style="color:var(--green)">${IL("прибыль", "foyda")} +${sum(r.accrued)}</span>`;
-    if (r.status === "active") sub += `<span style="width:100%">${IL("ещё", "yana")} ${daysWord(r.days_left)} · ${IL("ожидается в конце", "oxirida kutilmoqda")}: ${sum(r.amount + r.min_total)} – ${sum(r.amount + r.max_total)}</span>`;
-    else if (r.status === "rating") sub += `<span style="width:100%;color:var(--orange)">${IL("Срок закончился — ждём оценку последнего месяца", "Muddat tugadi — oxirgi oy bahosi kutilmoqda")}</span>`;
-    else sub += `<span style="width:100%;color:var(--green)">${IL("Срок закончился — к выплате", "Muddat tugadi — to'lovga")} <b>${sum(r.payout)}</b></span>`;
-    if (admin && r.status === "matured")
-      act = `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-paid="${r.id}">💸 Выплачено ${sum(r.payout)}</button></div>`;
-    if (r.early) {
-      sub += `<span style="width:100%;color:var(--orange)">${IL(`↩️ Заявка на досрочный выход: вернуть капитал ${sum(r.amount)}, доля прибыли +${sum(r.accrued)} не выплачивается`, `↩️ Muddatidan oldin chiqish arizasi: kapital ${sum(r.amount)} qaytariladi, foyda ulushi +${sum(r.accrued)} to'lanmaydi`)}</span>`;
-      if (r.early_info) sub += `<span style="width:100%;color:var(--text);line-height:1.5">👤 ${esc(r.early_info.name)}<br>📞 ${esc(r.early_info.phone)}<br>💳 ${esc(r.early_info.requisites)}</span>`;
-      act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-name="${esc(r.name)}">✅ Вернуть капитал ${sum(r.amount)}</button>
-                     <button class="btn btn-soft btn-sm" data-early-no="${r.id}">✕ Отклонить</button></div>`
-                  : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early-cancel="${r.id}">${IL("Передумал — оставить инвестицию", "Fikrimdan qaytdim — investitsiya qolsin")}</button></div>`;
-    } else if (!admin && r.status === "active") {
-      act = `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-accrued="${r.accrued}">${IL("↩️ Досрочный выход", "↩️ Muddatidan oldin chiqish")}</button></div>`;
-    }
-    if (r.months_list.length) months = `<details class="inv-months"><summary>${IL("Доля прибыли по месяцам", "Oylar bo'yicha foyda ulushi")}</summary><div class="mchips">${
-      r.months_list.map(m => `<span>${esc(invMonth(m.month, m.title).split(" ")[0].slice(0, 3))}${m.share < 100 ? IL(" (неполн.)", " (to'liq emas)") : ""} ${
-        m.level ? LVL()[m.level].emoji + " +" + sum(m.earned) : "⏳"}</span>`).join("")}</div></details>`;
-  } else if (r.status === "withdrawn") {
-    sub = `<span>${r.start} → ${r.end}</span><span>${IL("досрочный выход · возвращено", "muddatidan oldin · qaytarildi")} ${sum(r.payout)}${r.pay_method_title ? " · " + r.pay_method_title : ""}</span>`;
-  } else if (r.status === "paid") {
-    sub = `<span>${r.start} → ${r.end}</span><span>${IL("доля прибыли", "foyda ulushi")} ${sum(r.accrued)}</span>`;
-  } else {
-    sub = `<span>${r.created}</span>`;
-  }
-  const bar = ["active", "rating", "matured"].includes(r.status)
-    ? `<div class="bar mini-bar"><div style="width:${r.progress}%"></div></div>` : "";
-  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)} <span class="hint" style="font-size:13px;font-weight:500">· ${r.months} ${IL("мес.", "oy")}</span></b>
-    <span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span></div>
-    ${bar}<div class="inv-sub hint">${sub}</div>${months}${act}</div>`;
+/* ===== RADI Invest v2: раскрывающиеся инвестиции, выплаты «💸 Оплатил» → «✅ Получил», портфель и прогноз ===== */
+let ivOpenId = null;
+const IV_COLORS = ["#7c3aed", "#2563eb", "#db2777", "#0891b2", "#ca8a04", "#16a34a"];
+const ivAvColor = s => IV_COLORS[[...String(s || "")].reduce((a, ch) => a + ch.charCodeAt(0), 0) % IV_COLORS.length];
+const ivAv = name => `<div class="iv-av" style="background:${ivAvColor(name)}">${esc((String(name || "?").trim()[0] || "?").toUpperCase())}</div>`;
+const ivKindTag = r => r.itype === "murabaha" ? `<span class="iv-tag mr">🤝 ${IL("Мурабаха", "Murobaha")}</span>` : `<span class="iv-tag mu">📈 ${IL("Мудараба", "Mudoraba")}</span>`;
+const ivWhoTag = k => k === "client" ? `<span class="iv-tag cl">клиент</span>` : `<span class="iv-tag st">сотрудник</span>`;
+const ivShort = (n, cur) => { const c = invCur(cur);
+  if (!c.cents && Math.abs(n) >= 1e6) return (Math.round(n / 1e5) / 10).toLocaleString("ru-RU") + IL(" млн сум", " mln so'm");
+  if (c.cents && Math.abs(n) >= 1e5) return "$" + Math.round(n / 1000).toLocaleString("ru-RU") + "k";
+  return invSum(n, cur); };
+const ivR = (n, cur) => invSum(Math.round(n), cur);  // крупные итоги — без копеек
+const ivRangeS = (a, b, cur) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.003) ? ivR((a + b) / 2, cur) : ivR(a, cur) + " – " + ivR(b, cur);
+const IV_LIVE = ["active", "rating", "matured"];
+const ivNm = n => String(n || "").replace(/ \(клиент[^)]*\)$/, "");  // «Dilnoza (клиент, +998…)» → «Dilnoza»
+/* строка графика выплат Мурабахи */
+function ivPayRow(r, x, admin, isNext) {
+  const s = n => invSum(n, r.currency);
+  let st;
+  if (x.st === "received") st = `<span class="iva-st ok">✅ ${IL("получено", "olindi")}</span>`;
+  else if (x.st === "paid") st = admin ? `<span class="iva-st wt">💸 ждём «получил»</span>`
+    : `<button class="iva-btn g" data-iv-rcv="${r.id}:${x.n}">✅ ${IL("Получил", "Oldim")}</button>`;
+  else if (admin && isNext && r.status !== "pending") st = `<button class="iva-btn" data-iv-pay="${r.id}:${x.n}" data-amt="${esc(s(x.amount))}" data-name="${esc(r.name || "")}">💸 Оплатил</button>`;
+  else st = x.st === "due" ? `<span class="iva-st late">⏰ ${IL("срок", "muddat")}</span>` : `<span class="iva-st fu">⏳ ${IL("впереди", "oldinda")}</span>`;
+  return `<div class="iva-pr${x.st === "paid" && !admin ? " hl" : ""}${x.hide ? " x" : ""}"><span class="d">${x.date}</span><span class="a">${s(x.amount)}</span>${st}</div>`;
 }
-/* Мурабаха (рассрочка): сумма к выплате известна заранее, график ровных выплат */
-function invItemMur(r, admin) {
-  const sum = n => invSum(n, r.currency);
-  let sub = `<span style="width:100%">🤝 ${IL("Рассрочка (Мурабаха)", "Murobaha")} · ${IL("наценка", "ustama")} ${pctS(r.pct)}% ${IL("в месяц", "oyiga")} · ${pctS(r.pct_total)}% ${IL("за срок", "muddatga")}</span>`
-    + `<span style="width:100%">${IL("к выплате", "to'lovga")} <b style="color:var(--text)">${sum(r.total)}</b> · ${IL("по", "har oy")} <b style="color:var(--text)">${sum(r.monthly)}</b>${IL(" в месяц", "")}</span>`;
-  let act = "", sched = "";
-  if (r.status === "pending") {
-    sub = `<span>${IL("подана", "yuborilgan")} ${r.created}</span>` + sub;
-    act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-ok="${r.id}">✅ Деньги получил</button>
-                   <button class="btn btn-soft btn-sm" data-inv-no="${r.id}">✕ Отклонить</button></div>`
-                : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-inv-cancel="${r.id}">${IL("Отменить заявку", "Arizani bekor qilish")}</button></div>`;
-  } else if (["active", "matured", "paid"].includes(r.status)) {
-    sub = `<span>${r.start} → ${r.end}</span>` + sub;
-    if (r.next_pay && r.status === "active") sub += `<span style="width:100%;color:var(--green)">${IL("следующая выплата", "keyingi to'lov")} ${r.next_pay.date} — ${sum(r.next_pay.amount)}</span>`;
-    if (admin && r.status === "matured")
-      act = `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-paid="${r.id}">✔️ Все выплаты сделаны</button></div>`;
-    if ((r.schedule || []).length) sched = `<details class="inv-months"><summary>${IL("График выплат", "To'lov jadvali")} · ${r.due_count || 0}/${r.months}</summary><div class="mchips">${
-      r.schedule.map(x => `<span${x.past ? ' style="opacity:.55"' : ""}>${x.past ? "✓" : "⏳"} ${x.date} · ${sum(x.amount)}</span>`).join("")}</div></details>`;
-  } else sub = `<span>${r.created}</span>` + sub;
-  const bar = ["active", "matured"].includes(r.status) ? `<div class="bar mini-bar"><div style="width:${r.progress}%"></div></div>` : "";
-  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)} <span class="hint" style="font-size:13px;font-weight:500">· ${r.months} ${IL("мес.", "oy")}</span></b>
-    <span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span></div>${bar}<div class="inv-sub hint">${sub}</div>${sched}${act}</div>`;
+/* кнопки действий: заявка, выплата Мудараба, досрочный выход */
+function ivActs(r, admin) {
+  const s = n => invSum(n, r.currency);
+  if (r.status === "pending") return admin
+    ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-ok="${r.id}">✅ Деньги получил</button><button class="btn btn-soft btn-sm" data-inv-no="${r.id}">✕ Отклонить</button></div>`
+    : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-inv-cancel="${r.id}">${IL("Отменить заявку", "Arizani bekor qilish")}</button></div>`;
+  if (r.early) {
+    const info = `<div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.5;color:var(--orange)">${IL(`↩️ Заявка на досрочный выход: вернуть капитал ${s(r.amount)}, доля прибыли +${s(r.accrued)} не выплачивается`, `↩️ Muddatidan oldin chiqish arizasi: kapital ${s(r.amount)} qaytariladi, foyda ulushi +${s(r.accrued)} to'lanmaydi`)}</div>`
+      + (r.early_info && admin ? `<div class="hint" style="font-size:12.5px;line-height:1.5;color:var(--text)">👤 ${esc(r.early_info.name)}<br>📞 ${esc(r.early_info.phone)}<br>💳 ${esc(r.early_info.requisites)}</div>` : "");
+    return info + (admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-name="${esc(r.name || "")}">✅ Вернуть капитал ${s(r.amount)}</button>
+        <button class="btn btn-soft btn-sm" data-early-no="${r.id}">✕ Отклонить</button></div>`
+      : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early-cancel="${r.id}">${IL("Передумал — оставить инвестицию", "Fikrimdan qaytdim — investitsiya qolsin")}</button></div>`);
+  }
+  if (r.itype !== "murabaha" && admin && r.status === "matured")
+    return `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-paid="${r.id}">💸 Оплатил ${s(r.payout)}</button></div>`;
+  if (r.itype !== "murabaha" && r.status === "rating")
+    return `<div class="hint" style="font-size:12.5px;margin-top:10px;color:var(--orange)">${IL("Срок закончился — ждём оценку последнего месяца", "Muddat tugadi — oxirgi oy bahosi kutilmoqda")}</div>`;
+  if (r.itype !== "murabaha" && !admin && r.status === "active")
+    return `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-accrued="${r.accrued}">${IL("↩️ Досрочный выход", "↩️ Muddatidan oldin chiqish")}</button></div>`;
+  return "";
+}
+/* одна инвестиция: короткая строка, по нажатию плавно раскрывается (выплаты, доля прибыли, кнопки) */
+function ivAcc(r, admin, withName) {
+  const s = n => invSum(n, r.currency), mur = r.itype === "murabaha", live = IV_LIVE.includes(r.status), wait = (r.wait || []).length;
+  let sub;
+  if (r.status === "pending") sub = `<span>${IL("заявка от", "ariza")} ${r.created}</span><span>${r.months} ${IL("мес.", "oy")}</span>`;
+  else if (mur && (r.schedule || []).length) sub = `<span>${IL("выплачено", "to'landi")} ${r.due_count || 0} / ${r.months}</span><span>${r.next_pay
+    ? IL("след. ", "keyingi ") + r.next_pay.date.slice(0, 5) + " — " + s(r.next_pay.amount) : IL("всё выплачено", "hammasi to'landi")}</span>`;
+  else if (r.start) sub = `<span>${r.start} → ${r.end}</span><span style="color:var(--green)">+${s(r.accrued)}</span>`;
+  else sub = `<span>${r.created}</span>`;
+  const chip = r.early ? `<span class="chip pending">↩️</span>` : r.status !== "active" ? `<span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span>` : "";
+  const wt = wait ? `<span class="iva-st wt">💸 ${admin ? "ждём «получил»" : IL("подтвердите", "tasdiqlang")}</span>` : "";
+  const top = withName
+    ? `<span class="who">${esc(ivNm(r.name))}</span><span class="am">${s(r.amount)}</span><span class="iva-cv">▾</span>`
+    : `${ivKindTag(r)}<span class="am">${s(r.amount)}</span><span class="iva-cv">▾</span>`;
+  const tags = chip || wt ? `<div class="iv-chips" style="margin:8px 0 0;gap:5px">${chip}${wt}</div>` : "";
+  const head = `<div class="iva-h" data-iva="${r.id}"><div class="iva-t">${top}</div>
+    ${tags}${live || r.status === "paid" ? `<div class="bar mini-bar"><div style="width:${r.status === "paid" ? 100 : r.progress}%"></div></div>` : ""}
+    <div class="iva-s">${withName ? `<span>${ivKindTag(r)} · ${r.months} ${IL("мес.", "oy")}</span>` : ""}${sub}</div></div>`;
+  let mini, rows = "";
+  if (mur) {
+    mini = [[s(r.total), IL("всего к выплате", "jami to'lov")], [s(r.received || 0), IL("получено", "olindi"), "var(--green)"],
+      [pctS(r.pct) + "%", IL("в месяц · ", "oyiga · ") + pctS(r.pct_total) + "%"]];
+    const sc = r.schedule || [], first = sc.findIndex(x => !x.past);
+    if (sc.length) {
+      const a = Math.max(0, (first < 0 ? sc.length : first) - 2), b = a + 5, many = sc.length > 6;
+      rows = `<div class="hint" style="font-size:12.5px;margin:10px 2px 2px">${IL("График выплат", "To'lov jadvali")}</div>`
+        + sc.map((x, i) => ivPayRow(r, Object.assign({}, x, {hide: many && (i < a || i >= b)}), admin, i === first)).join("")
+        + (many ? `<button class="iva-more" data-iv-more><span class="m1">${IL("все выплаты", "barcha to'lovlar")} · ${sc.length} ▾</span><span class="m2">${IL("свернуть", "yig'ish")} ▴</span></button>` : "");
+    }
+  } else {
+    mini = r.status === "pending"
+      ? [[s(r.min_total) + " – " + s(r.max_total), IL("ожидаемая прибыль", "kutilayotgan foyda"), "var(--green)"], [r.months + IL(" мес.", " oy"), IL("срок", "muddat")], [r.created, IL("подана", "yuborilgan")]]
+      : live ? [["+" + s(r.accrued), IL("доля прибыли", "foyda ulushi"), "var(--green)"], [ivRangeS(r.amount + r.min_total, r.amount + r.max_total, r.currency), IL("в конце срока", "muddat oxirida")],
+                [daysWord(r.days_left || 0), IL("осталось", "qoldi")]]
+      : [[s(r.payout), IL("выплачено", "to'landi")], ["+" + s(r.accrued), IL("доля прибыли", "foyda ulushi"), "var(--green)"], [r.months + IL(" мес.", " oy"), IL("срок", "muddat")]];
+    if ((r.months_list || []).length) rows += `<div class="hint" style="font-size:12.5px;margin:10px 2px 0">${IL("Доля прибыли по месяцам", "Oylar bo'yicha foyda ulushi")}</div><div class="mchips">${
+      r.months_list.map(m => `<span>${esc(invMonth(m.month, m.title).split(" ")[0].slice(0, 3))}${m.share < 100 ? "*" : ""} ${m.level ? LVL()[m.level].emoji + " +" + s(m.earned) : "⏳"}</span>`).join("")}</div>`;
+    if (r.final) rows += `<div class="iva-pr${!admin && !r.final.received_at ? " hl" : ""}" style="margin-top:8px"><span class="d">${r.final.paid_at}</span><span class="a">${s(r.payout)}</span>${
+      r.final.received_at ? `<span class="iva-st ok">✅ ${IL("получено", "olindi")}</span>` : admin ? `<span class="iva-st wt">💸 ждём «получил»</span>`
+      : `<button class="iva-btn g" data-iv-rcv="${r.id}:0">✅ ${IL("Получил", "Oldim")}</button>`}</div>`;
+  }
+  const body = `<div class="iva-b"><div><div class="iva-in"><div class="iva-mini">${mini.map(([v, l, c]) => `<div><b${c ? ` style="color:${c}"` : ""}>${v}</b><span>${l}</span></div>`).join("")}</div>
+    ${rows}${ivActs(r, admin)}</div></div></div>`;
+  return `<div class="iva${ivOpenId === r.id ? " op" : ""}">${head}${body}</div>`;
+}
+function invItem(r, admin) { return ivAcc(r, admin, admin); }
+document.addEventListener("click", e => {
+  const h = e.target.closest("[data-iva]");
+  if (h && !e.target.closest("button")) {
+    const el = h.parentElement, open = !el.classList.contains("op");
+    document.querySelectorAll(".iva.op").forEach(x => { if (x !== el) x.classList.remove("op"); });
+    el.classList.toggle("op", open); ivOpenId = open ? +h.dataset.iva : null;
+    if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+    return;
+  }
+  const more = e.target.closest("[data-iv-more]");
+  if (more) { more.closest(".iva").classList.toggle("all"); return; }
+  const after = () => { if (view === "shop" && typeof shopSub !== "undefined" && shopSub === "client") shopClient(); };
+  const p = e.target.closest("[data-iv-pay]");
+  if (p) { const [id, n] = p.dataset.ivPay.split(":").map(Number);
+    tg.showConfirm(`💸 Оплатили ${p.dataset.amt}${p.dataset.name ? " — " + p.dataset.name : ""}?\nИнвестору придёт сообщение с кнопкой «✅ Получил».`,
+      ok => ok && action("/api/invest_payout", {id, n}).then(after)); return; }
+  const g = e.target.closest("[data-iv-rcv]");
+  if (g) { const [id, n] = g.dataset.ivRcv.split(":").map(Number);
+    tg.showConfirm(IL("Подтвердить, что деньги получены?", "Pulni olganingizni tasdiqlaysizmi?"), ok => ok && action("/api/invest_received", {id, n})); }
+});
+
+/* ----- прогноз капитала: без и с реинвестицией каждой выплаты (Мурабаха — снова в рассрочку, Мудараба — снова в торговлю) ----- */
+let ivYears = 3, ivFcCur = null;
+function ivSim(rows, cur, H, reinvest, scen) {
+  const st = invSt(), cfg = data.invest_cfg, t = new Date();
+  const mdiff = ds => { const [d, mo, y] = ds.split(".").map(Number); let k = (y - t.getFullYear()) * 12 + (mo - 1 - t.getMonth()); if (d > t.getDate()) k += 1; return Math.max(1, k); };
+  const flows = {}, add = (k, cash, prin, src) => (flows[k] = flows[k] || []).push({cash, prin, src});
+  let prin = 0;
+  rows.filter(r => r.currency === cur && IV_LIVE.includes(r.status)).forEach(r => {
+    if (r.itype === "murabaha") (r.schedule || []).filter(x => !x.past).forEach(x => {
+      prin += r.amount / r.months; add(mdiff(x.date), x.amount, r.amount / r.months, {t: "mr", term: r.months, pct: r.pct}); });
+    else { prin += r.amount; add(mdiff(r.end), r.amount + (scen === "min" ? r.min_total : r.max_total), r.amount, {t: "mu", term: r.months}); }
+  });
+  const thr = invCur(cur).cents ? 1000 : 1000 * (+st.usd_rate || 12800);
+  let cash = 0, pool = 0, src = null; const out = [prin];
+  for (let k = 1; k <= H; k++) {
+    (flows[k] || []).forEach(f => { prin -= f.prin;
+      if (!reinvest) { cash += f.cash; return; }
+      if (f.src.t === "mu") { const P = f.cash, T = f.src.term, a = scen === "min" ? cfg.annual_min : cfg.annual_max; prin += P; add(k + T, P * (1 + a / 100 * T / 12), P, f.src); }
+      else { pool += f.cash; src = f.src; } });
+    if (reinvest && src && pool >= thr) { const P = pool, T = src.term, p = +st.murabaha_pct || src.pct; prin += P;
+      for (let i = 1; i <= T; i++) add(k + i, P * (1 + p * T / 100) / T, P / T, src); pool = 0; }
+    out.push(cash + pool + prin);
+  }
+  return out;
+}
+function ivForecast(m) {
+  const curs = [...new Set(m.items.filter(r => IV_LIVE.includes(r.status)).map(r => r.currency))];
+  if (!curs.length) return "";
+  if (!curs.includes(ivFcCur)) ivFcCur = curs.includes("USD") ? "USD" : curs[0];
+  const cur = ivFcCur, H = ivYears * 12, got = (m.received || {})[cur] || 0;
+  const sim = (re, sc) => ivSim(m.items, cur, H, re, sc).map(v => v + got);
+  const a0 = sim(false, "min"), a1 = sim(false, "max"), b0 = sim(true, "min"), b1 = sim(true, "max");
+  const A = a0.map((v, i) => (v + a1[i]) / 2), B = b0.map((v, i) => (v + b1[i]) / 2);
+  const W = 320, Hh = 140, lo = Math.min(...A) * 0.97, hi = Math.max(...B) * 1.02 || 1;
+  const pt = arr => arr.map((v, i) => `${(i * W / H).toFixed(1)},${(Hh - (v - lo) / (hi - lo) * Hh).toFixed(1)}`).join(" ");
+  const grid = Array.from({length: ivYears}, (_, y) => { const x = (y + 1) * W / ivYears;
+    return `<line x1="${x}" y1="0" x2="${x}" y2="${Hh}" stroke="currentColor" stroke-opacity=".12" stroke-dasharray="3 4"/><text x="${x - 3}" y="${Hh + 14}" fill="currentColor" fill-opacity=".55" font-size="10" text-anchor="end">${y + 1} ${IL(y ? "года" : "год", "yil")}</text>`; }).join("");
+  const svg = `<svg viewBox="0 0 ${W} ${Hh + 18}" width="100%" style="display:block;color:var(--text)"><defs><linearGradient id="ivg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a78bfa" stop-opacity=".45"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0"/></linearGradient></defs>
+    ${grid}<polygon points="${pt(B)} ${W},${Hh} 0,${Hh}" fill="url(#ivg)"/><polyline points="${pt(B)}" fill="none" stroke="#a78bfa" stroke-width="3" stroke-linejoin="round"/>
+    <polyline points="${pt(A)}" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="2" stroke-dasharray="5 4"/></svg>`;
+  const mu = m.items.some(r => r.currency === cur && IV_LIVE.includes(r.status) && r.itype !== "murabaha");
+  return `<div class="iv-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:16px">📈 ${IL("Прогноз", "Prognoz")}</b>
+      <div class="iv-yr">${[1, 2, 3].map(y => `<button data-iv-yr="${y}" class="${y === ivYears ? "on" : ""}">${y} ${IL(y > 1 ? "года" : "год", "yil")}</button>`).join("")}</div></div>
+    ${curs.length > 1 ? `<div class="iv-chips" style="margin:10px 0 0">${curs.map(k => `<button data-iv-fc="${k}" class="${k === cur ? "on" : ""}">${esc(invCur(k).sign)}</button>`).join("")}</div>` : ""}
+    <div class="iv-fl"><span><i style="background:#a78bfa"></i>${IL("с реинвестицией", "qayta investitsiya bilan")}</span><span><i style="background:var(--hint)"></i>${IL("без реинвестиции", "qayta investitsiyasiz")}</span></div>
+    ${svg}
+    <div class="iv-res"><div><b>${ivRangeS(a0[H], a1[H], cur)}</b><span>${IL("без реинвестиции", "qayta investitsiyasiz")}</span></div>
+      <div class="hi"><b>${ivRangeS(b0[H], b1[H], cur)}</b><span>${IL("с реинвестицией", "qayta investitsiya bilan")} · <span style="color:var(--green)">+${invSum(B[H] - A[H], cur)}</span></span></div></div>
+    <div class="hint" style="font-size:11.5px;margin-top:10px;line-height:1.45">${IL(
+      `Через ${ivYears} ${ivYears > 1 ? "года" : "год"}, если каждую выплату снова вкладывать на тех же условиях (Мурабаха — когда накопится ${invCur(cur).cents ? "1 000 $" : invSum(1000 * (+invSt().usd_rate || 12800), cur)}). ${mu ? "Доля прибыли Мудараба зависит от продаж — показан диапазон. " : ""}Ожидаемая прибыль, не гарантия.`,
+      `${ivYears} yildan keyin, har bir to'lovni shu shartlarda qayta investitsiya qilsangiz. ${mu ? "Mudoraba foyda ulushi savdoga bog'liq — oraliq ko'rsatilgan. " : ""}Kutilayotgan foyda, kafolat emas.`)}</div></div>`;
+}
+/* кабинет инвестора: капитал в конце сроков, выплаты к подтверждению, прогноз, мои инвестиции */
+let ivNew = false;
+function ivInvestorDash(m) {
+  const items = m.items.filter(r => r.status !== "rejected"), live = items.filter(r => IV_LIVE.includes(r.status));
+  const curs = [...new Set(live.map(r => r.currency))].sort((a, b) => (b === "USD") - (a === "USD"));
+  const by = (cur, f) => live.filter(r => r.currency === cur).reduce((a, r) => a + f(r), 0);
+  let hero = "";
+  if (curs.length) {
+    const endS = cur => ivRangeS(by(cur, r => r.amount + r.min_total), by(cur, r => r.amount + r.max_total), cur);
+    const prof = cur => { const a = by(cur, r => r.min_total), b = by(cur, r => r.max_total); return "+" + ivRangeS(a, b, cur); };
+    hero = `<div class="iv-hero"><div class="t">${IL("Капитал в конце сроков", "Muddat oxirida kapital")}</div><div class="v">${endS(curs[0])}</div>
+      ${curs.slice(1).map(k => `<div class="v2">+ ${endS(k)}</div>`).join("")}
+      <div class="iv-eq"><div><span>${IL("Вложено", "Kiritilgan")}</span><b>${curs.map(k => invSum(by(k, r => r.amount), k)).join("<br>")}</b></div>
+        <div><span>+ ${IL("ожидаемая прибыль", "kutilayotgan foyda")}</span><b style="color:#6ee7b7">${curs.map(prof).join("<br>")}</b></div>
+        <div><span>${IL("Уже получено", "Allaqachon olindi")}</span><b>${sumM(m.received || {})}</b></div></div></div>`;
+  }
+  const payH = items.filter(r => (r.wait || []).length).map(r => { const w = r.wait, tot = w.reduce((a, x) => a + x.amount, 0);
+    return `<div class="iv-pay"><div class="r1">💸 <span>${IL("Вам выплачено", "Sizga to'landi")}</span><b>${invSum(tot, r.currency)}</b></div>
+    <div class="hint" style="font-size:12px;margin-top:4px">${r.itype === "murabaha" ? IL("Мурабаха", "Murobaha") + ` №${r.id} · ` + (w.length > 1 ? IL(`выплаты ${w[0].n}–${w[w.length - 1].n} из ${r.months}`, `${w[0].n}–${w[w.length - 1].n}/${r.months} to'lovlar`) : `${w[0].n}/${r.months}`)
+      : IL("Инвестиция", "Investitsiya") + ` №${r.id}`}</div>
+    <button class="iva-btn g" data-iv-rcv="${r.id}:${w.length > 1 ? -1 : w[0].n}">✅ ${IL("Получил", "Oldim")}${w.length > 1 ? " · " + w.length : ""}</button></div>`; }).join("");
+  return hero + payH + ivForecast(m)
+    + (items.length ? `<div class="iv-h">${IL("Мои инвестиции", "Mening investitsiyalarim")} · ${items.length}</div>` + items.map(r => ivAcc(r, false, false)).join("") : "")
+    + `<button class="iv-new" id="iv-new">＋ ${IL("Новая инвестиция", "Yangi investitsiya")}</button>`;
+}
+
+/* ----- экран руководителя (вариант Б): Портфель · Инвесторы · Выплаты, ⚙️ — настройки и итог месяца ----- */
+let ivaTab = "port", ivaWho = "all", ivaKind = "all", ivaTodo = false, ivaSet = false;
+function ivGroups(rows) {
+  const g = {};
+  rows.forEach(r => { const k = r.user_id ? "u" + r.user_id : "e" + r.erp_client_id;
+    (g[k] = g[k] || {key: k, name: ivNm(r.name), kind: r.kind || "staff", items: []}).items.push(r); });
+  return Object.values(g);
+}
+function ivGroupCard(p, rate) {
+  const live = p.items.filter(r => IV_LIVE.includes(r.status) || r.status === "pending");
+  const tot = {}, prof = {};
+  live.forEach(r => { tot[r.currency] = (tot[r.currency] || 0) + r.amount;
+    prof[r.currency] = (prof[r.currency] || 0) + (r.itype === "murabaha" ? r.markup : r.accrued); });
+  const nx = live.map(r => r.next_pay && r.next_pay.date).filter(Boolean).sort((a, b) => a.split(".").reverse().join() < b.split(".").reverse().join() ? -1 : 1)[0];
+  return `<div class="iv-pc"><div class="iv-pc-top">${ivAv(p.name)}<div class="x"><div class="n">${esc(p.name || "")} ${ivWhoTag(p.kind)}</div>
+      <div class="s">${p.items.length} ${plural(p.items.length, "инвестиция", "инвестиции", "инвестиций")}${nx ? " · след. выплата " + nx.slice(0, 5) : ""}</div></div>
+      <div class="t">${Object.entries(tot).map(([k, v]) => ivShort(v, k)).join("<br>") || "—"}${Object.values(prof).some(v => v) ? `<div style="font-size:12px;color:var(--green);font-weight:700">+${Object.entries(prof).filter(([, v]) => v).map(([k, v]) => ivShort(v, k)).join(" · ")}</div>` : ""}</div></div>
+    ${p.items.map(r => ivAcc(r, true, false)).join("")}</div>`;
+}
+function ivRateBlock(o) {
+  let rate = "";
+  if (o.to_rate.length) rate = o.to_rate.map(t => `<div class="lvl-row"><b style="color:var(--orange)">⚠️ Оцените: ${esc(t.title.toLowerCase())}</b>${lvlButtons(t.month, t.title, null)}</div>`).join("");
+  else if (o.last_rated) rate = `<div class="lvl-row"><b>${esc(o.last_rated.title)}</b> <span class="hint" style="font-size:12.5px">· можно изменить</span>${lvlButtons(o.last_rated.month, o.last_rated.title, o.last_rated.level)}</div>`;
+  if (!o.current.level && !o.to_rate.some(t => t.month === o.current.month))
+    rate += `<div class="hint" style="font-size:12.5px;margin-top:6px">📅 ${esc(o.current.title)} можно будет оценить ${o.current.opens}</div>`;
+  return `<div class="inv-calc" style="margin-bottom:12px"><b style="color:var(--text)">📊 Итог месяца (Мудараба)</b>${rate}</div>`;
+}
+function renderInvestAdmin() {
+  const o = data.invest_admin, st = o.settings || {}, rate = +st.usd_rate || 12800;
+  const live = [...o.matured, ...o.active], all = [...o.pending, ...o.matured, ...o.active];
+  const due = o.mur_due || [], late = due.filter(x => x.late);
+  const todo = o.pending.length + o.matured.length + o.to_rate.length + o.early.length + o.access.length + late.length;
+  const usd = (v, k) => k === "USD" ? v : v / rate;
+  const seg = `<div style="display:flex;gap:8px;align-items:center"><div class="iv-seg" style="flex:1">${[["port", "Портфель"], ["people", "Инвесторы · " + ivGroups(all).length], ["pay", "Выплаты" + (due.length + o.matured.length ? " · " + (due.length + o.matured.length) : "")]]
+      .map(([k, t]) => `<button data-iva-tab="${k}" class="${ivaTab === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <button class="btn btn-soft" id="iva-gear" style="margin:0 0 12px;padding:10px 12px;${ivaSet ? "background:var(--accent);color:#fff" : ""}">⚙️</button></div>`;
+  let html = seg;
+  if (ivaSet) html += ivRateBlock(o) + invSettings(st) + invPeople(o.people || []);
+  if (ivaTab === "port") {
+    const segs = [["murabaha", "USD", "Мурабаха $", "#a78bfa"], ["murabaha", "UZS", "Мурабаха сум", "#c084fc"], ["mudaraba", "USD", "Мудараба $", "#fbbf24"], ["mudaraba", "UZS", "Мудараба сум", "#34d399"]]
+      .map(([t, k, l, c]) => ({l, c, k, v: live.filter(r => (r.itype || "mudaraba") === t && r.currency === k).reduce((a, r) => a + r.amount, 0)})).filter(x => x.v);
+    const totU = segs.reduce((a, x) => a + usd(x.v, x.k), 0);
+    let acc = 0; const grad = segs.map(x => { const a = acc; acc += usd(x.v, x.k) / totU * 100; return `${x.c} ${a}% ${acc}%`; }).join(",");
+    const byCur = {}; live.forEach(r => { byCur[r.currency] = (byCur[r.currency] || 0) + r.amount; });
+    const ppl = ivGroups(live), ncl = ppl.filter(p => p.kind === "client").length;
+    html += segs.length ? `<div class="iv-card iv-port"><div class="iv-donut" style="background:conic-gradient(${grad})"><div>${Object.entries(byCur).sort((a) => a[0] === "USD" ? -1 : 1)
+        .map(([k, v], i) => i ? `<span>+${ivShort(v, k)}</span>` : `<b>${ivShort(v, k)}</b>`).join("")}</div></div>
+      <div class="iv-lg">${segs.map(x => `<div><i style="background:${x.c}"></i>${x.l}<b>${ivShort(x.v, x.k)}</b></div>`).join("")}
+        <div class="hint" style="font-size:12px;margin-top:8px">👤 клиенты ${ncl} · 👔 сотрудники ${ppl.length - ncl}</div></div></div>`
+      : `<div class="iv-card empty">Работающих инвестиций пока нет. Откройте раздел людям: ⚙️ → «Кому можно инвестировать».</div>`;
+    if (todo) {
+      html += `<button class="iv-alert" id="iva-todo">⚡ <span>${todo} ${plural(todo, "дело ждёт", "дела ждут", "дел ждут")} вас</span><em>${ivaTodo ? "Скрыть" : "Открыть"}</em></button>`;
+      if (ivaTodo) html += (o.to_rate.length ? ivRateBlock(o) : "")
+        + (o.access.length ? `<div class="iv-h">🙋 Заявки на участие · ${o.access.length}</div>` + o.access.map(x => `<div class="iv-pc"><div class="iv-pc-top">${ivAv(x.name)}<div class="x"><div class="n">${esc(x.name)}</div>
+            <div class="s">подана ${x.created}${x.plan_amount ? " · планирует " + esc(x.plan_amount) : ""}</div></div></div>${x.note ? `<div class="hint" style="font-size:13px;margin-top:8px">💬 ${esc(x.note)}</div>` : ""}
+            <div class="inv-act"><button class="btn btn-main btn-sm" data-acc-ok="${x.user_id}">✅ Открыть доступ</button><button class="btn btn-soft btn-sm" data-acc-no="${x.user_id}">✕ Отклонить</button></div></div>`).join("") : "")
+        + (o.pending.length ? `<div class="iv-h">⏳ Ждут подтверждения денег · ${o.pending.length}</div>` + o.pending.map(r => ivAcc(r, true, true)).join("") : "")
+        + (late.length ? `<div class="iv-h">⏰ Просрочены выплаты · ${late.length}</div>` + ivDueRows(late, ivFirst(late)) : "")
+        + (o.matured.length ? `<div class="iv-h">🎉 Срок закончился — выплатить</div>` + o.matured.map(r => ivAcc(r, true, true)).join("") : "")
+        + (o.early.length ? `<div class="iv-h">↩️ Досрочный выход</div>` + o.early.map(r => ivAcc(r, true, true)).join("") : "");
+    }
+    const kd = (t, cls, ic, title) => { const rs = live.filter(r => (r.itype || "mudaraba") === t), tot = {};
+      rs.forEach(r => { tot[r.currency] = (tot[r.currency] || 0) + r.amount; });
+      const mon = t === "murabaha" ? due.reduce((a, x) => { a[x.currency] = (a[x.currency] || 0) + x.amount; return a; }, {}) : null;
+      return `<button class="iv-kd ${cls}" data-iva-kind="${t}"><div class="e">${ic}</div><b>${title}</b><div class="v">${Object.entries(tot).map(([k, v]) => ivShort(v, k)).join("<br>") || "—"}</div>
+        <span>${rs.length} ${plural(rs.length, "инвестиция", "инвестиции", "инвестиций")}${mon && Object.keys(mon).length ? " · к выплате " + Object.entries(mon).map(([k, v]) => ivShort(v, k)).join(", ") : t === "mudaraba" ? " · доля прибыли" : ""}</span></button>`; };
+    html += `<div class="iv-kinds">${kd("mudaraba", "mu", "📈", "Мудараба")}${kd("murabaha", "mr", "🤝", "Мурабаха")}</div>`;
+    const top = ivGroups(all).sort((a, b) => b.items.reduce((s, r) => s + usd(r.amount, r.currency), 0) - a.items.reduce((s, r) => s + usd(r.amount, r.currency), 0));
+    if (top.length) html += `<div class="iv-h">Инвесторы<button data-iva-tab="people">все ›</button></div>` + top.slice(0, 3).map(p => ivGroupCard(p, rate)).join("");
+  } else if (ivaTab === "people") {
+    const chips = (arr, cur, attr) => `<div class="iv-chips">${arr.map(([k, t]) => `<button ${attr}="${k}" class="${cur === k ? "on" : ""}">${t}</button>`).join("")}</div>`;
+    html += chips([["all", "Все"], ["client", "👤 Клиенты"], ["staff", "👔 Сотрудники"]], ivaWho, "data-iva-who")
+      + chips([["all", "Все виды"], ["mudaraba", "📈 Мудараба"], ["murabaha", "🤝 Мурабаха"]], ivaKind, "data-iva-kind");
+    const rows = all.filter(r => (ivaWho === "all" || (r.kind || "staff") === ivaWho) && (ivaKind === "all" || (r.itype || "mudaraba") === ivaKind));
+    const gs = ivGroups(rows).sort((a, b) => b.items.reduce((s, r) => s + usd(r.amount, r.currency), 0) - a.items.reduce((s, r) => s + usd(r.amount, r.currency), 0));
+    html += gs.map(p => ivGroupCard(p, rate)).join("") || `<div class="iv-card empty">Никого не нашли</div>`;
+    html += `<div class="iv-h">Кому можно инвестировать</div>` + invPeople(o.people || []);
+  } else {
+    html += `<div class="iv-h">💸 К оплате · Мурабаха</div>` + (due.length ? ivDueRows(due, ivFirst(due)) : `<div class="iv-card empty" style="padding:14px">В этом месяце выплат нет</div>`)
+      + (o.matured.length ? `<div class="iv-h">🎉 Мудараба: срок закончился</div>` + o.matured.map(r => ivAcc(r, true, true)).join("") : "")
+      + ((o.wait || []).length ? `<div class="iv-h">⏳ Ждём «✅ Получил» · ${o.wait.length}</div><div class="iv-card" style="padding:4px 14px">` + o.wait.map(x =>
+          `<div class="iva-pr"><span class="a" style="font-weight:600">${esc(ivNm(x.name))}<div class="hint" style="font-size:11.5px;font-weight:500">№${x.id}${x.n ? ` · ${x.n} из ${x.of}` : ""} · оплачено ${x.date || ""}</div></span><b>${invSum(x.amount, x.currency)}</b></div>`).join("") + `</div>` : "")
+      + (o.early.length ? `<div class="iv-h">↩️ Досрочный выход</div>` + o.early.map(r => ivAcc(r, true, true)).join("") : "")
+      + (o.paid.length ? `<div class="iv-h">✔️ Выплачены</div>` + o.paid.map(r => ivAcc(r, true, true)).join("") : "");
+  }
+  $("inv-admin").innerHTML = html;
+  $("inv-admin-badge").innerHTML = todo ? `<span class="f-badge">${todo}</span>` : "";
+  $("inv-admin-folder-sub").textContent = [o.to_rate.length ? "⚠️ оцените месяц" : "", o.access.length ? `на участие: ${o.access.length}` : "",
+    o.pending.length ? `заявок: ${o.pending.length}` : "", late.length ? `выплат просрочено: ${late.length}` : "", o.matured.length ? `к выплате: ${o.matured.length}` : "",
+    `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
+  $("tb-inv-badge").textContent = todo; $("tb-inv-badge").classList.toggle("hidden", !todo);
+  document.querySelectorAll("[data-iva-tab]").forEach(b => b.onclick = () => { ivaTab = b.dataset.ivaTab; renderInvestAdmin(); window.scrollTo(0, 0); });
+  document.querySelectorAll("[data-iva-who]").forEach(b => b.onclick = () => { ivaWho = b.dataset.ivaWho; renderInvestAdmin(); });
+  document.querySelectorAll("[data-iva-kind]").forEach(b => b.onclick = () => { ivaKind = b.dataset.ivaKind; ivaTab = "people"; renderInvestAdmin(); });
+  if ($("iva-todo")) $("iva-todo").onclick = () => { ivaTodo = !ivaTodo; renderInvestAdmin(); };
+  $("iva-gear").onclick = () => { ivaSet = !ivaSet; window.ivsOpen = ivaSet; renderInvestAdmin(); };
+  bindInvest(); bindInvPeople(); bindInvSettings();
+}
+const ivFirst = list => { const f = {}; list.forEach(x => { if (!f[x.id]) f[x.id] = x; }); return f; };
+function ivDueRows(list, first) {
+  return `<div class="iv-card" style="padding:4px 14px">` + list.map(x => `<div class="iva-pr"><span class="a" style="font-weight:600;white-space:normal">${esc(ivNm(x.name))}
+      <div class="hint" style="font-size:11.5px;font-weight:500">${x.date} · ${x.n} из ${x.of}${x.late ? ' · <span style="color:var(--red)">просрочено</span>' : ""}</div></span>
+      <b style="white-space:nowrap">${invSum(x.amount, x.currency)}</b>${first[x.id] === x ? `<button class="iva-btn" data-iv-pay="${x.id}:${x.n}" data-amt="${esc(invSum(x.amount, x.currency))}" data-name="${esc(x.name || "")}">💸 Оплатил</button>` : ""}</div>`).join("") + `</div>`;
 }
 function bindInvest() {
   document.querySelectorAll("[data-inv-ok]").forEach(b => b.onclick = () =>
@@ -7280,14 +7613,10 @@ const invCurNow = () => invCur(invCurSel).key;
 const invAmount = () => invAmt[invCurNow()] || 0;
 /* ползунок суммы — по «логарифму»: мелкие суммы двигаются точно, крупные — быстро; шаг: сум — 100 000, $ — 10 */
 /* мин. и макс. суммы: Мудараба — по валюте; Мурабаха — ступени в $ (сумы — по курсу) */
-const ivRange = k => { const c = invCur(k);
-  if (!isMur()) return {min: c.min, max: c.max};
-  const t = invSt().murabaha_tiers || [], r = c.cents ? 1 : +invSt().usd_rate || 1;
-  return t.length ? {min: Math.round(t[0].from * r), max: Math.round(t[t.length - 1].to * r)} : {min: c.min, max: c.max}; };
-/* Мурабаха: % в месяц по ступени суммы */
-const murPct = (a, k) => { const t = invSt().murabaha_tiers || [], usd = invCur(k).cents ? a : a / (+invSt().usd_rate || 1);
-  if (!t.length || usd < t[0].from - 1e-9 || usd > t[t.length - 1].to + 1e-9) return null;
-  return t.filter((x, i) => !i || usd >= x.from - 1e-9).pop().pct; };
+const murMax = k => { const c = invCur(k); return Math.max(c.max, c.cents ? 200000 : Math.round(200000 * (+invSt().usd_rate || 12800))); };
+const ivRange = k => { const c = invCur(k); return {min: c.min, max: isMur() ? murMax(k) : c.max}; };
+/* Мурабаха: наценка % в месяц — одна для всех (настройки) */
+const murPct = (a, k) => { const c = invCur(k); if (!a || a < c.min || a > murMax(k)) return null; return +invSt().murabaha_pct || 1.5; };
 const ivStep = k => invCur(k).cents ? 10 : 100000;
 const ivFromPos = (p, k) => { const c = Object.assign({}, invCur(k), ivRange(k)); const v = c.min * Math.pow(c.max / c.min, p / 1000); const st = ivStep(k);
   return Math.min(c.max, Math.max(c.min, Math.round(v / st) * st)); };
@@ -7351,13 +7680,15 @@ const invSt = () => (data.invest_cfg && data.invest_cfg.settings) || {types: {}}
 const invKindOn = k => invSt().types[k] !== false;
 const isMur = () => invKind === "murabaha";
 function renderInvTypes() {
-  $("inv-types").innerHTML = INV_KINDS.filter(x => invKindOn(x.k)).map(x => `<div class="ivt${x.soon ? " soon" : ""}" data-ik="${x.k}"><div class="ic">${x.ic}</div>
+  const back = ivNew && (data.invest.items || []).length ? `<button class="ivt-back" id="ivt-mine">‹ ${IL("Мои инвестиции", "Mening investitsiyalarim")}</button>` : "";
+  $("inv-types").innerHTML = back + INV_KINDS.filter(x => invKindOn(x.k) && (x.k !== "murabaha" || data.invest.mur_ok)).map(x => `<div class="ivt${x.soon ? " soon" : ""}" data-ik="${x.k}"><div class="ic">${x.ic}</div>
       <div class="ivt-tx"><b>${IL(x.ru, x.uz)}</b><i>${IL(x.t, x.tu)}</i><span>${IL(x.sru, x.suz)}</span></div>
       ${x.soon ? `<div class="sn">${IL("Скоро", "Tez orada")}</div>` : `<div class="ar">›</div>`}</div>`).join("");
   document.querySelectorAll("#inv-types [data-ik]").forEach(b => b.onclick = () => {
     const x = INV_KINDS.find(z => z.k === b.dataset.ik);
     if (x.soon) { toast(IL(`${x.ic} «${x.ru}» скоро откроется ⏳`, `${x.ic} «${x.uz}» tez orada ochiladi ⏳`)); return; }
     invKind = x.k; invAmt = {}; invTermSel = null; renderInvestMe(); window.scrollTo(0, 0); });
+  if ($("ivt-mine")) $("ivt-mine").onclick = () => { ivNew = false; renderInvestMe(); window.scrollTo(0, 0); };
 }
 $("ivt-back").onclick = () => { invKind = null; renderInvestMe(); window.scrollTo(0, 0); };
 const pctS = x => String(x).replace(".", ",");
@@ -7376,8 +7707,8 @@ function renderMurCalc() {
       <div class="ivm"><div><i>${IL("Всего к выплате", "Jami to'lovga")}</i><b>${sum(total)}</b></div>
         <div><i>${IL("Наценка", "Ustama")}</i><b>${pctS(p)}% ${IL("в мес.", "oyiga")} · ${pctS(Math.round(p * term * 100) / 100)}%</b></div></div>`;
   }
-  $("ivc-note").textContent = IL("Мурабаха: наценка известна заранее и не меняется. Выплаты — ровными частями каждый месяц. Чем больше сумма, тем выше наценка.",
-    "Murobaha: ustama oldindan ma'lum va o'zgarmaydi. To'lovlar — har oy teng qismlarda. Summa qancha katta bo'lsa, ustama shuncha yuqori.");
+  $("ivc-note").textContent = IL("Мурабаха: наценка известна заранее и не меняется. Выплаты — ровными частями каждый месяц.",
+    "Murobaha: ustama oldindan ma'lum va o'zgarmaydi. To'lovlar — har oy teng qismlarda.");
 }
 function setFolderSub(html) { $("inv-folder-sub").innerHTML = html; $("inv-folder-sub-own").innerHTML = html; }
 function renderInvestMe() {
@@ -7386,10 +7717,12 @@ function renderInvestMe() {
   $("inv-access").classList.toggle("hidden", has);
   $("inv-main").classList.toggle("hidden", !has);
   const hasItems = (m.items || []).length > 0;
-  $("inv-types").classList.toggle("hidden", !has || !!invKind);
+  if (!hasItems) ivNew = false;
+  const showTypes = has && !invKind && (ivNew || !hasItems);
+  $("inv-types").classList.toggle("hidden", !showTypes);
   $("inv-calcbox").classList.toggle("hidden", !has || !["mudaraba", "murabaha"].includes(invKind));
   if (has && invKind) { renderInvTerms(); renderInvCurs(); renderInvCalc(); }
-  $("inv-main").classList.toggle("hidden", !has || (!invKind && !hasItems));
+  $("inv-main").classList.toggle("hidden", !has || !!invKind || ivNew);
   if (has && !invKind) renderInvTypes();
   $("ivt-back").textContent = IL("‹ Виды инвестиций", "‹ Investitsiya turlari");
   if (!has) {
@@ -7405,14 +7738,13 @@ function renderInvestMe() {
   }
   const live = m.items.filter(r => ["active", "rating", "matured"].includes(r.status));
   const hist = cfg.history.slice(0, 6);
-  $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, IL("вложено", "kiritilgan")], ["+" + sumM(m.accrued).replace(/ · /g, "<br>+"), IL("доля прибыли", "foyda ulushi"), "var(--green)"],
-      [m.payout, IL("капитал + прибыль", "kapital + foyda")]]) : "")
-    + (m.items.length ? m.items.slice(0, 10).map(r => invItem(r, false)).join("")
-       : `<div class="empty">${IL(`Инвестируйте в товар компании на ${termsText()} мес. и получайте долю прибыли от продаж 📈`,
-           `Kompaniya tovariga ${termsText()} oyga investitsiya qiling va savdo foydasidan ulush oling 📈`)}</div>`)
-    + (hist.length ? `<div class="inv-h">${IL("Как прошли месяцы", "Oylar qanday o'tdi")}</div><div class="mchips">${hist.map(h =>
-        `<span>${esc(invMonth(h.month, h.title))} ${lvlTag(h.level)}</span>`).join("")}</div>` : "")
-    + (Object.values(m.earned || {}).some(v => v) ? `<div class="hint" style="font-size:13px;margin-top:8px">${IL("Всего получено прибыли", "Jami olingan foyda")}: <b style="color:var(--green)">${sumM(m.earned)}</b></div>` : "");
+  $("inv-me").innerHTML = (hasItems ? ivInvestorDash(m) : "")
+    + (hist.length && m.items.some(r => r.itype !== "murabaha") ? `<div class="iv-card"><div class="hint" style="font-size:13px">${IL("Как прошли месяцы (Мудараба)", "Oylar qanday o'tdi (Mudoraba)")}</div><div class="mchips">${hist.map(h =>
+        `<span>${esc(invMonth(h.month, h.title))} ${lvlTag(h.level)}</span>`).join("")}</div></div>` : "");
+  $("inv-rules-t").textContent = IL("ℹ️ Как это работает", "ℹ️ Qanday ishlaydi");
+  if ($("iv-new")) $("iv-new").onclick = () => { ivNew = true; invKind = null; renderInvestMe(); window.scrollTo(0, 0); };
+  document.querySelectorAll("[data-iv-yr]").forEach(b => b.onclick = () => { ivYears = +b.dataset.ivYr; renderInvestMe(); });
+  document.querySelectorAll("[data-iv-fc]").forEach(b => b.onclick = () => { ivFcCur = b.dataset.ivFc; renderInvestMe(); });
   const lv = cfg.levels.map(l => lvlTag(l.key)).join(", ");
   $("inv-rules").innerHTML = IL(`Это не вклад и не проценты: ваш капитал работает в товаре компании, а вы получаете долю прибыли от продаж. ` +
     `Каждый месяц руководитель подводит итог продаж — ${lv} месяц — от него зависит ваша доля прибыли.<br>` +
@@ -7427,7 +7759,7 @@ function renderInvestMe() {
     ? `${IL("Вложено", "Kiritilgan")} ${sumM(m.invested)} · <span style="color:var(--green)">+${sumM(m.accrued)}</span>${ready ? IL(" · 🎉 к выплате", " · 🎉 to'lovga tayyor") : ""}`
     : pend ? IL("⏳ Заявка ждёт руководителя", "⏳ Ariza rahbarda ko'rib chiqilmoqda") : IL("Инвестиции в товар · доля прибыли от продаж", "Tovarga investitsiya · savdo foydasidan ulush"));
   if (isMur()) $("inv-page-sub").textContent = IL("Рассрочка (Мурабаха) · наценка известна заранее, выплаты каждый месяц", "Murobaha · ustama oldindan ma'lum, to'lovlar har oy");
-  else if (invKind === null) $("inv-page-sub").textContent = IL("Выберите вид инвестиции", "Investitsiya turini tanlang");
+  else if (invKind === null) $("inv-page-sub").textContent = hasItems && !ivNew ? IL("Капитал, выплаты и прогноз", "Kapital, to'lovlar va prognoz") : IL("Выберите вид инвестиции", "Investitsiya turini tanlang");
   else $("inv-page-sub").textContent = IL(`Инвестиция в товар на ${termsText()} мес. · доля прибыли зависит от итогов продаж каждого месяца`,
     `Tovarga ${termsText()} oyga investitsiya · foyda ulushi har oyning savdo natijasiga bog'liq`);
   $("inv-title").textContent = IL("💰 Мои инвестиции", "💰 Mening investitsiyalarim");
@@ -7469,6 +7801,7 @@ $("inv-send").onclick = () => {
     : IL(`Инвестировать ${sum(a, cur)} в товар на ${term} мес.?`, `${sum(a, cur)} ni ${term} oyga tovarga investitsiya qilasizmi?`);
   tg.showConfirm(q, ok => ok &&
     action("/api/invest_request", {amount: String(a), currency: cur, months: invTermNow(), itype: invKind}).then(() => {
+      if (data.invest.items.some(r => r.status === "pending")) { invKind = null; ivNew = false; renderInvestMe(); }
       if (data.invest.items.some(r => r.status === "pending")) $("inv-main").scrollIntoView({behavior: "smooth", block: "start"});
     }));
 };
@@ -7483,83 +7816,26 @@ function invSettings(st) {
   return `<details class="inv-calc ivs" id="ivs" style="margin-bottom:12px"${window.ivsOpen ? " open" : ""}><summary><b style="color:var(--text)">⚙️ Виды инвестиций и настройки</b></summary>
     <div class="ivs-h">Виды — видны сотрудникам и клиентам</div>
     ${kinds.map(([k, t]) => `<label class="ivs-row"><span>${t}</span><input type="checkbox" data-ivs-k="${k}"${st.types[k] !== false ? " checked" : ""}></label>`).join("")}
-    <div class="ivs-h">Мурабаха: наценка в месяц по сумме (в $)</div>
-    <div id="ivs-tiers">${(st.murabaha_tiers || []).map(t => ivsTier(t)).join("")}</div>
-    <button class="btn btn-soft btn-sm" id="ivs-add" style="margin-top:6px">＋ Ступень</button>
+    <div class="ivs-h">Мурабаха: наценка в месяц, % (всем одна)</div>
+    <input id="ivs-pct" inputmode="decimal" value="${String(st.murabaha_pct || 1.5).replace(".", ",")}">
     <div class="ivs-h">Сроки рассрочки, мес.</div>
     <input id="ivs-terms" value="${(st.murabaha_terms || []).join(", ")}" placeholder="6, 12, 24">
     <div class="ivs-h">Курс доллара (для сумов)</div>
     <input id="ivs-rate" inputmode="decimal" value="${st.usd_rate}">
-    <div class="hint" style="font-size:12px;margin:4px 0 10px">В сумах ступени считаются по этому курсу: 1 000 $ = ${Math.round(1000 * st.usd_rate).toLocaleString("ru-RU")} сум</div>
+    <div class="hint" style="font-size:12px;margin:4px 0 10px">Для прогноза в сумах: 1 000 $ = ${Math.round(1000 * st.usd_rate).toLocaleString("ru-RU")} сум</div>
     <button class="btn btn-main" style="width:100%" id="ivs-save">Сохранить</button></details>`;
 }
-const ivsTier = t => `<div class="ivs-tier"><span>от</span><input inputmode="decimal" data-f="from" value="${t.from}"><span>до</span><input inputmode="decimal" data-f="to" value="${t.to}">
-  <input inputmode="decimal" data-f="pct" value="${t.pct}"><span>%</span><button class="ivs-del" title="Удалить">✕</button></div>`;
 function bindInvSettings() {
   const box = $("ivs"); if (!box) return;
   box.ontoggle = () => { window.ivsOpen = box.open; };
-  const bindDel = () => box.querySelectorAll(".ivs-del").forEach(b => b.onclick = () => b.parentElement.remove());
-  bindDel();
-  $("ivs-add").onclick = () => { $("ivs-tiers").insertAdjacentHTML("beforeend", ivsTier({from: "", to: "", pct: ""})); bindDel(); };
   box.querySelectorAll("[data-ivs-k]").forEach(c => c.onchange = () =>
     action("/api/invest_settings", {settings: {types: {[c.dataset.ivsK]: c.checked}}}));
   $("ivs-save").onclick = () => {
     const num = v => +String(v).replace(/\s/g, "").replace(",", ".");
-    const tiers = [...box.querySelectorAll(".ivs-tier")].map(r => ({from: num(r.querySelector('[data-f="from"]').value),
-      to: num(r.querySelector('[data-f="to"]').value), pct: num(r.querySelector('[data-f="pct"]').value)}));
     const terms = $("ivs-terms").value.split(/[^\d]+/).filter(Boolean).map(Number);
-    action("/api/invest_settings", {settings: {murabaha_tiers: tiers, murabaha_terms: terms, usd_rate: num($("ivs-rate").value)}});
+    action("/api/invest_settings", {settings: {murabaha_pct: num($("ivs-pct").value), murabaha_terms: terms, usd_rate: num($("ivs-rate").value)}});
   };
 }
-function renderInvestAdmin() {
-  const o = data.invest_admin;
-  const block = (title, rows) => rows.length ? `<div class="inv-h">${title}</div>` + rows.map(r => invItem(r, true)).join("") : "";
-  const any = o.pending.length + o.matured.length + o.active.length + o.paid.length + o.access.length;
-  let rate = "";
-  if (o.to_rate.length) {
-    rate = o.to_rate.map(t => `<div class="lvl-row"><b style="color:var(--orange)">⚠️ Оцените: ${esc(t.title.toLowerCase())}</b>
-      ${lvlButtons(t.month, t.title, null)}</div>`).join("");
-  } else if (o.last_rated) {
-    rate = `<div class="lvl-row"><b>${esc(o.last_rated.title)}</b> <span class="hint" style="font-size:12.5px">· можно изменить</span>
-      ${lvlButtons(o.last_rated.month, o.last_rated.title, o.last_rated.level)}</div>`;
-  }
-  if (!o.current.level && !o.to_rate.some(t => t.month === o.current.month))
-    rate += `<div class="hint" style="font-size:12.5px;margin-top:6px">📅 ${esc(o.current.title)} можно будет оценить ${o.current.opens}</div>`;
-  $("inv-admin").innerHTML = `<div class="inv-calc" style="margin-bottom:12px"><b style="color:var(--text)">📊 Итог месяца</b>${rate}</div>`
-    + invTiles([[o.invested, "вложено"], ["+" + sumM(o.accrued).replace(/ · /g, "<br>+"), "доля прибыли", "var(--green)"],
-      [Object.keys(o.obligations_min).length ? Object.keys(o.obligations_min).map(k =>
-        `${invSum(o.obligations_min[k], k)} –<br>${invSum(o.obligations_max[k], k)}`).join("<br>") : sum(0), "ожидается к выплате", "var(--orange)"]])
-    + invSettings(o.settings)
-    + ((o.mur_due || []).length ? `<div class="inv-h">🤝 Мурабаха: выплаты в этом месяце</div>` + o.mur_due.map(x =>
-      `<div class="inv"><div class="inv-top"><b>${esc(x.name)} · ${invSum(x.amount, x.currency)}</b><span class="chip ${x.past ? "matured" : "pending"}">${x.past ? "срок" : "⏳"} ${x.date}</span></div>
-        <div class="inv-sub hint"><span>№${x.id} · выплата ${x.n} из ${x.of}</span></div></div>`).join("") : "")
-    + invPeople(o.people || [])
-    + (o.access.length ? `<div class="inv-h">🙋 Заявки на участие (${o.access.length})</div>` + o.access.map(x => `
-      <div class="inv"><div class="inv-top"><b>${esc(x.name)}</b><span class="chip pending">⏳ ждёт</span></div>
-        <div class="inv-sub hint"><span>подана ${x.created}</span>${x.plan_amount ? `<span>планирует: ${esc(x.plan_amount)}</span>` : ""}
-          ${x.note ? `<span style="width:100%;color:var(--text)">💬 ${esc(x.note)}</span>` : ""}</div>
-        <div class="inv-act"><button class="btn btn-main btn-sm" data-acc-ok="${x.user_id}">✅ Открыть доступ</button>
-          <button class="btn btn-soft btn-sm" data-acc-no="${x.user_id}">✕ Отклонить</button></div></div>`).join("") : "")
-    + block(`⏳ Ждут подтверждения (${o.pending.length})`, o.pending)
-    + block(`↩️ Досрочный выход (${o.early.length})`, o.early)
-    + block(`🎉 Пора выплатить — ${sumM(o.to_pay_now)}`, o.matured)
-    + block(`📈 Работают (${o.active.filter(r => !r.early).length})`, o.active.filter(r => !r.early))
-    + block("✔️ Выплачены", o.paid)
-    + (any ? "" : `<div class="empty">Инвестиций пока нет</div>`);
-  const todo = o.pending.length + o.matured.length + o.to_rate.length + o.early.length + o.access.length;
-  $("inv-admin-badge").innerHTML = todo ? `<span class="f-badge">${todo}</span>` : "";
-  $("inv-admin-folder-sub").textContent = [
-    o.to_rate.length ? "⚠️ оцените месяц" : "",
-    o.access.length ? `на участие: ${o.access.length}` : "",
-    o.pending.length ? `заявок: ${o.pending.length}` : "",
-    o.early.length ? `досрочно: ${o.early.length}` : "",
-    o.matured.length ? `к выплате: ${o.matured.length}` : "",
-    `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
-  $("tb-inv-badge").textContent = todo; $("tb-inv-badge").classList.toggle("hidden", !todo);  // кнопка «Инвестиции» внизу
-  bindInvest();
-  bindInvPeople();  bindInvSettings();
-}
-
 /* Блок «💰 Инвестиции» в карточке сотрудника / клиента: вкл / выкл, итоги, заявки, ближайшая выплата, история */
 function invPersonCard(info, uid, kind, noBot) {
   if (!data.invest_cfg) return "";
@@ -7606,11 +7882,13 @@ function invPeople(list) {
   const row = x => `<div class="inv"><div class="inv-top"><b>${x.kind === "client" ? "👤" : "👔"} ${esc(x.name)}</b>
       <button class="btn btn-soft btn-sm" data-ip-del="${x.user_id}" data-name="${esc(x.name)}">✕</button></div>
     <div class="inv-sub hint"><span>${x.kind === "client" ? "клиент · XUPING Bonus" : "сотрудник · RADI TEAM"}</span>${x.phone ? `<span>${esc(x.phone)}</span>` : ""}
-      ${x.live ? `<span style="color:var(--green)">📈 инвестиций: ${x.live}</span>` : ""}</div></div>`;
+      ${x.live ? `<span style="color:var(--green)">📈 инвестиций: ${x.live}</span>` : ""}</div>
+    <div class="iv-sw">🤝 Мурабаха (рассрочка)<button class="btn btn-sm ${x.murabaha ? "btn-main" : "btn-soft"}" data-ip-mur="${x.user_id}" data-on="${x.murabaha ? 1 : 0}" data-name="${esc(x.name)}">${x.murabaha ? "✅ открыта" : "⭕ закрыта"}</button></div></div>`;
   return `<details class="inv-months" id="ip-box" ${invPeopleOpen ? "open" : ""} style="margin:4px 0 10px">
     <summary><b style="color:var(--text)">👥 Кому можно инвестировать (${list.length})</b></summary>
     <div class="hint" style="font-size:12.5px;margin:8px 0;line-height:1.45">Раздел «Инвестиции» видят только люди из этого списка:
-      сотрудник — в RADI TEAM, клиент — в XUPING Bonus. Убрать можно, когда нет работающих инвестиций.</div>
+      сотрудник — в RADI TEAM, клиент — в XUPING Bonus. Убрать можно, когда нет работающих инвестиций.
+      Рассрочка (Мурабаха) — только тем, кому вы её открыли.</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
       <button class="btn btn-main btn-sm" data-ip-add="staff">➕ Сотрудник</button>
       <button class="btn btn-main btn-sm" data-ip-add="client">➕ Клиент</button></div>
@@ -7621,6 +7899,9 @@ function invPeople(list) {
 function bindInvPeople() {
   const box = $("ip-box"); if (box) box.ontoggle = () => { invPeopleOpen = box.open; };
   document.querySelectorAll("[data-ip-add]").forEach(b => b.onclick = () => invPeopleSheet(b.dataset.ipAdd));
+  document.querySelectorAll("[data-ip-mur]").forEach(b => b.onclick = () => { const on = b.dataset.on === "1";
+    tg.showConfirm(on ? `Закрыть Мурабаху: ${b.dataset.name}? Работающие рассрочки продолжат работать.` : `Открыть Мурабаху (рассрочку): ${b.dataset.name}?\nЧеловеку придёт сообщение.`,
+      ok => { if (!ok) return; invPeopleOpen = true; action("/api/invest_people", {action: "mur", user_id: +b.dataset.ipMur, on: !on}); }); });
   document.querySelectorAll("[data-ip-del]").forEach(b => b.onclick = () =>
     tg.showConfirm(`Убрать из списка: ${b.dataset.name}?`, ok => ok && action("/api/invest_people", {action: "remove", user_id: +b.dataset.ipDel})));
 }
@@ -11306,7 +11587,7 @@ function invAddSheet(c) {
   const I = c.invest, st = (data.invest_cfg && data.invest_cfg.settings) || {}, curs = (data.invest_cfg && data.invest_cfg.currencies) || [{key: "UZS", sign: "сум"}];
   const kinds = [["mudaraba", "📈 В торговлю (Мудараба)"], ["murabaha", "🤝 Рассрочка (Мурабаха)"]].filter(k => I.kinds[k[0]] !== false);
   if (!kinds.length) return toast("Все виды инвестиций выключены в настройках");
-  let K = kinds[0][0], cur = curs[0].key, term = null;
+  let K = kinds[0][0], cur = curs[0].key, term = null, paid = 0;
   const terms = () => K === "murabaha" ? I.mur_terms : I.terms;
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
   invSheet(`<h3>💰 Новая инвестиция</h3><div class="hint" style="font-size:12.5px;margin-bottom:10px">${esc(c.name || "")} · деньги уже получены — инвестиция сразу начнёт работать с даты начала</div>
@@ -11315,6 +11596,10 @@ function invAddSheet(c) {
     <div class="f-lbl" style="margin-top:10px">Сумма</div><input id="ia-a" inputmode="decimal" autocomplete="off" placeholder="Сумма">
     <div class="f-lbl" style="margin-top:6px">Срок, мес.</div><div class="chips" id="ia-t"></div>
     <div class="f-lbl" style="margin-top:10px">Дата начала</div><input id="ia-d" type="date" value="${today}" max="${today}">
+    <div id="ia-pc-w" class="hidden"><div class="f-lbl" style="margin-top:10px">Уже выплачено</div>
+      <div style="display:flex;align-items:center;gap:10px"><button type="button" class="btn btn-soft btn-sm" id="ia-pc-m">−</button><b id="ia-pc" style="font-size:18px;min-width:24px;text-align:center">0</b>
+        <button type="button" class="btn btn-soft btn-sm" id="ia-pc-p">＋</button><span class="hint" id="ia-pc-of"></span></div>
+      <div class="hint" style="font-size:12px;margin-top:4px">Эти выплаты сразу будут ✅ получены — без подтверждения</div></div>
     <div class="inv-calc" id="ia-r" style="margin-top:10px"></div>${sheetBtns("Добавить")}`);
   const num = () => +String($("ia-a").value).replace(/[^\d.,]/g, "").replace(",", ".") || 0;
   const draw = () => {
@@ -11325,20 +11610,23 @@ function invAddSheet(c) {
     $("ia-k").querySelectorAll("button").forEach(b => b.onclick = () => { K = b.dataset.k; draw(); });
     $("ia-c").querySelectorAll("button").forEach(b => b.onclick = () => { cur = b.dataset.c; draw(); });
     $("ia-t").querySelectorAll("button").forEach(b => b.onclick = () => { term = +b.dataset.t; draw(); });
+    paid = Math.min(paid, term); $("ia-pc").textContent = paid; $("ia-pc-of").textContent = "из " + term; $("ia-pc-w").classList.toggle("hidden", K !== "murabaha");
     const a = num(), cfg = data.invest_cfg || {}, sm2 = n => invSum(n, cur);
     let r = "";
     if (a && K === "murabaha") {
       const prev = invKind; invKind = "murabaha"; const p = murPct(a, cur); invKind = prev;
-      r = p === null ? '<span style="color:var(--orange)">Сумма вне ступеней Мурабахи</span>'
+      r = p === null ? '<span style="color:var(--orange)">Проверьте сумму</span>'
         : `Наценка ${pctS(p)}% в мес. · ${pctS(Math.round(p * term * 100) / 100)}% за срок<br>Вернуть: <b>${sm2(a * (1 + p * term / 100))}</b> · по <b>${sm2(a * (1 + p * term / 100) / term)}</b> в месяц`;
     } else if (a) r = `Ожидаемая доля прибыли: <b>${sm2(a * cfg.annual_min / 100 * term / 12)} – ${sm2(a * cfg.annual_max / 100 * term / 12)}</b>`;
     $("ia-r").innerHTML = r || '<span class="hint">Введите сумму</span>';
   };
   $("ia-a").oninput = draw; draw();
+  $("ia-pc-m").onclick = () => { paid = Math.max(0, paid - 1); draw(); };
+  $("ia-pc-p").onclick = () => { paid = Math.min(term, paid + 1); draw(); };
   $("is-cancel").onclick = invSheetClose;
   $("is-ok").onclick = async () => {
     if (!num()) return toast("Введите сумму");
-    try { const r = await cpost({action: "inv_add", id: c.id, itype: K, currency: cur, amount: String(num()), months: term, start: $("ia-d").value});
+    try { const r = await cpost({action: "inv_add", id: c.id, itype: K, currency: cur, amount: String(num()), months: term, start: $("ia-d").value, paid_count: K === "murabaha" ? paid : 0});
       toast(r.msg); if (r.ok) { invSheetClose(); cliTab = "inv"; shopClient(); } } catch (e) { toast(e.message); }
   };
 }

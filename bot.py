@@ -1202,6 +1202,19 @@ async def invest_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             pass
 
 
+async def invest_received_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Инвестор (сотрудник в RADI TEAM, клиент в XUPING Bonus): «✅ Получил» под сообщением о выплате."""
+    q = update.callback_query
+    _, inv_id, n = q.data.split(":")
+    ok, msg = await asyncio.to_thread(invest_mod.received, q.from_user.id, int(inv_id), int(n))
+    await q.answer(msg[:190], show_alert=not ok)
+    if ok:
+        try:
+            await q.edit_message_text((q.message.text or "") + "\n\n" + msg)
+        except TelegramError:
+            pass
+
+
 async def other(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     if not known(uid):
@@ -1279,6 +1292,7 @@ def _periodic_sync() -> list:
         if invest_mod.ON:
             invest_mod.check_rating_day()
             invest_mod.check_matured()
+            invest_mod.check_receipts()
     except Exception:
         logging.exception("Ошибка при проверке сроков инвестиций")
     return expired
@@ -2228,6 +2242,7 @@ def build_client_app() -> Application:
     capp.add_handler(TypeHandler(Update, gate), group=-1)
     capp.add_handler(CommandHandler("start", client_start))
     capp.add_handler(CallbackQueryHandler(choose_lang, pattern=r"^lang:"))
+    capp.add_handler(CallbackQueryHandler(invest_received_button, pattern=r"^inv_rcv:\d+:\d+$"))
     capp.add_handler(ChatJoinRequestHandler(channel_join_request))
     capp.add_handler(CallbackQueryHandler(client_logout, pattern=r"^clogout:(yes|no)$"))
     capp.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.CONTACT, got_contact))
@@ -2326,6 +2341,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(choose_lang, pattern=r"^lang:"))
     app.add_handler(CallbackQueryHandler(client_logout, pattern=r"^clogout:(yes|no)$"))
     app.add_handler(CallbackQueryHandler(choose_staff_lang, pattern=r"^slang:(uz|ru)$"))
+    app.add_handler(CallbackQueryHandler(invest_received_button, pattern=r"^inv_rcv:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(invest_button, pattern=r"^(inv(_early)?:(ok|no):\d+|inv_lvl:\d{4}-\d{2}:\w+|inv_pay:\d+:(online|offline)|inv_acc:(ok|no):\d+)$"))
     # кнопки сотрудника — на любом из языков (uz / ru)
     app.add_handler(MessageHandler(filters.Text(st.variants("btn_in")), came))
