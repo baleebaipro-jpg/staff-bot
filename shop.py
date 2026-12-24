@@ -33,8 +33,9 @@ PERMS = {
     "bonus_edit": "Менять бонусы клиентов",
     "backdate": "Пробивать продажи задним числом",
     "points": "Оплата баллами",
+    "invest": "💰 Инвестиции (заявки, выплаты, настройки)",  # RADI Invest: руководитель бота — всегда; остальным — галочкой вручную
 }
-ROLE_PERMS = {"owner": set(PERMS), "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
+ROLE_PERMS = {"owner": set(PERMS) - {"invest"}, "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
 FREEZE_DAYS = 210  # замороженный бонус за рассрочку: 7 месяцев, потом сам переходит в баллы клиента
 NASIYA_RE = r"nasiya|насия|насийя|рассроч|imanum|iman|иман|muddatli|installment|variant|вариант|anor|анор|uzum(?!\s*(bank|card|karta|pay))|узум"
@@ -404,6 +405,11 @@ def set_staff(owner: int, uid: int, role: str, point_id, kpi_pct, senior_id, sen
             return False, "Так получится круг: этот старший сам в команде сотрудника."
         s = (staff_row(s) or {}).get("senior_id")
     perms = sorted(p for p in (perms or []) if p in PERMS)
+    if not core.is_admin(owner):  # право «💰 Инвестиции» выдаёт только руководитель бота — у остальных оставляем как было
+        with core.db() as c0:
+            r0 = c0.execute("SELECT perms FROM shop_access WHERE user_id=? AND company_id=?", (uid, company())).fetchone()
+        had_inv = bool(r0) and "invest" in json.loads(r0["perms"] or "[]")
+        perms = sorted((set(perms) - {"invest"}) | ({"invest"} if had_inv else set()))
     with core.db() as c:
         had = c.execute("SELECT role FROM shop_access WHERE user_id=?", (uid,)).fetchone()
         c.execute("INSERT OR REPLACE INTO shop_access(user_id, company_id, role, point_id, kpi_pct, senior_id, senior_pct, perms) "
