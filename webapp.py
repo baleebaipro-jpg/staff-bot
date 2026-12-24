@@ -1293,7 +1293,7 @@ def api_shop_state(uid, data):
                   "point_id": me.get("point_id"), "name": core.name(uid), "login": shop.my_login(uid),
                   "edit_sale": shop.can_edit_sale(uid)},
            "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
-           "settings": shop.settings(), "points": shop.points(), "pay_types": shop.pay_types(),
+           "settings": shop.settings(), "nasiya_pct": getattr(config, "SALE_BONUS_PCT", 0), "points": shop.points(), "pay_types": shop.pay_types(),
            "pay_kinds": shop.PAY_KINDS, "roles": shop.ROLES, "perm_titles": shop.PERMS,
            "client_cf": _client_cf(),
            "sellers": [{"id": s["id"], "name": s["name"], "point_id": s["point_id"]} for s in shop.staff_list()
@@ -1832,7 +1832,17 @@ def api_shop_settings(uid, data):
         shop.set_billz_company(int(data.get("id") or 0))
         return jsonify(ok=True, msg="BILLZ подключён к этой компании" if data.get("id") else "BILLZ отключён")
     if act == "settings":
+        import erp_clients
+        if not owner:  # «Минимум покупок для Silver» — только владелец (как и сам выключатель)
+            data = {k: v for k, v in data.items() if k != "silver_min"}
         ok, msg = shop.save_settings(data)
+        if ok and "silver_min" in data and float(shop.settings().get("silver_min") or 0) > 0:  # сразу открыть тем, кто уже набрал
+            try:
+                n = erp_clients.silver_auto()
+                if n:
+                    msg += f" · 🥈 Повышение до Silver открыто: {n} клиентам"
+            except Exception:  # noqa: BLE001
+                app.logger.exception("XUPING: авто Silver")
     elif act == "fx":  # курсы валют (для цены прихода в товарах)
         import catalog
         try:
@@ -10055,6 +10065,10 @@ function sellPay() {
   const types = shopS.pay_types.filter(t => t.active), need = Math.max(0, cartToPay() - snum(cart.spend));
   if (!cart.mixed) { cart.pays = cart.single ? {[cart.single]: need} : {}; }
   const paid = Object.values(cart.pays).reduce((a, v) => a + snum(v), 0), left = need - paid;
+  if (cartNasiya() && !cart.frz_manual) {  // замороженный бонус по умолчанию — 29% от суммы рассрочки (вручную — своя сумма или 0)
+    const ns = Object.entries(cart.pays).filter(([k]) => (shopS.pay_types.find(t => t.id === +k) || {}).kind === "nasiya").reduce((a, [, v]) => a + snum(v), 0);
+    cart.frozen_bonus = Math.round(ns * (shopS.nasiya_pct || 0) / 100);
+  }
   $("shop-body").innerHTML = `<div class="card" style="text-align:center;padding:18px 14px">
       <div style="font-size:40px;font-weight:800">${sm(need)} <small class="hint" style="font-size:18px">UZS</small></div>
       ${snum(cart.spend) ? `<div class="hint" style="font-size:13px">ещё ${sm(cart.spend)} баллами</div>` : ""}</div>
@@ -10066,7 +10080,7 @@ function sellPay() {
       <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
     ${cartNasiya() ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">❄︎</span>
-      <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение</span></span></div>
+      <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение${shopS.nasiya_pct && !cart.frz_manual ? ` · по умолчанию ${shopS.nasiya_pct}%` : ""}</span></span></div>
       <input id="sp-frz" inputmode="numeric" value="${snum(cart.frozen_bonus) || ""}" placeholder="сумма бонуса, 0 — без бонуса" style="margin:10px 0 0">
       <div class="f-lbl" style="margin-top:10px">📄 Номер договора</div>
       <input id="sp-contract" value="${esc(cart.contract || "")}" placeholder="необязательно" autocomplete="off" maxlength="40" style="margin:0">
@@ -10093,7 +10107,7 @@ function sellPay() {
   });
   document.querySelectorAll("[data-tamt]").forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { cart.pays[+i.dataset.tamt] = snum(i.value); sellPay(); }; });
   if ($("sp-pts")) $("sp-pts").onclick = () => spendSheet(sellPay);
-  if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
+  if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); cart.frz_manual = true; };
   if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
   exnBind("sp-exn", n => { cart.exch_n = n; });
   if ($("sp-bgot")) $("sp-bgot").onchange = e => { cart.bonus_got = e.target.checked; };
@@ -12063,6 +12077,8 @@ function shopSettings() {
       <div class="two"><div><div class="f-lbl" style="margin-top:0">% по умолчанию</div><input id="ss-pct" inputmode="decimal" value="${st.loyalty_pct}"></div>
         <div><div class="f-lbl" style="margin-top:0">Оплата баллами до, %</div><input id="ss-lim" inputmode="decimal" value="${st.spend_limit_pct}"></div></div>
       <div class="f-lbl">Сгорание: через сколько дней без покупок (0 — не сгорают)</div><input id="ss-exp" inputmode="numeric" value="${st.loyalty_expire_days}">
+      ${S.company === 1 ? `<div class="f-lbl">🥈 Минимум покупок для Silver, UZS (0 — выключено)</div><input id="ss-silver" inputmode="numeric" value="${st.silver_min ? sm(st.silver_min) : ""}" placeholder="например 10 000 000">
+      <div class="hint" style="font-size:12px;margin:4px 2px 0">Клиент Bronza набрал эту сумму покупок за всё время — у него само включается «🥈 Повышение до Silver» и приходит сообщение в боте. Выключить можно вручную в карточке.</div>` : ""}
       <div class="sw-row" style="border-top:1px solid var(--line)"><div><b>ERP — основной для клиентов</b><div class="hint" style="font-size:12px">«Спасибо за покупку» и баллы в кабинете клиента — из ERP. На тестовый месяц оставьте выключенным.</div></div>
         <label class="sw"><input type="checkbox" id="ss-live" ${st.client_live ? "checked" : ""}><span></span></label></div>
       <button class="btn btn-main" style="width:100%;margin-top:10px" id="ss-save">Сохранить</button></div>`;
@@ -12084,7 +12100,7 @@ function shopSettings() {
   if ($("sp-edit")) $("sp-edit").onclick = () => { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); };
   if ($("fx-save")) $("fx-save").onclick = () => post({action: "fx", USD: $("fx-usd").value, CNY: $("fx-cny").value});
   if ($("ss-save")) $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
-    loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked});
+    loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked, ...($("ss-silver") ? {silver_min: snum($("ss-silver").value)} : {})});
   if ($("pt-list")) {  // «💳 Типы оплаты»: одна таблица, «＋ Добавить», одна кнопка «Сохранить»
     const KIND = {normal: "Обычная", nasiya: "❄︎ Рассрочка (замороженный бонус)", debt: "📝 В долг"};
     const pt = S.pay_types.map(t => ({id: t.id, icon: t.icon || "💳", title: t.title, kind: t.kind, active: !!t.active}));
