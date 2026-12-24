@@ -614,6 +614,11 @@ def init_db():
             c.execute("ALTER TABLE invest_access ADD COLUMN kind TEXT")
         if "added_by" not in acols:
             c.execute("ALTER TABLE invest_access ADD COLUMN added_by INTEGER")
+        if "murabaha" not in acols:  # руководитель открыл человеку Рассрочку (Мурабаху)
+            c.execute("ALTER TABLE invest_access ADD COLUMN murabaha INTEGER DEFAULT 0")
+        # выплаты инвестору: «💸 Оплатил» (руководитель) → «✅ Получил» (инвестор); n — № выплаты Мурабахи, 0 — итоговая
+        c.execute("CREATE TABLE IF NOT EXISTS invest_payouts(inv_id INTEGER, n INTEGER, amount REAL, paid_at TEXT, paid_by INTEGER, "
+                  "received_at TEXT, reminded_at TEXT, note TEXT, PRIMARY KEY(inv_id, n))")
         if "code" not in {r[1] for r in c.execute("PRAGMA table_info(proof_pending)")}:
             c.execute("ALTER TABLE proof_pending ADD COLUMN code TEXT")
         cols = {r[1] for r in c.execute("PRAGMA table_info(penalties)")}
