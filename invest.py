@@ -50,12 +50,144 @@ def open_for(uid, via: str = "staff") -> bool:
     if not uid or not ON:
         return False
     if via == "client":
-        return listed(uid) == "client"
+        return listed(uid) == "client" or claim(uid)
     if core.is_admin(uid):
         return True
     if not core.employee(uid):
         return False
     return bool(ENABLED or listed(uid) == "staff")
+
+
+# ---------- инвестиции, добавленные вручную в карточке клиента RADI ERP ----------
+
+def erp_bot_uid(cid: int):
+    """Telegram id клиента ERP в XUPING Bonus: привязка bot_uid или тот же номер в базе клиентов бота."""
+    import re as _re
+    with core.db() as c:
+        r = c.execute("SELECT bot_uid, phone, phone2 FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        if not r:
+            return None
+        if r["bot_uid"]:
+            return int(r["bot_uid"])
+        for ph in (r["phone"], r["phone2"]):
+            t = _re.sub(r"\D", "", str(ph or ""))[-9:]
+            if len(t) == 9:
+                x = c.execute("SELECT user_id FROM clients WHERE phone LIKE ? ORDER BY user_id LIMIT 1", ("%" + t,)).fetchone()
+                if x:
+                    return int(x["user_id"])
+    return None
+
+
+def erp_name(cid) -> str:
+    try:
+        with core.db() as c:
+            r = c.execute("SELECT name, phone FROM shop_clients WHERE id=?", (cid,)).fetchone()
+        return f"{r['name'] or '—'} (клиент ERP, {r['phone'] or ''})" if r else "клиент ERP"
+    except Exception:  # noqa: BLE001
+        return "клиент ERP"
+
+
+def claim(uid) -> bool:
+    """Клиент пришёл в XUPING Bonus: инвестиции, добавленные на него вручную в ERP (по номеру), становятся его;
+    он попадает в список «Кому можно инвестировать». True — есть такие инвестиции."""
+    try:
+        cl = core.get_client(uid) or {}
+        ec = core.erp_client(cl.get("phone") or "")
+        with core.db() as c:
+            ids = {ec["id"]} if ec else set()
+            ids |= {r[0] for r in c.execute("SELECT id FROM shop_clients WHERE bot_uid=?", (uid,))}
+            if not ids:
+                return False
+            q = ",".join("?" * len(ids))
+            n = c.execute(f"UPDATE investments SET user_id=? WHERE user_id IS NULL AND erp_client_id IN ({q})", (uid, *ids)).rowcount
+            if not n:
+                return False
+            r = c.execute("SELECT status FROM invest_access WHERE user_id=?", (uid,)).fetchone()
+            if not r or r["status"] != "approved":
+                now = core.now().strftime(core.FMT)
+                c.execute("INSERT OR REPLACE INTO invest_access(user_id, status, plan_amount, note, created_at, decided_at, kind, "
+                          "added_by) VALUES(?, 'approved', '', '', ?, ?, 'client', NULL)", (uid, now, now))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _parse_day(s):
+    s = str(s or "").strip()
+    for f in (DAY, "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s, f).date()
+        except ValueError:
+            pass
+    return None
+
+
+def manual_add(by: int, cid: int, d: dict):
+    """ERP → карточка клиента → «Инвестиции» → «＋ Добавить»: деньги уже получены, инвестиция работает с даты начала
+    (можно задним числом). Клиент в боте — попадает в список и получает сообщение; не в боте — увидит, когда зайдёт."""
+    itype = d.get("itype") if d.get("itype") in ("mudaraba", "murabaha") else "mudaraba"
+    cur = d.get("currency") if d.get("currency") in CURRENCIES else DEFAULT_CUR
+    try:
+        months = int(d.get("months") or 0)
+        amount = _parse_amount(d.get("amount", ""), cur)
+    except (TypeError, ValueError, OverflowError):
+        return False, "Проверьте сумму и срок."
+    st = settings()
+    if itype == "murabaha":
+        if months not in st["murabaha_terms"]:
+            return False, "Выберите срок рассрочки."
+        rate = mur_pct(amount, cur, st)
+        if rate is None:
+            lo, hi = mur_range(cur, st)
+            return False, f"Сумма Мурабахи — от {money(lo, cur)} до {money(hi, cur)}."
+    else:
+        if months not in TERMS:
+            return False, "Выберите срок."
+        if amount <= 0:
+            return False, "Введите сумму."
+        rate = None
+    start = _parse_day(d.get("start")) or _today()
+    if start > _today():
+        return False, "Дата начала не может быть в будущем."
+    end = add_months(start, months)
+    with core.db() as c:
+        if not c.execute("SELECT 1 FROM shop_clients WHERE id=?", (cid,)).fetchone():
+            return False, "Клиент не найден."
+    uid = erp_bot_uid(cid)
+    now = core.now().strftime(core.FMT)
+    with core.db() as c:
+        if uid:
+            r = c.execute("SELECT status FROM invest_access WHERE user_id=?", (uid,)).fetchone()
+            if not r or r["status"] != "approved":
+                c.execute("INSERT OR REPLACE INTO invest_access(user_id, status, plan_amount, note, created_at, decided_at, kind, "
+                          "added_by) VALUES(?, 'approved', '', '', ?, ?, 'client', ?)", (uid, now, now, by))
+        inv_id = c.execute(
+            "INSERT INTO investments(user_id, amount, months, rate, status, created_at, decided_at, start_date, end_date, currency, kind, "
+            "itype, erp_client_id) VALUES(?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, 'client', ?, ?)",
+            (uid, amount, months, rate, now, now, start.strftime(DAY), end.strftime(DAY), cur, itype if itype == "murabaha" else None,
+             cid)).lastrowid
+        who = person(uid) if uid else erp_name(cid)
+        what = "Рассрочка (Мурабаха)" if itype == "murabaha" else "Инвестиция в торговлю"
+        notify_team(c, f"✍️ Добавлено вручную в ERP ({core.name(by)}): {what} №{inv_id}\n👤 {who}\n"
+                       f"Капитал: {money(amount, cur)} · {months} мес. · {start:%d.%m.%Y} — {end:%d.%m.%Y}")
+        if uid:
+            tell(c, uid, f"✅ {what}: {money(amount, cur)} на {months} мес. ({start:%d.%m.%Y} — {end:%d.%m.%Y}). Подробности — в кабинете, раздел «Инвестиции».",
+                 f"✅ {'Murobaha' if itype == 'murabaha' else 'Savdoga investitsiya'}: {money(amount, cur)} — {months} oyga "
+                 f"({start:%d.%m.%Y} — {end:%d.%m.%Y}). Batafsil — kabinetda, «Investitsiyalar» bo'limida.")
+    return True, f"✅ Инвестиция добавлена: {money(amount, cur)} · {months} мес." + ("" if uid else " · клиент увидит, когда зайдёт в XUPING Bonus")
+
+
+def for_erp_client(cid: int) -> dict:
+    """Карточка клиента ERP: его инвестиции (добавленные в ERP и поданные из бота) и итоги."""
+    today, rated = _today(), ratings()
+    uid = erp_bot_uid(cid)
+    with core.db() as c:
+        rows = [_row(r, today, rated) for r in c.execute(
+            "SELECT * FROM investments WHERE (erp_client_id=? OR (user_id IS NOT NULL AND user_id=?)) AND status!='cancelled' "
+            "ORDER BY id DESC", (cid, uid or -1))]
+    live = [r for r in rows if r["status"] in ("active", "rating", "matured")]
+    return {"items": rows, "in_bot": bool(uid), "invested": by_cur(live, "amount"), "payout": by_cur(live, "payout"),
+            "terms": TERMS, "mur_terms": settings()["murabaha_terms"], "kinds": settings()["types"]}
 
 
 def admin_ok(uid) -> bool:
@@ -195,6 +327,8 @@ def money_multi(d: dict) -> str:
 
 def person(uid: int) -> str:
     """Имя для сообщений: сотрудник / руководитель — из списка команды, клиент — из базы клиентов."""
+    if not uid:
+        return "клиент ERP"
     if uid in config.EMPLOYEES or core.is_admin(uid):
         return core.name(uid)
     try:
@@ -226,6 +360,8 @@ def T(uid: int, ru: str, uz_text: str) -> str:
 
 def tell(c, uid: int, text: str, uz_text: str = None, photo: str = None) -> None:
     """Сообщение инвестору: клиенту — в XUPING Bonus (по-узбекски, если язык uz), сотруднику — в RADI TEAM."""
+    if not uid:  # клиент ERP ещё не в боте — увидит в кабинете, когда зайдёт
+        return
     if is_client(c, uid):
         if uz_text and uz(uid):
             text = uz_text.replace(" сум", " so'm")
@@ -1102,7 +1238,7 @@ def overview() -> dict:
             "SELECT * FROM investments WHERE status IN ('pending', 'active', 'paid', 'withdrawn') "
             "ORDER BY id DESC LIMIT 300")]
     for r in rows:
-        r["name"] = person(r["user_id"])
+        r["name"] = person(r["user_id"]) if r["user_id"] else erp_name(r.get("erp_client_id"))
         r["kind"] = r.get("kind") or "staff"
     live = [r for r in rows if r["status"] in ("active", "rating", "matured")]
     cur = today.strftime("%Y-%m")
