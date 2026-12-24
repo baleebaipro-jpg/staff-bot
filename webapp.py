@@ -2961,6 +2961,18 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .ivc-res .lg { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin-top: 10px; flex-wrap: wrap; }
   .ivc-res .lg span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #fff; }
   .ivc-res .lg span + span::before { background: #6ee7b7; }
+  /* выбор вида инвестиции */
+  .ivt { display: flex; gap: 14px; align-items: center; margin: 0 0 12px; padding: 16px 16px; border-radius: 22px; cursor: pointer;
+    background: linear-gradient(160deg, rgba(255,255,255,.06), rgba(255,255,255,.02)); border: 1px solid var(--line); }
+  .ivt.on { background: linear-gradient(135deg, rgba(124,58,237,.35), rgba(79,70,229,.18)); border-color: rgba(139,92,246,.6); }
+  .ivt .ic { flex: none; width: 52px; height: 52px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px;
+    background: linear-gradient(135deg, #8b5cf6, #4f46e5); box-shadow: 0 8px 20px rgba(79,70,229,.35); }
+  .ivt.soon .ic { background: rgba(255,255,255,.08); box-shadow: none; }
+  .ivt .ivt-tx { flex: 1; min-width: 0; }
+  .ivt b { display: block; font-size: 17px; } .ivt i { font-style: normal; font-size: 12.5px; color: #c4b5fd; font-weight: 600; }
+  .ivt span { display: block; font-size: 13px; color: var(--hint); line-height: 1.4; margin-top: 4px; }
+  .ivt .ar { color: #a78bfa; font-size: 22px; } .ivt .sn { flex: none; font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 999px; background: rgba(251,191,36,.15); color: #fbbf24; }
+  .ivt-back { background: none; border: 0; color: #a78bfa; font-size: 14.5px; font-weight: 600; padding: 0 2px 10px; }
   .ivc-res .w { font-size: 12.5px; color: #fde68a; margin-top: 8px; }
   .inv-calc { background: var(--card2); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; line-height: 1.6; }
   .inv-calc b { color: var(--green); }
@@ -4653,8 +4665,11 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
         <button class="btn btn-main" style="width:100%" id="ia-send">Подать заявку на участие</button>
       </div>
     </div>
+    <!-- Первый экран: выбор вида инвестиции (Мудараба — калькулятор; Мурабаха и Вадиа — скоро) -->
+    <div id="inv-types" class="hidden"></div>
     <!-- Калькулятор инвестиции (ползунки): сумма и срок → «К выплате в конце срока от X до Y» -->
     <div id="inv-calcbox">
+      <button class="ivt-back" id="ivt-back"></button>
       <div class="ivc">
         <div class="ivc-lab"><span id="ivc-amt-l">Сумма инвестиции</span><div class="ivc-seg" id="inv-curs"></div></div>
         <div class="ivc-big"><input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="0"><span id="ivc-sign">сум</span></div>
@@ -6097,6 +6112,7 @@ function show(v, refresh = false) {
   if (RC_APP && v !== "msgr") v = "msgr";  // RADI Chat: только настройки RADI Chat
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
+  if (v === "invest" && view !== "invest") invKind = null;  // вход в «Инвестиции» — с выбора вида
   view = v;
   teamRender(v);
   ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item", "relay"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
@@ -6129,7 +6145,8 @@ function show(v, refresh = false) {
   applyAppSections();
   setTimeout(backTrap.sync, 0);
 }
-tg.BackButton.onClick(() => { if (!radiBack()) show(SUBPAGES[view] || "me"); });
+tg.BackButton.onClick(() => { if (view === "invest" && invKind) { $("ivt-back").click(); return; }  // калькулятор → виды инвестиций
+  if (!radiBack()) show(SUBPAGES[view] || "me"); });
 
 /* ---------- тексты кабинета сотрудника (uz / ru) ---------- */
 const SX = {
@@ -7235,13 +7252,42 @@ function renderInvCalc() {
   $("ivc-note").textContent = IL("Не вклад и не проценты: капитал работает в товаре, доля прибыли зависит от продаж каждого месяца и не гарантируется.",
     "Omonat ham, foiz ham emas: kapital tovarda ishlaydi, foyda ulushi har oyning savdosiga bog'liq va kafolatlanmaydi.");
 }
+/* вид инвестиции: null — первый экран (выбор вида), "mudaraba" — калькулятор */
+let invKind = null;
+const INV_KINDS = [
+  {k: "mudaraba", ic: "📈", ru: "Инвестиция в торговлю", uz: "Savdoga investitsiya", t: "Мудараба", tu: "Mudoraba",
+   sru: "Капитал работает в товаре, вы получаете долю прибыли от продаж. Срок 6–24 месяца.",
+   suz: "Kapital tovarda ishlaydi, siz savdo foydasidan ulush olasiz. Muddat 6–24 oy."},
+  {k: "murabaha", ic: "🤝", ru: "Рассрочка по исламу", uz: "Islomiy muddatli to'lov", t: "Мурабаха", tu: "Murobaha", soon: true,
+   sru: "Покупка товара с наценкой, известной заранее, и оплата частями — без процентов и штрафов.",
+   suz: "Tovarni oldindan ma'lum ustama bilan sotib olish va bo'lib to'lash — foizsiz va jarimasiz."},
+  {k: "wadiah", ic: "🔐", ru: "Депозит (хранение)", uz: "Depozit (omonat saqlash)", t: "Вадиа", tu: "Vadia", soon: true,
+   sru: "Деньги хранятся у компании и возвращаются по первому требованию.",
+   suz: "Pul kompaniyada saqlanadi va birinchi talab bilan qaytariladi."},
+];
+function renderInvTypes() {
+  $("inv-types").innerHTML = `<div class="hint" style="font-size:13.5px;margin:0 4px 10px">${IL("Выберите вид инвестиции", "Investitsiya turini tanlang")}</div>`
+    + INV_KINDS.map(x => `<div class="ivt${x.soon ? " soon" : ""}" data-ik="${x.k}"><div class="ic">${x.ic}</div>
+      <div class="ivt-tx"><b>${IL(x.ru, x.uz)}</b><i>${IL(x.t, x.tu)}</i><span>${IL(x.sru, x.suz)}</span></div>
+      ${x.soon ? `<div class="sn">${IL("Скоро", "Tez orada")}</div>` : `<div class="ar">›</div>`}</div>`).join("");
+  document.querySelectorAll("#inv-types [data-ik]").forEach(b => b.onclick = () => {
+    const x = INV_KINDS.find(z => z.k === b.dataset.ik);
+    if (x.soon) { toast(IL(`${x.ic} «${x.ru}» скоро откроется ⏳`, `${x.ic} «${x.uz}» tez orada ochiladi ⏳`)); return; }
+    invKind = x.k; renderInvestMe(); window.scrollTo(0, 0); });
+}
+$("ivt-back").onclick = () => { invKind = null; renderInvestMe(); window.scrollTo(0, 0); };
 function setFolderSub(html) { $("inv-folder-sub").innerHTML = html; $("inv-folder-sub-own").innerHTML = html; }
 function renderInvestMe() {
   const m = data.invest, cfg = data.invest_cfg;
   const has = m.access === "approved";
   $("inv-access").classList.toggle("hidden", has);
   $("inv-main").classList.toggle("hidden", !has);
-  $("inv-calcbox").classList.toggle("hidden", !has);
+  const hasItems = (m.items || []).length > 0;
+  $("inv-types").classList.toggle("hidden", !has || !!invKind);
+  $("inv-calcbox").classList.toggle("hidden", !has || invKind !== "mudaraba");
+  $("inv-main").classList.toggle("hidden", !has || (!invKind && !hasItems));
+  if (has && !invKind) renderInvTypes();
+  $("ivt-back").textContent = IL("‹ Виды инвестиций", "‹ Investitsiya turlari");
   if (!has) {
     $("inv-access-body").innerHTML = `<div class="hint" style="font-size:13.5px;line-height:1.5;margin-bottom:12px">
       Инвестиции в товар компании открываются по заявке. Ваш капитал работает в товаре, а вы получаете долю прибыли от продаж
