@@ -602,6 +602,8 @@ def init_db():
         for col in ("early_at", "early_info", "pay_method", "pay_report"):
             if col not in icols:
                 c.execute(f"ALTER TABLE investments ADD COLUMN {col} TEXT")
+        if "itype" not in icols:  # вид инвестиции: mudaraba (пусто) / murabaha
+            c.execute("ALTER TABLE investments ADD COLUMN itype TEXT")
         for col in ("currency", "kind"):  # валюта (UZS / USD) и кто инвестор (staff / client)
             if col not in icols:
                 c.execute(f"ALTER TABLE investments ADD COLUMN {col} TEXT")
