@@ -256,6 +256,100 @@ def month_weights(start: date, end: date) -> list:
     return out
 
 
+# ---------- виды инвестиций и настройки (кабинет → 💰 Инвестиции → ⚙️) ----------
+# mudaraba — инвестиция в торговлю (доля прибыли по итогам месяцев);
+# murabaha — рассрочка: наценка % в месяц по ступеням суммы (в $; сумы — по курсу), выплата ровными частями каждый месяц;
+# wadiah — депозит (хранение), пока «скоро».
+KINDS = {"mudaraba": "Инвестиция в торговлю (Мудараба)", "murabaha": "Рассрочка (Мурабаха)", "wadiah": "Депозит (Вадиа)"}
+DEFAULT_SETTINGS = {
+    "types": {"mudaraba": True, "murabaha": True, "wadiah": True},
+    "usd_rate": getattr(config, "INVEST_USD_RATE", 12800),
+    "murabaha_terms": [6, 12, 24],
+    "murabaha_tiers": [{"from": 1000, "to": 5000, "pct": 1.2}, {"from": 5001, "to": 10000, "pct": 1.3},
+                       {"from": 10001, "to": 200000, "pct": 1.5}],
+}
+
+
+def settings() -> dict:
+    st = json.loads(json.dumps(DEFAULT_SETTINGS))
+    saved = core.flag_json("invest_settings") or {}
+    for k, v in saved.items():
+        if k == "types" and isinstance(v, dict):
+            st["types"].update({t: bool(on) for t, on in v.items() if t in KINDS})
+        elif k in st:
+            st[k] = v
+    return st
+
+
+def save_settings(d: dict):
+    """Руководитель меняет виды (вкл / выкл), курс $ и ступени Мурабахи."""
+    st = settings()
+    try:
+        if "types" in d:
+            st["types"].update({t: bool(on) for t, on in (d["types"] or {}).items() if t in KINDS})
+        if "usd_rate" in d:
+            r = float(str(d["usd_rate"]).replace(" ", "").replace(",", "."))
+            if not 100 <= r <= 1_000_000:
+                return False, "Курс доллара — числом, например 12 800."
+            st["usd_rate"] = round(r, 2)
+        if "murabaha_terms" in d:
+            t = sorted({int(x) for x in d["murabaha_terms"] if 1 <= int(x) <= 120})
+            if not t:
+                return False, "Укажите сроки рассрочки, например 6, 12, 24."
+            st["murabaha_terms"] = t
+        if "murabaha_tiers" in d:
+            tiers = []
+            for x in d["murabaha_tiers"]:
+                a, b, p = float(x["from"]), float(x["to"]), float(str(x["pct"]).replace(",", "."))
+                if a <= 0 or b < a or not 0 < p <= 20:
+                    return False, "Проверьте ступени: «от» меньше «до», процент от 0,1 до 20."
+                tiers.append({"from": a if a % 1 else int(a), "to": b if b % 1 else int(b), "pct": p})
+            tiers.sort(key=lambda x: x["from"])
+            if not tiers:
+                return False, "Нужна хотя бы одна ступень."
+            for i in range(1, len(tiers)):
+                if tiers[i]["from"] <= tiers[i - 1]["to"]:
+                    return False, "Ступени не должны пересекаться."
+            st["murabaha_tiers"] = tiers
+    except (TypeError, ValueError, KeyError):
+        return False, "Проверьте числа."
+    core.flag_json("invest_settings", st)
+    return True, "⚙️ Настройки инвестиций сохранены"
+
+
+def kind_on(kind: str) -> bool:
+    return bool(settings()["types"].get(kind, False))
+
+
+def mur_pct(amount, cur: str, st: dict = None):
+    """Наценка Мурабахи, % в месяц, по ступени суммы (сумы переводятся в $ по курсу). None — сумма вне ступеней."""
+    st = st or settings()
+    usd = float(amount) if cur_of(cur) == "USD" else float(amount) / float(st["usd_rate"] or 1)
+    tiers = st["murabaha_tiers"]
+    if not tiers or usd < tiers[0]["from"] - 1e-9 or usd > tiers[-1]["to"] + 1e-9:
+        return None
+    return [t for t in tiers if usd >= t["from"] - 1e-9 or t is tiers[0]][-1]["pct"]
+
+
+def mur_calc(amount, cur: str, months: int, pct: float) -> dict:
+    """Мурабаха: наценка за весь срок, всего к выплате и ровная часть в месяц."""
+    markup = rnd(amount * pct * months / 100, cur)
+    total = rnd(amount + markup, cur)
+    return {"pct": pct, "pct_total": round(pct * months, 2), "markup": markup, "total": total,
+            "monthly": rnd(total / months, cur)}
+
+
+def pct_s(x) -> str:
+    return f"{float(x):g}".replace(".", ",")
+
+
+def mur_range(cur: str, st: dict = None):
+    """Мин. и макс. сумма Мурабахи в валюте."""
+    st = st or settings()
+    k = 1 if cur_of(cur) == "USD" else float(st["usd_rate"])
+    return rnd(st["murabaha_tiers"][0]["from"] * k, cur), rnd(st["murabaha_tiers"][-1]["to"] * k, cur)
+
+
 def _today() -> date:
     return core.now().date()
 
@@ -279,6 +373,9 @@ def monthly_rate(level: str) -> float:
 
 def _row(r, today: date, rated: dict) -> dict:
     d = dict(r)
+    if d.get("itype") == "murabaha":
+        return _row_mur(d, today)
+    d["itype"] = "mudaraba"
     amount = d["amount"]
     cur = d["currency"] = cur_of(d.get("currency"))
     R = lambda x: rnd(x, cur)
@@ -317,6 +414,47 @@ def _row(r, today: date, rated: dict) -> dict:
         d["accrued"] = R(d["paid_amount"] - amount)
     else:
         d["payout"] = R(amount + d["accrued"])
+    d["percent"] = round(d["accrued"] / amount * 100, 2) if amount else 0
+    return d
+
+
+def _row_mur(d: dict, today: date) -> dict:
+    """Мурабаха: сумма к выплате известна заранее, выплата ровными частями каждый месяц (график)."""
+    amount = d["amount"]
+    cur = d["currency"] = cur_of(d.get("currency"))
+    m = mur_calc(amount, cur, d["months"], float(d["rate"] or 0))
+    d.update(m)
+    d["created"] = datetime.strptime(d["created_at"][:10], DAY).strftime("%d.%m.%Y")
+    d["min_total"] = d["max_total"] = m["markup"]
+    d["accrued"], d["progress"], d["days_left"], d["months_list"], d["schedule"] = 0, 0, None, [], []
+    if d["status"] in ("active", "paid") and d["start_date"]:
+        start, end = _d(d["start_date"]), _d(d["end_date"])
+        due = 0
+        for i in range(1, d["months"] + 1):
+            day = add_months(start, i)
+            part = m["monthly"] if i < d["months"] else rnd(m["total"] - m["monthly"] * (d["months"] - 1), cur)
+            past = day <= today or d["status"] == "paid"
+            due += past
+            d["schedule"].append({"n": i, "date": day.strftime("%d.%m.%Y"), "amount": part, "past": past})
+        d["due_count"] = due
+        d["accrued"] = rnd(m["markup"] * due / d["months"], cur)
+        span = max(1, (end - start).days)
+        passed = span if d["status"] == "paid" else min(span, max(0, (today - start).days))
+        d["progress"] = round(passed / span * 100, 1)
+        d["days_left"] = max(0, (end - today).days)
+        d["start"], d["end"] = start.strftime("%d.%m.%Y"), end.strftime("%d.%m.%Y")
+        nxt = next((x for x in d["schedule"] if not x["past"]), None)
+        d["next_pay"] = nxt
+        if d["status"] == "active" and today >= end:
+            d["status"] = "matured"
+    d["early"] = bool(d.get("early_at")) and d["status"] == "active"
+    d["early_info"] = json.loads(d["early_info"]) if d.get("early_info") else None
+    d["pay_method_title"] = PAY_METHODS.get(d.get("pay_method") or "", "")
+    d.pop("pay_report", None)
+    if d["status"] in ("paid", "withdrawn") and d.get("paid_amount") is not None:
+        d["payout"] = d["paid_amount"]
+    else:
+        d["payout"] = rnd(amount + d["accrued"], cur)
     d["percent"] = round(d["accrued"] / amount * 100, 2) if amount else 0
     return d
 
@@ -509,7 +647,12 @@ def _parse_amount(amount, cur):
     return int(s.replace(".", "").replace(",", ""))
 
 
-def request(uid: int, amount, currency: str = None, months=None):
+def request(uid: int, amount, currency: str = None, months=None, itype: str = None):
+    itype = itype if itype in KINDS else "mudaraba"
+    if itype == "wadiah" or not kind_on(itype):
+        return False, T(uid, "Этот вид инвестиции сейчас недоступен.", "Bu investitsiya turi hozir mavjud emas.")
+    if itype == "murabaha":
+        return request_murabaha(uid, amount, currency, months)
     if not can_invest(uid):
         return False, T(uid, "Инвестиции доступны только по приглашению руководителя.", "Investitsiya faqat rahbar taklifi bilan ochiladi.")
     if access_status(uid) != "approved":
@@ -554,6 +697,51 @@ def request(uid: int, amount, currency: str = None, months=None):
     return True, T(uid, "📨 Заявка отправлена руководителю. Передайте ему деньги — после подтверждения ваш капитал начнёт работать в товаре.", "📨 Ariza rahbarga yuborildi. Pulni unga topshiring — tasdiqlangach kapitalingiz tovarda ishlay boshlaydi.")
 
 
+def request_murabaha(uid: int, amount, currency: str = None, months=None):
+    """Мурабаха: наценка % в месяц по ступени суммы, выплата ровными частями каждый месяц."""
+    if not can_invest(uid) or access_status(uid) != "approved":
+        return False, T(uid, "Инвестиции доступны только по приглашению руководителя.", "Investitsiya faqat rahbar taklifi bilan ochiladi.")
+    st = settings()
+    try:
+        months = int(months or 0)
+    except (TypeError, ValueError):
+        months = 0
+    if months not in st["murabaha_terms"]:
+        return False, T(uid, "Выберите срок рассрочки.", "Muddatni tanlang.")
+    if currency and currency not in CURRENCIES:
+        return False, T(uid, "Выберите валюту.", "Valyutani tanlang.")
+    cur = cur_of(currency)
+    try:
+        amount = _parse_amount(amount, cur)
+    except (ValueError, OverflowError):
+        return False, T(uid, "Введите сумму числом.", "Summani raqam bilan yozing.")
+    pct = mur_pct(amount, cur, st)
+    if pct is None:
+        lo, hi = mur_range(cur, st)
+        return False, T(uid, f"Сумма — от {money(lo, cur)} до {money(hi, cur)}.", f"Summa — {money(lo, cur)} dan {money(hi, cur)} gacha.")
+    m = mur_calc(amount, cur, months, pct)
+    kind = listed(uid) or "staff"
+    with core.db() as c:
+        if c.execute("SELECT COUNT(*) FROM investments WHERE user_id=? AND status='pending'", (uid,)).fetchone()[0]:
+            return False, T(uid, "У вас уже есть заявка на рассмотрении. Дождитесь ответа или отмените её.", "Sizda ko'rib chiqilayotgan ariza bor. Javobni kuting yoki uni bekor qiling.")
+        inv_id = c.execute(
+            "INSERT INTO investments(user_id, amount, months, rate, status, created_at, currency, kind, itype) "
+            "VALUES(?, ?, ?, ?, 'pending', ?, ?, ?, 'murabaha')",
+            (uid, amount, months, pct, core.now().strftime(core.FMT), cur, kind)).lastrowid
+        notify_team(
+            c,
+            f"🤝 Заявка: рассрочка (Мурабаха) №{inv_id}" + (" · 👤 клиент" if kind == "client" else "") + "\n"
+            f"👤 {person(uid)}\n"
+            f"Капитал: {money(amount, cur)} на {months} мес.\n"
+            f"Наценка: {pct_s(pct)}% в месяц · {pct_s(m['pct_total'])}% за срок = {money(m['markup'], cur)}\n"
+            f"Вернуть: {money(m['total'], cur)} — по {money(m['monthly'], cur)} каждый месяц\n\n"
+            f"Подтвердите, когда получите деньги.",
+            [[("✅ Деньги получил", f"inv:ok:{inv_id}"), ("✕ Отклонить", f"inv:no:{inv_id}")]],
+        )
+    return True, T(uid, "📨 Заявка отправлена руководителю. Передайте ему деньги — после подтверждения начнутся ежемесячные выплаты.",
+                   "📨 Ariza rahbarga yuborildi. Pulni unga topshiring — tasdiqlangach har oylik to'lovlar boshlanadi.")
+
+
 def cancel(uid: int, inv_id: int):
     with core.db() as c:
         r = c.execute("SELECT * FROM investments WHERE id=? AND user_id=?", (inv_id, uid)).fetchone()
@@ -588,7 +776,7 @@ def cfg_info() -> dict:
     return {"levels": levels_info(), "term": TERM, "terms": TERMS, "min": MIN_AMOUNT, "max": MAX_AMOUNT, "currency": CURRENCY,
             "currencies": [{"key": k, "title": v["title"], "sign": v["sign"], "min": v["min"], "max": v["max"],
                             "cents": bool(v.get("cents"))} for k, v in CURRENCIES.items()],
-            "annual_min": ANNUAL_MIN, "annual_max": ANNUAL_MAX, "history": history_public()}
+            "annual_min": ANNUAL_MIN, "annual_max": ANNUAL_MAX, "history": history_public(), "settings": settings()}
 
 
 # ---------- руководитель ----------
@@ -614,6 +802,17 @@ def decide(inv_id: int, approve: bool):
         c.execute("UPDATE investments SET status='active', decided_at=?, start_date=?, end_date=? WHERE id=?",
                   (now, start.strftime(DAY), end.strftime(DAY), inv_id))
         a = r["amount"]
+        if r["itype"] == "murabaha":
+            m = mur_calc(a, cur, r["months"], float(r["rate"] or 0))
+            first = add_months(start, 1)
+            tell(c, r["user_id"],
+                 f"✅ Рассрочка (Мурабаха) принята!\nКапитал: {money(a, cur)}\nСрок: {start:%d.%m.%Y} — {end:%d.%m.%Y}\n"
+                 f"К выплате: {money(m['total'], cur)} — по {money(m['monthly'], cur)} каждый месяц, первая выплата {first:%d.%m.%Y}.\n"
+                 f"График выплат — в кабинете.",
+                 f"✅ Murobaha qabul qilindi!\nKapital: {money(a, cur)}\nMuddat: {start:%d.%m.%Y} — {end:%d.%m.%Y}\n"
+                 f"To'lovga: {money(m['total'], cur)} — har oy {money(m['monthly'], cur)}, birinchi to'lov {first:%d.%m.%Y}.\n"
+                 f"To'lov jadvali — kabinetda.")
+            return True, f"✅ Мурабаха принята: {who}, {money(a, cur)} · по {money(m['monthly'], cur)} в месяц до {end:%d.%m.%Y}"
         tell(c, r["user_id"],
                     f"✅ Инвестиция в товар принята!\n"
                     f"Капитал: {money(a, cur)}\n"
@@ -638,7 +837,7 @@ def months_to_rate(today: date = None) -> list:
     rated = ratings()
     need = set()
     with core.db() as c:
-        for r in c.execute("SELECT start_date, end_date FROM investments WHERE status='active'"):
+        for r in c.execute("SELECT start_date, end_date FROM investments WHERE status='active' AND COALESCE(itype, '')!='murabaha'"):
             for ym, _ in month_weights(_d(r["start_date"]), _d(r["end_date"])):
                 if ym not in rated and rate_day(ym) <= today:
                     need.add(ym)
@@ -664,7 +863,7 @@ def set_level(ym: str, level: str):
                   (ym, level, core.now().strftime(core.FMT)))
         # сообщить инвесторам, сколько им начислено за этот месяц
         per_user = {}
-        for r in c.execute("SELECT * FROM investments WHERE status='active'"):
+        for r in c.execute("SELECT * FROM investments WHERE status='active' AND COALESCE(itype, '')!='murabaha'"):
             for m, w in month_weights(_d(r["start_date"]), _d(r["end_date"])):
                 if m == ym:
                     u = per_user.setdefault(r["user_id"], {})
@@ -694,6 +893,12 @@ def mark_paid(inv_id: int):
         c.execute("UPDATE investments SET status='paid', paid_at=?, paid_amount=? WHERE id=?",
                   (core.now().strftime(core.FMT), row["payout"], inv_id))
         notify_team(c, f"💸 Выплачено: инвестиция №{inv_id}, {person(r['user_id'])} — {money(row['payout'], cur)}", kind="payout")
+        if r["itype"] == "murabaha":
+            tell(c, r["user_id"], f"💸 Рассрочка (Мурабаха) №{inv_id} выплачена полностью: {money(row['payout'], cur)} "
+                                  f"(капитал {money(r['amount'], cur)} + наценка {money(row['accrued'], cur)}). Спасибо!",
+                 f"💸 №{inv_id} murobaha to'liq to'landi: {money(row['payout'], cur)} "
+                 f"(kapital {money(r['amount'], cur)} + ustama {money(row['accrued'], cur)}). Rahmat!")
+            return True, f"💸 Выплачено: {person(r['user_id'])}, {money(row['payout'], cur)}"
         tell(c, r["user_id"], f"💸 Инвестиция №{inv_id} выплачена: {money(row['payout'], cur)} "
                                      f"(капитал {money(r['amount'], cur)} + доля прибыли {money(row['accrued'], cur)}). "
                                      f"Спасибо, что инвестируете в команду!",
@@ -728,6 +933,8 @@ def early_request(uid: int, inv_id: int, full_name: str = "", phone: str = "", r
         r = c.execute("SELECT * FROM investments WHERE id=? AND user_id=?", (inv_id, uid)).fetchone()
         if not r or r["status"] != "active":
             return False, "Инвестиция не найдена."
+        if r["itype"] == "murabaha":
+            return False, T(uid, "Досрочный выход из рассрочки — через руководителя.", "Murobahadan muddatidan oldin chiqish — rahbar orqali.")
         row = _row(r, today, rated)
         cur = row["currency"]
         if row["status"] != "active":
@@ -897,12 +1104,28 @@ def overview() -> dict:
         "obligations_max": by_cur(live, lambda r: r["amount"] + r["max_total"]),
         "to_pay_now": by_cur([r for r in rows if r["status"] == "matured"], "payout"),
         "people": access_list(),
+        "settings": settings(),
+        "mur_due": _mur_due(rows, today),
         "to_rate": [{"month": m, "title": month_title(m)} for m in months_to_rate(today)],
         "last_rated": {"month": last, "title": month_title(last), "level": rated[last]} if last else None,
         "current": {"month": cur, "title": month_title(cur), "opens": rate_day(cur).strftime("%d.%m"),
                     "level": rated.get(cur)},
         "history": [{"month": m, "title": month_title(m), "level": rated[m]} for m in sorted(rated, reverse=True)[:12]],
     }
+
+
+def _mur_due(rows: list, today: date) -> list:
+    """Мурабаха: выплаты в этом месяце (и просроченные дни этого месяца) — для руководителя."""
+    ym = today.strftime("%Y-%m")
+    out = []
+    for r in rows:
+        if r.get("itype") != "murabaha" or r["status"] not in ("active", "matured"):
+            continue
+        for x in r.get("schedule") or []:
+            if x["date"][3:] == today.strftime("%m.%Y"):
+                out.append({"id": r["id"], "name": r.get("name") or person(r["user_id"]), "date": x["date"], "n": x["n"],
+                            "of": r["months"], "amount": x["amount"], "currency": r["currency"], "past": x["past"]})
+    return sorted(out, key=lambda x: x["date"][:2])
 
 
 def levels_info() -> list:
