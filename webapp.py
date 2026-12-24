@@ -5096,6 +5096,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <button class="card dtile" data-dgo="earn-admin"><div class="f-ic">📈</div><div><b id="d-earn" style="font-size:17px">—</b><span>Foyda сотрудников</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="clients"><div class="f-ic">💎</div><div><b id="d-cl">—</b><span>Клиенты</span></div><i>›</i></button>
       <button class="card dtile" id="d-shop-tile"><div class="f-ic">🧾</div><div><b style="font-size:16px">Продажи</b><span>ERP · касса</span></div><i>›</i></button>
+      <button class="card dtile" id="d-inv-tile" style="position:relative"><div class="f-ic">💰</div><div><b style="font-size:16px">Инвестиции</b><span id="d-inv">заявки · настройки</span></div><i>›</i><em id="d-inv-badge" class="hidden" style="position:absolute;top:-6px;right:-4px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#ef4444;color:#fff;font:700 12.5px/22px system-ui;text-align:center;font-style:normal"></em></button>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
       <button class="card dtile hidden" id="go-relay-team" data-dgo="relay"><div class="f-ic">📣</div><div><b style="font-size:16px">Пересылка фото</b><span>группы · задержка · шаблоны</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
@@ -6128,7 +6129,7 @@ const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "inv
 const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat: "crm", "invest-admin": "invest"};
 const APP_SEC_BTN = {"go-shop": "shop", "d-shop-tile": "shop", "go-clients": "clients", "go-staff": "staff",
   "go-projects": "projects", "go-posting": "posting", "go-posting-me": "posting", "go-earn": "earn",
-  "go-earn-admin": "earn-admin", "go-inv": "invest", "go-inv-own": "invest", "go-inv-admin": "invest", "all-btn": "history"};
+  "go-earn-admin": "earn-admin", "go-inv": "invest", "go-inv-own": "invest", "go-inv-admin": "invest", "d-inv-tile": "invest", "all-btn": "history"};
 const appHiddenSec = sec => IS_APP && !RC_APP && !!data && (data.app_hidden || []).includes(sec);
 function applyAppSections() {
   if (!IS_APP) return;
@@ -7540,6 +7541,8 @@ function renderInvestAdmin() {
     o.early.length ? `досрочно: ${o.early.length}` : "",
     o.matured.length ? `к выплате: ${o.matured.length}` : "",
     `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
+  $("d-inv-badge").textContent = todo; $("d-inv-badge").classList.toggle("hidden", !todo);  // плитка на Главной
+  $("d-inv").textContent = todo ? `ждут вас: ${todo}` : "заявки · настройки";
   bindInvest();
   bindInvPeople();  bindInvSettings();
 }
@@ -13237,6 +13240,7 @@ $("go-earn").onclick = () => show("earn");
 $("go-done").onclick = () => $("my-tasks-card").scrollIntoView({behavior: "smooth", block: "start"});
 $("go-earn-admin").onclick = () => show("earn-admin");
 $("go-inv-admin").onclick = () => data.invest_enabled ? show("invest-admin") : toast(SOON);
+$("d-inv-tile").onclick = () => data.invest_enabled ? show("invest-admin") : toast(SOON);  // плитка «💰 Инвестиции» на Главной
 /* Раздел выключен: карточки «Инвестиции» — в виде «Скоро» */
 function investSoon() {
   // вызывается при каждом автообновлении кабинета — повторный вызов ничего не меняет
