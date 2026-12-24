@@ -1471,7 +1471,8 @@ def api_erptest_me():
     if main and res.get("linked"):  # XUPING Bonus «пробно из ERP»: как в кабинете XUPING Bonus — фото, Канал, Квитанции, Новости
         lang = i18n.lang_of((core.get_client(uid) or {}).get("lang"))
         res.update(uid=uid, ava_v=ava_version(uid), receipts=receipts.count_for_client(uid), news=core.news_list(10, lang),
-                   channel=i18n.t(lang, "btn_channel") if _channel_on() else "")
+                   channel=i18n.t(lang, "btn_channel") if _channel_on() else "",
+                   invest=invest.open_for(uid, "client"))  # RADI Invest: кнопка «💼 Инвестиции»
     return jsonify(res)
 
 
@@ -2936,6 +2937,31 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .plans button b { display: block; font-size: 15px; }
   .plans button span { font-size: 12px; color: var(--hint); }
   .plans button.on { border-color: var(--accent); background: rgba(var(--ebr, 124,92,255),.18); }
+  /* калькулятор инвестиции (ползунки) */
+  .ivc { margin: 0 0 12px; padding: 16px 18px; border-radius: 22px; background: linear-gradient(160deg, rgba(255,255,255,.06), rgba(255,255,255,.02)); border: 1px solid var(--line); }
+  .ivc-lab { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13.5px; color: var(--hint); margin-bottom: 4px; }
+  .ivc-lab b { color: var(--text); font-size: 14px; }
+  .ivc-big { display: flex; align-items: baseline; gap: 8px; }
+  .ivc-big input, .ivc-big b { font-size: 30px; font-weight: 800; letter-spacing: -.5px; color: var(--text); background: none; border: 0; padding: 0; margin: 0; width: auto; min-width: 0; flex: 0 1 auto; outline: none; box-shadow: none; }
+  .ivc-big span { font-size: 21px; font-weight: 700; color: var(--hint); }
+  .ivc-seg { display: flex; background: rgba(0,0,0,.25); border-radius: 12px; padding: 3px; gap: 3px; }
+  .ivc-seg button { padding: 6px 14px; border-radius: 9px; font-size: 13.5px; font-weight: 700; color: var(--hint); background: none; border: 0; }
+  .ivc-seg button.on { background: rgba(139,92,246,.35); color: #fff; }
+  .ivr { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 3px; margin: 18px 0 8px; padding: 0; border: 0;
+    background: linear-gradient(90deg, #a78bfa, #7c3aed) 0 / var(--p, 50%) 100% no-repeat, rgba(255,255,255,.12); }
+  .ivr::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 2px 10px rgba(124,58,237,.6), 0 0 0 6px rgba(139,92,246,.25); }
+  .ivr::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 6px rgba(139,92,246,.25); }
+  .ivc-ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--hint); }
+  .ivc-ticks b { color: var(--text); }
+  .ivc-res { margin: 4px 0 12px; padding: 20px; border-radius: 24px; color: #fff; background: linear-gradient(135deg, #7c3aed, #4f46e5 60%, #312e81); box-shadow: 0 16px 36px rgba(79,70,229,.3); }
+  .ivc-res .t { font-size: 14px; opacity: .85; }
+  .ivc-res .v { font-size: 26px; font-weight: 800; letter-spacing: -.5px; margin: 6px 0 14px; line-height: 1.15; }
+  .ivc-res .sp { display: flex; height: 10px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.15); }
+  .ivc-res .sp i { background: #fff; } .ivc-res .sp em { background: #6ee7b7; }
+  .ivc-res .lg { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin-top: 10px; flex-wrap: wrap; }
+  .ivc-res .lg span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #fff; }
+  .ivc-res .lg span + span::before { background: #6ee7b7; }
+  .ivc-res .w { font-size: 12.5px; color: #fde68a; margin-top: 8px; }
   .inv-calc { background: var(--card2); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; line-height: 1.6; }
   .inv-calc b { color: var(--green); }
   .inv-h { font-size: 13px; color: var(--hint); font-weight: 600; margin: 12px 0 2px; }
@@ -4627,19 +4653,27 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
         <button class="btn btn-main" style="width:100%" id="ia-send">Подать заявку на участие</button>
       </div>
     </div>
+    <!-- Калькулятор инвестиции (ползунки): сумма и срок → «К выплате в конце срока от X до Y» -->
+    <div id="inv-calcbox">
+      <div class="ivc">
+        <div class="ivc-lab"><span id="ivc-amt-l">Сумма инвестиции</span><div class="ivc-seg" id="inv-curs"></div></div>
+        <div class="ivc-big"><input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="0"><span id="ivc-sign">сум</span></div>
+        <input type="range" class="ivr" id="ivc-amt" min="0" max="1000" step="1" value="500">
+        <div class="ivc-ticks"><span id="ivc-min"></span><span id="ivc-max"></span></div>
+      </div>
+      <div class="ivc">
+        <div class="ivc-lab"><span id="ivc-term-l">Срок</span><b id="ivc-end"></b></div>
+        <div class="ivc-big"><b id="ivc-term"></b><span id="ivc-term-w">месяцев</span></div>
+        <input type="range" class="ivr" id="inv-terms" min="0" max="3" step="1" value="1">
+        <div class="ivc-ticks" id="ivc-tticks"></div>
+      </div>
+      <div class="ivc-res" id="inv-calc"></div>
+      <div class="hint" style="font-size:12.5px;margin:0 4px 14px;line-height:1.45" id="ivc-note"></div>
+      <button class="btn btn-main ivc-go" style="width:100%" id="inv-send">Инвестировать</button>
+    </div>
     <div class="card" id="inv-main">
       <div id="inv-me"></div>
-      <details class="inv-form" id="inv-form">
-        <summary class="btn btn-main" id="inv-open" style="display:block;text-align:center;margin-top:10px">➕ Инвестировать в товар</summary>
-        <div style="margin-top:12px">
-          <div class="quick hidden" id="inv-terms" style="margin:0 0 8px"></div>
-          <div class="quick hidden" id="inv-curs" style="margin:0 0 10px"></div>
-          <input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="Сумма">
-          <div class="inv-calc" id="inv-calc"></div>
-          <button class="btn btn-main" style="width:100%" id="inv-send">Подать заявку</button>
-          <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div>
-        </div>
-      </details>
+      <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div>
     </div>
   </div>
 
@@ -6055,7 +6089,9 @@ function applyAppSections() {
     b.classList.toggle("app-hide", appHiddenSec(APP_SEC_OF[b.dataset.dgo || b.dataset.tab] || b.dataset.dgo || b.dataset.tab)));
   Object.entries(APP_SEC_BTN).forEach(([id, sec]) => { const el = $(id); if (el) el.classList.toggle("app-hide", appHiddenSec(sec)); });
 }
+const INV_ONLY = new URLSearchParams(location.search).get("inv") === "1";  // экран инвестиций из кабинета XUPING Bonus (ERP)
 function show(v, refresh = false) {
+  if (INV_ONLY && v === "client" && data && data.erp_trial) { location.replace("/erptest?bot=main" + location.hash); return; }  // «назад» — в кабинет
   if (window.KATALOG_ONLY && !["catalog", "catalog-item"].includes(v)) v = "catalog";  // /katalog — только каталог
   if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
   if (RC_APP && v !== "msgr") v = "msgr";  // RADI Chat: только настройки RADI Chat
@@ -7132,32 +7168,54 @@ function payForm(d) {
 }
 
 let invCurSel = null;  // валюта новой заявки (UZS / USD)
-let invTermSel = null;  // срок новой заявки: 6 / 12 / 24 мес.
+let invTermSel = null;  // срок новой заявки: 6 / 12 / 18 / 24 мес.
+let invAmt = {};        // сумма в калькуляторе по валютам (не сбрасывается при автообновлении)
 const invTerms = () => (data.invest_cfg.terms && data.invest_cfg.terms.length) ? data.invest_cfg.terms : [data.invest_cfg.term];
 const invTermNow = () => invTerms().includes(invTermSel) ? invTermSel : (invTerms().includes(data.invest_cfg.term) ? data.invest_cfg.term : invTerms()[0]);
 const termsText = () => { const t = invTerms(); return t.length > 1 ? t.slice(0, -1).join(", ") + IL(" или ", " yoki ") + t[t.length - 1] : String(t[0]); };
+const monthsWord = n => invUz() ? "oy" : plural(n, "месяц", "месяца", "месяцев");
+const shortSum = (n, k) => { const c = invCur(k); const sg = invSum(0, k).replace(/^0 /, "");
+  if (c.cents) return Math.round(n).toLocaleString("ru-RU") + " " + sg;
+  return n >= 1e6 ? (n / 1e6).toLocaleString("ru-RU", {maximumFractionDigits: 1}) + IL(" млн", " mln") : (n / 1e3).toLocaleString("ru-RU") + IL(" тыс.", " ming"); };
+const ivPaint = el => { const p = (el.value - el.min) / (el.max - el.min) * 100; el.style.setProperty("--p", p + "%"); };
 function renderInvTerms() {
   const list = invTerms(); invTermSel = invTermNow();
-  $("inv-terms").classList.toggle("hidden", list.length < 2);
-  $("inv-terms").innerHTML = list.map(t => `<button data-it="${t}" class="${t === invTermSel ? "on" : ""}">📅 ${t} ${IL("мес.", "oy")}</button>`).join("");
-  document.querySelectorAll("#inv-terms [data-it]").forEach(b => b.onclick = () => {
-    invTermSel = +b.dataset.it; renderInvTerms(); renderInvCalc(); });
+  const el = $("inv-terms"), i = list.indexOf(invTermSel);
+  el.max = Math.max(1, list.length - 1); el.value = i; el.disabled = list.length < 2; ivPaint(el);
+  $("ivc-term").textContent = invTermSel; $("ivc-term-w").textContent = monthsWord(invTermSel);
+  $("ivc-tticks").innerHTML = list.map(t => t === invTermSel ? `<b>${t}</b>` : `<span>${t}</span>`).join("");
+  $("ivc-end").textContent = IL("до ", "") + addMonths(new Date(), invTermSel).toLocaleDateString("ru-RU") + IL("", " gacha");
 }
+$("inv-terms").oninput = () => { invTermSel = invTerms()[+$("inv-terms").value]; renderInvTerms(); renderInvCalc(); };
 const invCurNow = () => invCur(invCurSel).key;
-const invAmount = () => invCur(invCurSel).cents
-  ? (+$("inv-amount").value.replace(/[^\d.,]/g, "").replace(",", ".") || 0)
-  : (+($("inv-amount").value.replace(/\D/g, "")) || 0);
+const invAmount = () => invAmt[invCurNow()] || 0;
+/* ползунок суммы — по «логарифму»: мелкие суммы двигаются точно, крупные — быстро; шаг: сум — 100 000, $ — 10 */
+const ivStep = k => invCur(k).cents ? 10 : 100000;
+const ivFromPos = (p, k) => { const c = invCur(k); const v = c.min * Math.pow(c.max / c.min, p / 1000); const st = ivStep(k);
+  return Math.min(c.max, Math.max(c.min, Math.round(v / st) * st)); };
+const ivToPos = (v, k) => { const c = invCur(k); if (!v) return 0; return Math.round(1000 * Math.log(Math.min(c.max, Math.max(c.min, v)) / c.min) / Math.log(c.max / c.min)); };
+const ivFmt = (v, k) => invCur(k).cents ? (Math.round(v * 100) / 100).toLocaleString("ru-RU", {maximumFractionDigits: 2}) : Math.round(v).toLocaleString("ru-RU");
 function renderInvCurs() {
   const list = data.invest_cfg.currencies || [];
   $("inv-curs").classList.toggle("hidden", list.length < 2);
   if (!list.some(c => c.key === invCurSel)) invCurSel = (list[0] || {}).key;
-  const uzT = {UZS: "So'm", USD: "Dollar"};
-  $("inv-curs").innerHTML = list.map(c => `<button data-ic="${c.key}" class="${c.key === invCurSel ? "on" : ""}">${esc(c.key === "UZS" ? IL("Сум", "So'm") : (invUz() ? (uzT[c.key] || c.title) : c.title) + " · " + invSum(0, c.key).replace(/^0 /, ""))}</button>`).join("");
-  $("inv-amount").placeholder = `${IL("Сумма", "Summa")}, ${invSum(0, invCurSel).replace(/^0 /, "")}`;
+  const k = invCurNow(), c = invCur(k);
+  if (!invAmt[k]) invAmt[k] = c.cents ? Math.min(c.max, Math.max(c.min, 1000)) : Math.min(c.max, Math.max(c.min, 20000000));
+  $("inv-curs").innerHTML = list.map(x => `<button data-ic="${x.key}" class="${x.key === invCurSel ? "on" : ""}">${esc(invSum(0, x.key).replace(/^0 /, ""))}</button>`).join("");
   document.querySelectorAll("#inv-curs [data-ic]").forEach(b => b.onclick = () => {
-    if (invCurSel === b.dataset.ic) return;
-    invCurSel = b.dataset.ic; $("inv-amount").value = ""; renderInvCurs(); renderInvCalc(); });
+    if (invCurSel === b.dataset.ic) return; invCurSel = b.dataset.ic; renderInvCurs(); renderInvCalc(); });
+  $("ivc-sign").textContent = invSum(0, k).replace(/^0 /, "");
+  if (document.activeElement !== $("inv-amount")) $("inv-amount").value = ivFmt(invAmt[k], k);
+  ivSize();
+  const r = $("ivc-amt"); r.value = ivToPos(invAmt[k], k); ivPaint(r);
+  $("ivc-min").textContent = shortSum(c.min, k); $("ivc-max").textContent = shortSum(c.max, k);
 }
+function ivSize() {  // поле суммы — по ширине текста, «сум» сразу за цифрами
+  const el = $("inv-amount"), cv = ivSize.c || (ivSize.c = document.createElement("canvas").getContext("2d")), st = getComputedStyle(el);
+  cv.font = `${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
+  el.style.width = Math.ceil(cv.measureText(el.value || "0").width + 6) + "px"; }
+$("ivc-amt").oninput = () => { const k = invCurNow(); invAmt[k] = ivFromPos(+$("ivc-amt").value, k);
+  $("inv-amount").value = ivFmt(invAmt[k], k); ivSize(); ivPaint($("ivc-amt")); renderInvCalc(); };
 function addMonths(d, m) {
   const r = new Date(d.getFullYear(), d.getMonth() + m, 1);
   r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate()));
@@ -7165,18 +7223,17 @@ function addMonths(d, m) {
 }
 function renderInvCalc() {
   const cfg = data.invest_cfg, a = invAmount(), k = invCurNow(), cc = invCur(k), sum = n => invSum(n, k);
-  if (!a) { $("inv-calc").innerHTML = IL(`Сумма от ${sum(cc.min)} до ${sum(cc.max)}`, `Summa ${sum(cc.min)} dan ${sum(cc.max)} gacha`); return; }
   const term = invTermNow();
   const lo = a * cfg.annual_min / 100 * term / 12, hi = a * cfg.annual_max / 100 * term / 12;
-  const end = addMonths(new Date(), term).toLocaleDateString("ru-RU");
-  $("inv-calc").innerHTML = IL(`Ожидаемая доля прибыли за ${term} мес.: <b>+${sum(lo)} – ${sum(hi)}</b><br>
-    Ожидается к выплате: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · примерно ${end}<br>
-    <span class="hint" style="font-size:12.5px">Прибыль зависит от продаж и не гарантируется</span>`,
-    `${term} oyda kutilayotgan foyda ulushi: <b>+${sum(lo)} – ${sum(hi)}</b><br>
-    To'lovga kutilmoqda: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · taxminan ${end}<br>
-    <span class="hint" style="font-size:12.5px">Foyda savdoga bog'liq va kafolatlanmaydi</span>`) +
-    (a < cc.min ? `<br><span style="color:var(--orange)">${IL("Мин. сумма", "Eng kam summa")} — ${sum(cc.min)}</span>` : "") +
-    (a > cc.max ? `<br><span style="color:var(--orange)">${IL("Макс. сумма", "Eng ko'p summa")} — ${sum(cc.max)}</span>` : "");
+  const capW = a ? Math.round(a / (a + hi) * 100) : 100;
+  $("inv-calc").innerHTML = `<div class="t">${IL("К выплате в конце срока", "Muddat oxirida to'lovga")}</div>
+    <div class="v">${sum(a + lo)} –<br>${sum(a + hi)}</div>
+    <div class="sp"><i style="width:${capW}%"></i><em style="width:${100 - capW}%"></em></div>
+    <div class="lg"><span>${IL("Капитал", "Kapital")} ${ivFmt(a, k)}</span><span>${IL("Доля прибыли", "Foyda ulushi")} +${shortSum(lo, k)} – ${shortSum(hi, k)}</span></div>`
+    + (a < cc.min ? `<div class="w">${IL("Мин. сумма", "Eng kam summa")} — ${sum(cc.min)}</div>` : "")
+    + (a > cc.max ? `<div class="w">${IL("Макс. сумма", "Eng ko'p summa")} — ${sum(cc.max)}</div>` : "");
+  $("ivc-note").textContent = IL("Не вклад и не проценты: капитал работает в товаре, доля прибыли зависит от продаж каждого месяца и не гарантируется.",
+    "Omonat ham, foiz ham emas: kapital tovarda ishlaydi, foyda ulushi har oyning savdosiga bog'liq va kafolatlanmaydi.");
 }
 function setFolderSub(html) { $("inv-folder-sub").innerHTML = html; $("inv-folder-sub-own").innerHTML = html; }
 function renderInvestMe() {
@@ -7184,6 +7241,7 @@ function renderInvestMe() {
   const has = m.access === "approved";
   $("inv-access").classList.toggle("hidden", has);
   $("inv-main").classList.toggle("hidden", !has);
+  $("inv-calcbox").classList.toggle("hidden", !has);
   if (!has) {
     $("inv-access-body").innerHTML = `<div class="hint" style="font-size:13.5px;line-height:1.5;margin-bottom:12px">
       Инвестиции в товар компании открываются по заявке. Ваш капитал работает в товаре, а вы получаете долю прибыли от продаж
@@ -7221,23 +7279,27 @@ function renderInvestMe() {
   $("inv-page-sub").textContent = IL(`Инвестиция в товар на ${termsText()} мес. · доля прибыли зависит от итогов продаж каждого месяца`,
     `Tovarga ${termsText()} oyga investitsiya · foyda ulushi har oyning savdo natijasiga bog'liq`);
   $("inv-title").textContent = IL("💰 Мои инвестиции", "💰 Mening investitsiyalarim");
-  $("inv-open").textContent = IL("➕ Инвестировать в товар", "➕ Tovarga investitsiya qilish");
-  $("inv-send").textContent = IL("Подать заявку", "Ariza yuborish");
+  $("ivc-amt-l").textContent = IL("Сумма инвестиции", "Investitsiya summasi");
+  $("ivc-term-l").textContent = IL("Срок", "Muddat");
+  $("inv-send").textContent = IL("Инвестировать", "Investitsiya qilish");
   renderInvTerms();
   renderInvCurs();
   renderInvCalc();
   bindInvest();
   if (data.is_client) $("cl-invest-s").innerHTML = $("inv-folder-sub").innerHTML;
 }
-$("inv-amount").oninput = () => {
-  if (invCur(invCurSel).cents) {  // доллар: можно с центами — 150,50
+$("inv-amount").oninput = () => {  // сумму можно и вписать: ползунок встаёт сам
+  const k = invCurNow();
+  if (invCur(k).cents) {  // доллар: можно с центами — 150,50
     let v = $("inv-amount").value.replace(/[^\d.,]/g, "").replace(".", ",");
     const [i, f] = v.split(","); const n = +(i || "").replace(/\D/g, "");
     $("inv-amount").value = (i ? n.toLocaleString("ru-RU") : "") + (f !== undefined ? "," + f.replace(/\D/g, "").slice(0, 2) : "");
+    invAmt[k] = +$("inv-amount").value.replace(/[^\d,]/g, "").replace(",", ".") || 0;
   } else {
-    const a = invAmount();
-    $("inv-amount").value = a ? a.toLocaleString("ru-RU") : "";
+    invAmt[k] = +$("inv-amount").value.replace(/\D/g, "") || 0;
+    $("inv-amount").value = invAmt[k] ? invAmt[k].toLocaleString("ru-RU") : "";
   }
+  ivSize(); const r = $("ivc-amt"); r.value = ivToPos(invAmt[k], k); ivPaint(r);
   renderInvCalc();
 };
 $("ia-plan").oninput = () => { const a = +$("ia-plan").value.replace(/\D/g, "") || 0; $("ia-plan").value = a ? a.toLocaleString("ru-RU") : ""; };
@@ -7252,7 +7314,7 @@ $("inv-send").onclick = () => {
   if (!a) return toast(IL("Введите сумму", "Summani yozing"));
   tg.showConfirm(IL(`Инвестировать ${sum(a, cur)} в товар на ${term} мес.?`, `${sum(a, cur)} ni ${term} oyga tovarga investitsiya qilasizmi?`), ok => ok &&
     action("/api/invest_request", {amount: String(a), currency: cur, months: invTermNow()}).then(() => {
-      if (data.invest.items.some(r => r.status === "pending")) { $("inv-amount").value = ""; $("inv-form").open = false; }
+      if (data.invest.items.some(r => r.status === "pending")) $("inv-main").scrollIntoView({behavior: "smooth", block: "start"});
     }));
 };
 function lvlButtons(month, title, current) {
@@ -7945,7 +8007,8 @@ async function load(fresh = false, cached = null) {
     const d = cached || await api("/api/me", fresh ? {fresh: true} : {});
     if (d && d.need_phone && !IS_APP) { hideSplash(); return clPhoneScreen(); }  // XUPING Bonus: новый клиент — номер, проверка в RADI ERP
     data = d; if (!cached) teamFresh = true;  // teamFresh — данные с сервера в этом запуске (для отметки прихода)
-    if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
+    // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus; ?inv=1 — оттуда открыли «💼 Инвестиции» (экран здесь)
+    if (data.erp_trial && !IS_APP && !(INV_ONLY && data.invest_enabled)) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) {
@@ -7954,7 +8017,8 @@ async function load(fresh = false, cached = null) {
       $("cl-invest").classList.toggle("hidden", !data.invest_enabled);
       if (data.invest_enabled && data.invest) renderInvestMe();
       if (view === "invest" && !data.invest_enabled) view = "client";
-      if (!["receipts", "invest"].includes(view)) show(cgStartNow());
+      if (INV_ONLY && data.invest_enabled) { if (view !== "invest") show("invest"); }
+      else if (!["receipts", "invest"].includes(view)) show(cgStartNow());
       hideSplash(true); return;
     }
     const sig = JSON.stringify(d);

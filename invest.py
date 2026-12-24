@@ -68,7 +68,7 @@ def listed(uid):
 SOON_TEXT = "💰 Раздел «Инвестиции» скоро появится ⏳"
 TERM = getattr(config, "INVEST_TERM_MONTHS", 12)
 # Виды инвестиций — срок в месяцах. Ориентиры прибыли, суммы и досрочный выход у всех одинаковые.
-TERMS = list(getattr(config, "INVEST_TERMS", [6, 12, 24]))
+TERMS = list(getattr(config, "INVEST_TERMS", [6, 12, 18, 24]))
 TERMS_TEXT = ", ".join(map(str, TERMS[:-1])) + (" или " + str(TERMS[-1]) if len(TERMS) > 1 else str(TERMS[0]))
 LEVELS = getattr(config, "INVEST_LEVELS", {
     "weak": {"title": "Слабый", "emoji": "🟠", "annual": 18.0},
