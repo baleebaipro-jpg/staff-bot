@@ -58,6 +58,22 @@ def open_for(uid, via: str = "staff") -> bool:
     return bool(ENABLED or listed(uid) == "staff")
 
 
+def admin_ok(uid) -> bool:
+    """Управлять инвестициями: руководитель бота — всегда; в ERP — у кого руководитель включил право «💰 Инвестиции»."""
+    if uid is None:
+        return False
+    if core.is_admin(uid):
+        return True
+    try:
+        with core.db() as c:
+            for r in c.execute("SELECT perms FROM shop_access WHERE user_id=?", (uid,)):
+                if "invest" in json.loads(r["perms"] or "[]"):
+                    return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def listed(uid):
     """Есть ли человек в списке «Кому можно инвестировать»: 'staff' / 'client' / None."""
     with core.db() as c:

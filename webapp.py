@@ -97,7 +97,7 @@ def as_client(uid) -> bool:
     return getattr(g, "via", "staff") == "client" or core.is_client(uid)
 
 
-def need_user(admin=False, staff=False):
+def need_user(admin=False, staff=False, inv=False):
     """admin — только руководитель; staff — сотрудник или руководитель; иначе — любой (в т.ч. клиент)."""
     def deco(fn):
         @wraps(fn)
@@ -109,6 +109,8 @@ def need_user(admin=False, staff=False):
                 return jsonify(error="Откройте кабинет через бота сотрудников."), 403
             if admin and not core.is_admin(uid):
                 return jsonify(error="Только для руководителя."), 403
+            if inv and not invest.admin_ok(uid):  # RADI Invest: руководитель или право «💰 Инвестиции» в ERP
+                return jsonify(error="Нет доступа к инвестициям."), 403
             if staff and not (core.employee(uid) or core.is_admin(uid)):
                 return jsonify(error="Только для сотрудников."), 403
             if g.via == "client" and not core.client_allowed(uid) and request.path == "/api/me":
@@ -138,6 +140,8 @@ def invest_closed():
         except Exception:  # noqa: BLE001
             uid = None
         if uid is not None and invest.open_for(uid, getattr(g, "via", "staff")):
+            return None
+        if uid is not None and getattr(g, "via", "staff") != "client" and invest.admin_ok(uid):  # ERP: право «💰 Инвестиции»
             return None
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
@@ -924,6 +928,8 @@ def api_me(uid, data):
     # руководителю — всегда; сотруднику / клиенту — если он в списке «Кому можно инвестировать»
     inv_on = invest.open_for(uid, g.via)
     res["invest_enabled"] = inv_on
+    if g.via != "client" and not core.is_admin(uid) and invest.admin_ok(uid):  # ERP: право «💰 Инвестиции» — раздел руководителя
+        res["invest_admin"], res["invest_cfg"], res["invest_mgr"] = invest.overview(), invest.cfg_info(), True
     if inv_on:
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
@@ -2528,7 +2534,7 @@ def api_invest_cancel(uid, data):
 
 
 @app.post("/api/invest_decide")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_decide(uid, data):
     ok, msg = invest.decide(int(data.get("id", 0)), bool(data.get("approve")))
     return jsonify(ok=ok, msg=msg)
@@ -2546,7 +2552,7 @@ def api_invest_early(uid, data):
 
 
 @app.post("/api/invest_early_decide")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_early_decide(uid, data):
     inv_id = int(data.get("id", 0))
     if not data.get("approve"):
@@ -2578,14 +2584,14 @@ def api_invest_access(uid, data):
 
 
 @app.post("/api/invest_access_decide")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_access_decide(uid, data):
     ok, msg = invest.access_decide(int(data.get("user_id", 0)), bool(data.get("approve")))
     return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/invest_settings")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_settings(uid, data):
     """Руководитель: виды инвестиций (вкл / выкл), курс $, ступени и сроки Мурабахи."""
     ok, msg = invest.save_settings(data.get("settings") or {})
@@ -2593,7 +2599,7 @@ def api_invest_settings(uid, data):
 
 
 @app.post("/api/invest_people")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_people(uid, data):
     """Список «Кому можно инвестировать»: найти (find), добавить (add), убрать (remove)."""
     act, kind = str(data.get("action", "")), str(data.get("kind", ""))
@@ -2609,14 +2615,14 @@ def api_invest_people(uid, data):
 
 
 @app.post("/api/invest_rate")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_rate(uid, data):
     ok, msg = invest.set_level(str(data.get("month", "")), str(data.get("level", "")))
     return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/invest_paid")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_paid(uid, data):
     ok, msg = invest.mark_paid(int(data.get("id", 0)))
     return jsonify(ok=ok, msg=msg)
@@ -5096,7 +5102,6 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
       <button class="card dtile" data-dgo="earn-admin"><div class="f-ic">📈</div><div><b id="d-earn" style="font-size:17px">—</b><span>Foyda сотрудников</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="clients"><div class="f-ic">💎</div><div><b id="d-cl">—</b><span>Клиенты</span></div><i>›</i></button>
       <button class="card dtile" id="d-shop-tile"><div class="f-ic">🧾</div><div><b style="font-size:16px">Продажи</b><span>ERP · касса</span></div><i>›</i></button>
-      <button class="card dtile" id="d-inv-tile" style="position:relative"><div class="f-ic">💰</div><div><b style="font-size:16px">Инвестиции</b><span id="d-inv">заявки · настройки</span></div><i>›</i><em id="d-inv-badge" class="hidden" style="position:absolute;top:-6px;right:-4px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#ef4444;color:#fff;font:700 12.5px/22px system-ui;text-align:center;font-style:normal"></em></button>
       <button class="card dtile" data-dgo="posting"><div class="f-ic">📣</div><div><b style="font-size:16px">Постинг</b><span id="d-post">посты</span></div><i>›</i></button>
       <button class="card dtile hidden" id="go-relay-team" data-dgo="relay"><div class="f-ic">📣</div><div><b style="font-size:16px">Пересылка фото</b><span>группы · задержка · шаблоны</span></div><i>›</i></button>
       <button class="card dtile" data-dgo="receipts" style="grid-column:1/-1"><div class="f-ic">📦</div><div><b style="font-size:16px">Квитанции о доставке</b><span>фото квитанции → клиенту в XUPING Bonus</span></div><i>›</i></button>
@@ -5208,7 +5213,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 <div class="app-only app-out" style="text-align:center;padding:4px 0 130px"><button class="link" style="color:var(--hint);font-size:13px" onclick="appLogout()">🚪 Ilovadan chiqish / Выйти из приложения</button></div>
 <nav class="tabbar hidden" id="tabbar">
   <button data-tab="team"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 2.5 11h2.7v9h5.3v-6h3v6h5.3v-9h2.7z"/></svg>Главная</button>
-  <button data-tab="projects"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2h8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>Проекты</button>
+  <button data-tab="invest-admin" style="position:relative"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 2.5h6l-1.6 3h-2.8zM12 7c-4.4 0-8 4.6-8 8.6C4 19 6.7 21.5 12 21.5s8-2.5 8-5.9C20 11.6 16.4 7 12 7zm.8 11.4V19h-1.6v-.6c-1.2-.2-2.1-.9-2.2-2.1h1.6c.1.5.6.9 1.4.9.9 0 1.3-.4 1.3-.9 0-.6-.5-.8-1.6-1.1-1.5-.3-2.5-.8-2.5-2.1 0-1 .8-1.8 2-2v-.6h1.6v.6c1.1.2 1.9.9 2 2h-1.6c-.1-.5-.5-.8-1.2-.8-.8 0-1.1.4-1.1.8 0 .5.5.7 1.6 1 1.6.4 2.5.9 2.5 2.2 0 1.1-.9 1.9-2.2 2.1z"/></svg>Инвестиции<em id="tb-inv-badge" class="hidden" style="position:absolute;top:0;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#ef4444;color:#fff;font:700 11px/18px system-ui;font-style:normal"></em></button>
   <button data-tab="staff"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="8" r="3.5"/><circle cx="17" cy="9" r="2.8"/><path d="M2.5 19c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6zM15.5 19c0-1.9-.6-3.6-1.7-4.8 3.6-.6 7.7 1.2 7.7 4.8z"/></svg>Команда</button>
   <button data-tab="clients"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 3h10l4 6-9 12L3 9zm-1.2 6h12.4L15.7 5H8.3z"/></svg>Клиенты</button>
 </nav>
@@ -6129,7 +6134,7 @@ const SUBPAGES = {crm: "team", crmchat: "crm", history: "me", invest: "me", "inv
 const APP_SEC_OF = {project: "projects", emp: "staff", ccard: "clients", crmchat: "crm", "invest-admin": "invest"};
 const APP_SEC_BTN = {"go-shop": "shop", "d-shop-tile": "shop", "go-clients": "clients", "go-staff": "staff",
   "go-projects": "projects", "go-posting": "posting", "go-posting-me": "posting", "go-earn": "earn",
-  "go-earn-admin": "earn-admin", "go-inv": "invest", "go-inv-own": "invest", "go-inv-admin": "invest", "d-inv-tile": "invest", "all-btn": "history"};
+  "go-earn-admin": "earn-admin", "go-inv": "invest", "go-inv-own": "invest", "go-inv-admin": "invest", "all-btn": "history"};
 const appHiddenSec = sec => IS_APP && !RC_APP && !!data && (data.app_hidden || []).includes(sec);
 function applyAppSections() {
   if (!IS_APP) return;
@@ -6145,7 +6150,8 @@ function show(v, refresh = false) {
   if (RC_APP && v !== "msgr") v = "msgr";  // RADI Chat: только настройки RADI Chat
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
-  if (v === "invest" && view !== "invest") invKind = null;  // вход в «Инвестиции» — с выбора вида
+  if (v === "invest" && view !== "invest") invKind = null;
+  if (v === "invest-admin" && view !== "invest-admin") SUBPAGES["invest-admin"] = view === "shop" || !data.is_admin ? "shop" : "team";  // вход в «Инвестиции» — с выбора вида
   view = v;
   teamRender(v);
   ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item", "relay"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
@@ -6160,7 +6166,8 @@ function show(v, refresh = false) {
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP || RC_APP);
   document.body.classList.toggle("crm-open", v === "crmchat");
-  const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
+  const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients", "invest-admin"].includes(v)
+    && !(v === "invest-admin" && SUBPAGES["invest-admin"] === "shop");  // из ERP — без нижних кнопок кабинета
   $("tabbar").classList.toggle("hidden", !tabs);
   $("shop-nav").classList.toggle("hidden", v !== "shop");
   document.body.classList.toggle("erp-ui", v === "shop");  // стиль Apple — только в разделе ERP
@@ -7541,8 +7548,7 @@ function renderInvestAdmin() {
     o.early.length ? `досрочно: ${o.early.length}` : "",
     o.matured.length ? `к выплате: ${o.matured.length}` : "",
     `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
-  $("d-inv-badge").textContent = todo; $("d-inv-badge").classList.toggle("hidden", !todo);  // плитка на Главной
-  $("d-inv").textContent = todo ? `ждут вас: ${todo}` : "заявки · настройки";
+  $("tb-inv-badge").textContent = todo; $("tb-inv-badge").classList.toggle("hidden", !todo);  // кнопка «Инвестиции» внизу
   bindInvest();
   bindInvPeople();  bindInvSettings();
 }
@@ -8223,7 +8229,8 @@ async function load(fresh = false, cached = null) {
     SUBPAGES.shop = data.is_admin && !data.is_employee ? "team" : (view === "shop" && SUBPAGES.shop) || (data.is_employee ? "me" : "team");
     // руководитель без кабинета сотрудника открывает свои инвестиции с вкладки «Команда»
     $("go-inv-own").classList.toggle("hidden", !(data.invest_enabled && data.is_admin && !data.is_employee));
-    if (!data.invest_enabled) investSoon();
+    if (!data.invest_enabled && !data.invest_mgr) investSoon();
+    if (data.invest_mgr) renderInvestAdmin();  // ERP: право «💰 Инвестиции» (не руководитель бота)
     SUBPAGES.invest = data.is_employee ? "me" : "team";
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     $("go-catalog-me").classList.toggle("hidden", !data.is_admin);
@@ -9484,7 +9491,8 @@ function erpSide() {
       ${grp("cart", "Товары", [it("catalog", "Каталог")])}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`), p.includes("delete") && it("deleted", "Удалённые")])}
-      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">Обмен по QR</button>`])}
+      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">Обмен по QR</button>`,
+        p.includes("invest") && `<button data-xinv="1">💰 Инвестиции</button>`])}
       ${grp("chart", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
       ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы"), own && it("bximport", "Перенос из BILLZ")])}
     </div>
@@ -9493,11 +9501,17 @@ function erpSide() {
       <div><b>${esc(shopS.me.name || "")}</b><span>${esc(coT)}${(shopS.companies || []).length > 1 ? " ▾" : ""} · ${esc(shopS.me.role_title)}</span></div></div>
     ${IS_APP ? `<button class="ds-out" onclick="appLogout()">🚪 Выйти</button>` : ""}`;
 }
+/* RADI Invest из ERP (Меню → Клиенты → 💰 Инвестиции): тот же раздел, что у руководителя в кабинете; «назад» — в ERP */
+function openInvErp() {
+  if (!data.invest_admin) return toast("Нет доступа к инвестициям — попросите руководителя включить право «💰 Инвестиции»");
+  SUBPAGES["invest-admin"] = "shop"; show("invest-admin");
+}
 function deskNav(e) {
   if (e.target.closest("#ds-me")) { profileSheet(); return; }
   const g = e.target.closest("[data-dg]");
   if (g) { const box = g.parentElement; box.classList.toggle("open"); sideOpen[g.dataset.dg] = box.classList.contains("open"); return; }
   if (e.target.closest("[data-xscan]")) { exchScan(); return; }
+  if (e.target.closest("[data-xinv]")) { openInvErp(); return; }
   const b = e.target.closest("[data-dk]"); if (!b) return;
   sideOpen = {};  // перешли на другой экран — открыт только его раздел
   const k = b.dataset.dk;
@@ -10546,7 +10560,8 @@ function shopMenu() {
     + sec("🧾", "Продажи", [p.includes("sell") ? btn("go:sell", "Новая продажа") : "", btn("go:list", "Транзакции"),
       p.includes("sell") ? btn("drafts", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`) : "",
       p.includes("delete") ? btn("deleted", "Удалённые") : ""].filter(Boolean))
-    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов"), `<button class="card" data-xscan="1">🔁 Обмен по QR</button>`])
+    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов"), `<button class="card" data-xscan="1">🔁 Обмен по QR</button>`,
+      p.includes("invest") ? `<button class="card" data-xinv="1">💰 Инвестиции</button>` : ""].filter(Boolean))
     + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
     + sec("⚙️", "Управление", [shopS.me.role === "owner" ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
       btn("set", "Настройки"), p.includes("settings") ? btn("slides", "Слайдер рекламы") : "",
@@ -10563,6 +10578,7 @@ function shopMenu() {
     try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
   document.querySelectorAll("[data-mo]").forEach(hh => hh.onclick = () => { const c = hh.parentElement; c.classList.toggle("open"); modOpen[hh.dataset.mo] = c.classList.contains("open"); });
   document.querySelectorAll("[data-xscan]").forEach(b => b.onclick = exchScan);
+  document.querySelectorAll("[data-xinv]").forEach(b => b.onclick = openInvErp);
   document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
     const k = b.dataset.mi; if (k === "x") return;
     if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; shopGo(); return; }
@@ -13240,7 +13256,6 @@ $("go-earn").onclick = () => show("earn");
 $("go-done").onclick = () => $("my-tasks-card").scrollIntoView({behavior: "smooth", block: "start"});
 $("go-earn-admin").onclick = () => show("earn-admin");
 $("go-inv-admin").onclick = () => data.invest_enabled ? show("invest-admin") : toast(SOON);
-$("d-inv-tile").onclick = () => data.invest_enabled ? show("invest-admin") : toast(SOON);  // плитка «💰 Инвестиции» на Главной
 /* Раздел выключен: карточки «Инвестиции» — в виде «Скоро» */
 function investSoon() {
   // вызывается при каждом автообновлении кабинета — повторный вызов ничего не меняет
