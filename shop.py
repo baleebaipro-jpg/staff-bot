@@ -231,6 +231,14 @@ def save_settings(data: dict):
             st["loyalty_expire_days"] = v
     except (TypeError, ValueError):
         return False, "Проверьте числа."
+    if "silver_min" in data:  # XUPING: «Минимум покупок для Silver» (0 — выключено), erp_clients.silver_auto
+        try:
+            v = float(str(data["silver_min"] or 0).replace(" ", "").replace(",", "."))
+        except ValueError:
+            return False, "Проверьте сумму для Silver."
+        if v < 0:
+            return False, "Сумма для Silver — не меньше 0."
+        st["silver_min"] = v
     if "client_live" in data:
         st["client_live"] = bool(data["client_live"])
     if "tag_layout" in data:  # шаблон этикетки (ценника) — один для всех
@@ -1072,6 +1080,12 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
                     _notify_sale(tuid, sid, erp_testbot.XUPING_CO)
         except Exception:  # noqa: BLE001 — продажа уже сохранена
             logging.exception("XUPING Bonus пробно: спасибо за покупку")
+    try:  # XUPING: набрал «Минимум покупок для Silver» — открыть «🥈 Повышение до Silver» (после «спасибо за покупку»)
+        if company() == 1:
+            import erp_clients
+            erp_clients.silver_auto(cid)
+    except Exception:  # noqa: BLE001 — продажа уже сохранена
+        logging.exception("XUPING: авто Silver после продажи")
     try:  # тестовый бот «XUPING Bonus TEST» (данные ERP) — «спасибо за покупку» сразу
         import erp_testbot
         erp_testbot.notify_sale(sid)
@@ -1796,6 +1810,12 @@ def freeze_reminders() -> None:
 
 
 def daily() -> None:
+    try:  # XUPING: раз в день — «Повышение до Silver» тем, кто набрал минимум (продажи, перенесённые / исправленные не кассой)
+        if core.now().hour >= 9 and core.flag_once(f"silver_auto:{core.now():%Y-%m-%d}"):
+            import erp_clients
+            erp_clients.silver_auto()
+    except Exception:  # noqa: BLE001
+        logging.exception("XUPING: авто Silver раз в день")
     try:
         import billz_import
         billz_import.debt_sync_tick()  # погашения долгов, сделанные в BILLZ → в ERP (раз в 30 мин, в фоне)

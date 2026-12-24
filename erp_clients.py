@@ -310,17 +310,50 @@ def silver_offer(cid) -> bool:
     return bool(r and r["silver_offer"])
 
 
-def set_silver(uid: int, cid: int, on: bool):
+def silver_total(c, cid: int) -> float:
+    """Покупки клиента в XUPING за всё время (продажи − возвраты, со скидкой; перенесённые из BILLZ — тоже)."""
+    r = c.execute("SELECT COALESCE(SUM(CASE WHEN status='ok' THEN amount - COALESCE(discount, 0) "
+                  "WHEN status='return' THEN -(amount - COALESCE(discount, 0)) ELSE 0 END), 0) "
+                  "FROM shop_sales WHERE client_id=? AND COALESCE(company_id, 1)=1", (int(cid),)).fetchone()
+    return float(r[0] or 0)
+
+
+def silver_auto(cid: int = None) -> int:
+    """«🥈 Повышение до Silver» само: покупки в XUPING за всё время ≥ «Минимум покупок для Silver» (R-Kassa → Настройки →
+    Баллы) — у клиента Bronza включается выключатель (и сообщение в XUPING Hamyon, как при ручном включении). Только
+    включает; выключает человек. cid — один клиент (после продажи), None — все. Возвращает, скольким включено."""
+    need = float(shop.settings().get("silver_min") or 0)
+    if need <= 0:
+        return 0
+    with core.db() as c:
+        q = ("SELECT sc.* FROM shop_clients sc JOIN shop_client_co m ON m.client_id=sc.id AND m.company_id=1 "
+             "WHERE COALESCE(sc.silver_offer, 0)=0" + (" AND sc.id=?" if cid else ""))
+        rows = c.execute(q, (int(cid),) if cid else ()).fetchall()
+        if not rows:
+            return 0
+        tbot, tstore = _tier_maps(c)
+        hit = [r["id"] for r in rows if _tier_of(r, tbot, tstore) == "bronza" and silver_total(c, r["id"]) >= need - 0.5]
+    for i in hit:
+        try:
+            set_silver(None, i, True, auto=f"(сам: покупки от {need:,.0f})".replace(",", " "))
+        except Exception:  # noqa: BLE001
+            logging.exception("XUPING: авто «Повышение до Silver» %s", i)
+    if hit:
+        logging.info("XUPING: «Повышение до Silver» само — %s клиентов (покупки от %s)", len(hit), need)
+    return len(hit)
+
+
+def set_silver(uid: int, cid: int, on: bool, auto: str = ""):
     """«🥈 Повышение до Silver» вкл / выкл (владелец или руководитель). Включили — в кабинете клиента вместо «Tez orada ⏳»
     кнопка в бот подписки и сообщение в XUPING Hamyon (один раз на включение); выключили — тихо снова «Tez orada»."""
-    if shop.staff_row(uid).get("role") != "owner" and not core.is_admin(uid):
+    if not auto and shop.staff_row(uid).get("role") != "owner" and not core.is_admin(uid):
         return False, "Только владелец."
     with core.db() as c:
         r = c.execute("SELECT silver_offer FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
         if not r:
             return False, "Клиент не найден."
         c.execute("UPDATE shop_clients SET silver_offer=? WHERE id=?", (1 if on else 0, int(cid)))
-        _blog(c, int(cid), "silver", "🥈 Повышение до Silver: " + ("включено" if on else "выключено"), None, uid)
+        _blog(c, int(cid), "silver", "🥈 Повышение до Silver: " + ("включено" if on else "выключено") + (" " + auto if auto else ""), None, uid)
     if not on:
         return True, "🥈 Повышение до Silver выключено — у клиента снова «Tez orada ⏳»"
     if r["silver_offer"]:
