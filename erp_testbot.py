@@ -1078,7 +1078,7 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
-  xr: "Xarid", k_manual: "Qo'lda qo'shildi", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
+  xr: "Xarid", k_manual: "Qo'lda qo'shildi", inv: "Investitsiyalar", inv_s: "Kapital tovarda ishlaydi — savdo foydasidan ulush", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
   rc_e: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_x: "Yopish uchun bosing", nw: "📰 Yangiliklar", nw_e: "Hozircha yangiliklar yo'q",
   su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
   ex_ct: "Almashtirish: {l} / {t}", b_got: "Bonus olindi", b_pts: "ballarda",
@@ -1091,7 +1091,7 @@ const L = {
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
-  xr: "Покупка", k_manual: "Начислено вручную", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
+  xr: "Покупка", k_manual: "Начислено вручную", inv: "Инвестиции", inv_s: "Капитал работает в товаре — доля прибыли от продаж", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
   rc_e: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_x: "Нажмите, чтобы закрыть", nw: "📰 Новости", nw_e: "Новостей пока нет",
   su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
   ex_ct: "Обмен: {l} из {t}", b_got: "Бонус получен", b_pts: "в баллах",
@@ -1104,7 +1104,7 @@ const L = {
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
-  xr: "Purchase", k_manual: "Added manually", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
+  xr: "Purchase", k_manual: "Added manually", inv: "Investments", inv_s: "Your capital works in goods — a share of sales profit", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
   rc_e: "No receipts yet — they will appear here when your order is shipped", rc_x: "Tap to close", nw: "📰 News", nw_e: "No news yet",
   su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
   ex_ct: "Exchange: {l} of {t}", b_got: "Bonus received", b_pts: "in points",
@@ -1202,6 +1202,8 @@ function toast(m) { const d = document.createElement("div"); d.className = "toas
 // Канал, Квитанции, Новости — как в XUPING Bonus
 function xpExtra(t) {
   return (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
+    // RADI Invest: раздел «Инвестиции» — только клиентам, кому руководитель включил (экран инвестиций в основном кабинете)
+    + (D.invest ? `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>` : "")
     + `<div class="card lnk" data-v="rc"><div class="fi">🧾</div><div style="min-width:0"><b>${t.rc}</b><span>${D.receipts ? D.receipts + " " + t.rc_n : t.rc_s}</span></div><div class="ar">›</div></div>`;
 }
 function xpNews(t) {
@@ -1360,6 +1362,7 @@ function render() {
    ${XP ? xpNews(t) : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>`;
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
+  const inv = document.getElementById("xp-inv"); if (inv) inv.onclick = () => location.href = "/?inv=1" + location.hash;
   if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
