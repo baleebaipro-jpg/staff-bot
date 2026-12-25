@@ -1324,7 +1324,7 @@ function renderInst(t) {
      <div class="am">${m(x.a)}<div class="ar" style="text-align:right;opacity:.45">›</div></div></div>`).join("")}</div>`;
 }
 const CT = {
-  uz: {info: "Ma'lumot", ex: "Almashtirish", bonus: "Bonus", ag: "Kelishuv", agFull: "Qo'shimcha kelishuv", agOk: "✅ Kelishuv imzolangan", agNeed: "Kelishuvni imzolang",
+  uz: {info: "Ma'lumot", ex: "Almashtirish", bonus: "Bonus", ag: "Rozilik", agFull: "Rozilik", agOk: "✅ Rozilik berilgan", agNeed: "Rozilik bering",
     sys: "Bo'lib to'lash tizimi", date: "Xarid sanasi", amt: "Bo'lib to'lash summasi", sale: "Xarid raqami", ctr: "Shartnoma raqami",
     exLeft: "Qolgan almashtirishlar", exTill: "Amal qiladi", exDays: "Almashtirish kunlari", exHow: "Almashtirish kuni shu yerda QR-kod oling va sotuvchiga ko'rsating. QR-kod faqat o'sha kuni amal qiladi.",
     bAmt: "Muzlatilgan bonus", bTill: "Muzdan chiqadi", bSt: "Holati", bFz: "❄︎ muzlatilgan", bGot: "✅ bonus olingan", bRel: "🎁 ballarga o'tdi", bNone: "Bu shartnoma bo'yicha bonus yo'q",

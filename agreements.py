@@ -195,12 +195,12 @@ def text(x: dict, lang: str = "uz") -> dict:
              + (f", muzdan chiqish sanasi — {x['bonus_until']}." if x["bonus_until"] else ".")) if x["bonus"] else \
         "Shartnoma bo'yicha muzlatilgan bonus hisoblanmagan (keyinroq hisoblansa — ushbu bo'lim shartlari unga ham tatbiq etiladi)."
     return {
-        "title": f"№ {ct} bo'lib to'lash shartnomasiga qo'shimcha kelishuv",
+        "title": f"Rozilik — № {ct} bo'lib to'lash shartnomasi bo'yicha",
         "head": [f"Xarid sanasi: {x['date']}", f"Sotuvchi: {x['seller']}", f"Xaridor: {x['name']}",
                  f"Bo'lib to'lash tizimi: {x['system']}", f"Bo'lib to'lash summasi: {_m(x['amount'])} so'm"],
         "sections": [
             ["1. Tomonlar va kelishuv predmeti", [
-                f"1.1. Ushbu qo'shimcha kelishuv (keyingi o'rinlarda — «Kelishuv») {x['seller']} (keyingi o'rinlarda — «Sotuvchi») "
+                f"1.1. Ushbu rozilik (keyingi o'rinlarda — «Kelishuv») {x['seller']} (keyingi o'rinlarda — «Sotuvchi») "
                 f"va {x['name']} (keyingi o'rinlarda — «Xaridor») o'rtasida tuzildi, birgalikda — «Tomonlar».",
                 f"1.2. Kelishuv Xaridor tomonidan «{x['system']}» bo'lib to'lash tizimi orqali rasmiylashtirilgan {x['date']} sanadagi "
                 f"№ {ct} bo'lib to'lash shartnomasining (keyingi o'rinlarda — «Shartnoma») ajralmas qismi hisoblanadi va xarid, "
@@ -306,8 +306,8 @@ def text(x: dict, lang: str = "uz") -> dict:
         ],
         "checks": [f"№ {ct} bo'lib to'lash shartnomasini «{x['system']}» tizimida o'zim rasmiylashtirdim va imzoladim",
                    "Do'kon barcha qoidalarga rioya qilsa, shartnomani bekor qila olmasligimga roziman",
-                   "Qo'shimcha kelishuv bilan tanishdim va uning barcha shartlariga roziman"],
-        "btn": "✅ Roziman", "done": "✅ Siz kelishuvga rozilik bergansiz", "need": "Uchala bandni belgilang"}
+                   "Ushbu rozilik matni bilan tanishdim va uning barcha shartlariga roziman"],
+        "btn": "✅ Roziman", "done": "✅ Siz rozilik bergansiz", "need": "Uchala bandni belgilang"}
 
 
 def plain(t: dict) -> str:
