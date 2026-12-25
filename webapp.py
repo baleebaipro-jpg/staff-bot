@@ -1537,6 +1537,10 @@ def api_shop_clients(uid, data):
         ok, msg = (exchanges.set_frozen(uid, int(data.get("sale_id") or 0), data.get("amount")) if a == "inst_frozen"
                    else exchanges.set_contract(uid, int(data.get("sale_id") or 0), data.get("contract")))
         return jsonify(ok=ok, msg=msg)
+    if a == "inst_nav":  # «🚀 Наворот режим» у договора — вручную (главнее общего выключателя в настройках)
+        import exchanges
+        ok, msg = exchanges.set_nav(uid, int(data.get("sale_id") or 0), bool(data.get("on")))
+        return jsonify(ok=ok, msg=msg)
     if a == "inst_agreement":  # «📝 Доп. соглашение»: сохранённое согласие клиента (текст, когда, Telegram, номер)
         import agreements
         r = agreements.saved(int(data.get("sale_id") or 0))
@@ -1867,7 +1871,7 @@ def api_shop_settings(uid, data):
     if act == "settings":
         import erp_clients
         if not owner:  # «Минимум покупок для Silver» — только владелец (как и сам выключатель)
-            data = {k: v for k, v in data.items() if k != "silver_min"}
+            data = {k: v for k, v in data.items() if k not in ("silver_min", "nav_mode")}
         ok, msg = shop.save_settings(data)
         if ok and "silver_min" in data and float(shop.settings().get("silver_min") or 0) > 0:  # сразу открыть тем, кто уже набрал
             try:
@@ -11453,7 +11457,8 @@ async function shopClient() {
         <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div>
       ${owner ? `<div class="ic-tg"><button data-ifz="${x.id}" ${x.bst === "released" ? "disabled" : ""}>❄︎ ${x.bonus && x.bst !== "cancelled" ? "Бонус: изменить" : "Добавить бонус"}</button>
         <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}
-      <div class="ic-tg"><button data-iag="${x.id}" class="${x.ag ? "ok" : ""}" ${x.ag ? "" : "disabled"} style="grid-column:1/-1">${x.ag ? "📝 Доп. соглашение подписано · " + esc(x.ag) : "📝 Доп. соглашение — клиент ещё не подписал"}</button></div></div>`).join("")}</div>`
+      ${owner ? `<div class="cc-silv" style="margin-top:10px"><span>🚀 Наворот режим<small class="hint">${x.nvm === null || x.nvm === undefined ? "как в настройках" : "вручную"}</small></span><label class="sw"><input type="checkbox" data-inv="${x.id}" ${x.nv ? "checked" : ""}><span></span></label></div>` : ""}
+      ${x.nv || x.ag ? `<div class="ic-tg"><button data-iag="${x.id}" class="${x.ag ? "ok" : ""}" ${x.ag ? "" : "disabled"} style="grid-column:1/-1">${x.ag ? "📝 Доп. соглашение подписано · " + esc(x.ag) : "📝 Доп. соглашение — клиент ещё не подписал"}</button></div>` : ""}</div>`).join("")}</div>`
       : `<div class="card empty">Рассрочек пока нет</div>`}`;
   if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет</div>`)
     + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
@@ -11513,6 +11518,8 @@ async function shopClient() {
     $("is-ok").onclick = () => { const v = $("fz-a").value.trim(), a = v === "" ? def : snum(v); if (!a) return toast("Введите сумму или нажмите «Убрать бонус»"); send(a); };
     if ($("fz-del")) $("fz-del").onclick = () => tg.showConfirm("Убрать замороженный бонус у этого договора?", ok => ok && send(0));
   });
+  document.querySelectorAll("[data-inv]").forEach(b => b.onchange = () => cpost({action: "inst_nav", sale_id: +b.dataset.inv, on: b.checked})
+    .then(r => { toast(r.msg); if (r.ok) shopClient(); else b.checked = !b.checked; }).catch(e => { toast(e.message); b.checked = !b.checked; }));
   document.querySelectorAll("[data-iag]").forEach(b => b.onclick = async () => {
     try { const r = await cpost({action: "inst_agreement", sale_id: +b.dataset.iag}); if (!r.ok) return toast(r.msg);
       invSheet(`<h3>📝 Доп. соглашение${r.contract ? " · договор №" + esc(r.contract) : ""}</h3>
@@ -12310,7 +12317,7 @@ function helpSheet() {
 }
 /* --- настройки: список разделов (как в BILLZ) → раздел --- */
 let setSec = null;
-const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP", exch: "Дни обмена", cf: "Поля клиента"};
+const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP", exch: "Рассрочки и обмен", cf: "Поля клиента"};
 /* Настройки → «🗂 Поля клиента»: списки значений 4 полей; группы BILLZ, которые программа не разложила сама — владелец относит к полю */
 async function cfSettings(back, r) {
   $("sh-title").textContent = "Поля клиента";
@@ -12333,14 +12340,20 @@ async function cfSettings(back, r) {
 }
 /* Настройки → «🔁 Дни обмена»: в какие дни клиент может взять QR обмена (по умолчанию только пятница) — только владелец */
 async function exchDaysSettings(back) {
-  $("sh-title").textContent = "Дни обмена";
+  $("sh-title").textContent = "Рассрочки и обмен";
   let r; try { r = await api("/api/shop/settings", {action: "exch_days_get"}); } catch (e) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (shopSub !== "set" || setSec !== "exch") return;
   const NM = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"], sel = new Set(r.days || [4]);
-  $("shop-body").innerHTML = back + `<div class="card"><h3>🔁 Дни обмена</h3>
+  $("shop-body").innerHTML = back + `<div class="card"><div class="sw-row" style="border:0;padding-top:0"><div><b>🚀 Наворот режим в рассрочках</b>
+        <div class="hint" style="font-size:12.5px">У клиента в кабинете договор открывается с вкладками Инфо · Обмен · Бонус · Rozilik (доп. соглашение с согласием). Выключено — простой список, как раньше. Договор, где режим включён или выключен вручную (карточка клиента → Рассрочки), остаётся как вы поставили.</div></div>
+        <label class="sw"><input type="checkbox" id="nav-all" ${shopS.settings.nav_mode ? "checked" : ""}><span></span></label></div></div>
+    <div class="card"><h3>🔁 Дни обмена</h3>
       <div class="hint" style="font-size:13px;margin:-4px 0 10px">В эти дни клиент в кабинете XUPING Bonus может взять QR-код обмена (1 обмен в день). Для теста можно включить ещё день, потом снять.</div>
       ${NM.map((n, i) => `<label class="sw-row" style="cursor:pointer"><b>${n}</b><span class="sw"><input type="checkbox" data-xd="${i}" ${sel.has(i) ? "checked" : ""}><span></span></span></label>`).join("")}
       <button class="btn btn-main" style="width:100%;margin-top:12px" id="xd-save">Сохранить</button></div>`;
+  $("nav-all").onchange = e => api("/api/shop/settings", {action: "settings", nav_mode: e.target.checked})
+    .then(x => { toast(x.ok ? (e.target.checked ? "🚀 Наворот режим включён для всех договоров" : "Наворот режим выключен (кроме включённых вручную)") : x.msg); if (x.ok) shopS.settings.nav_mode = e.target.checked; else e.target.checked = !e.target.checked; })
+    .catch(er => { toast(er.message); e.target.checked = !e.target.checked; });
   $("xd-save").onclick = () => { const days = [...document.querySelectorAll("[data-xd]")].filter(x => x.checked).map(x => +x.dataset.xd);
     api("/api/shop/settings", {action: "exch_days", days}).then(x => { toast(x.msg); if (x.ok) exchDaysSettings(back); }).catch(e => toast(e.message)); };
   if ($("set-back")) $("set-back").onclick = () => { setSec = null; renderShop(); };
@@ -12432,7 +12445,7 @@ function shopSettings() {
         ${set ? row("money", "💵", "Валюты и оплаты", "Валюты · Тип оплат") : ""}</div>` : ""}
       ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>
       <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}
-      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}${row("exch", "🔁", "Дни обмена", "когда клиент может взять QR обмена")}${row("cf", "🗂", "Поля клиента", "Город · Тип магазина · Чей клиент · Тип оплаты")}</div>` : ""}`;
+      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}${row("exch", "🚀", "Рассрочки и обмен", "Наворот режим · дни обмена")}${row("cf", "🗂", "Поля клиента", "Город · Тип магазина · Чей клиент · Тип оплаты")}</div>` : ""}`;
     document.querySelectorAll("[data-ss]").forEach(b => b.onclick = () => {
       if (b.dataset.ss === "staff") { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); return; }
       setSec = b.dataset.ss; renderShop(); window.scrollTo(0, 0); });
