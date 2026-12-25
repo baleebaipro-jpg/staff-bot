@@ -125,6 +125,8 @@ def init() -> None:
     erp_slides.init()
     import exchanges  # обмены по договору (QR в пятницу) и «Бонус получен»
     exchanges.init()
+    import agreements  # доп. соглашение к договору рассрочки (согласие клиента в кабинете)
+    agreements.init()
     _split_companies()
 
 

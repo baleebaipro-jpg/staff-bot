@@ -1467,6 +1467,22 @@ def api_erptest_exch():
     return jsonify(ok=ok, key=key, state=state)
 
 
+@app.post("/api/erptest/agreement")
+def api_erptest_agreement():
+    """Кабинет клиента: «Рассрочки» → договор → «📝 Доп. соглашение» — текст и согласие (agreements.py)."""
+    import erp_testbot
+    d = request.get_json(silent=True) or {}
+    uid, main = erp_testbot.check_any(d.get("initData") or "")
+    if not uid:
+        return jsonify(ok=False), 403
+    try:
+        sid = int(d.get("sale_id") or 0)
+    except (TypeError, ValueError):
+        sid = 0
+    r = erp_testbot.agreement(uid, main, sid, str(d.get("lang") or "uz"), bool(d.get("accept")))
+    return jsonify(ok=bool(r), **(r or {}))
+
+
 @app.post("/api/erptest/me")
 def api_erptest_me():
     import erp_testbot
@@ -1521,6 +1537,10 @@ def api_shop_clients(uid, data):
         ok, msg = (exchanges.set_frozen(uid, int(data.get("sale_id") or 0), data.get("amount")) if a == "inst_frozen"
                    else exchanges.set_contract(uid, int(data.get("sale_id") or 0), data.get("contract")))
         return jsonify(ok=ok, msg=msg)
+    if a == "inst_agreement":  # «📝 Доп. соглашение»: сохранённое согласие клиента (текст, когда, Telegram, номер)
+        import agreements
+        r = agreements.saved(int(data.get("sale_id") or 0))
+        return jsonify(ok=bool(r), **(r or {"msg": "Клиент ещё не подписал соглашение."}))
     if a in ("inst_exch", "inst_bonus"):  # договор: обмены (всего / использовано), «Бонус получен» — только руководитель
         import exchanges
         ok, msg = (exchanges.set_exch(uid, int(data.get("sale_id") or 0), data.get("total"), data.get("used")) if a == "inst_exch"
@@ -11432,7 +11452,8 @@ async function shopClient() {
       <div class="ic-tg"><button data-ixe="${x.id}" ${owner ? "" : "disabled"}>🔁 Обмены: ${x.ext ? "осталось " + (x.ext - x.exu) + " из " + x.ext : "нет"}</button>
         <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div>
       ${owner ? `<div class="ic-tg"><button data-ifz="${x.id}" ${x.bst === "released" ? "disabled" : ""}>❄︎ ${x.bonus && x.bst !== "cancelled" ? "Бонус: изменить" : "Добавить бонус"}</button>
-        <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}</div>`).join("")}</div>`
+        <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}
+      <div class="ic-tg"><button data-iag="${x.id}" class="${x.ag ? "ok" : ""}" ${x.ag ? "" : "disabled"} style="grid-column:1/-1">${x.ag ? "📝 Доп. соглашение подписано · " + esc(x.ag) : "📝 Доп. соглашение — клиент ещё не подписал"}</button></div></div>`).join("")}</div>`
       : `<div class="card empty">Рассрочек пока нет</div>`}`;
   if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет</div>`)
     + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
@@ -11491,6 +11512,14 @@ async function shopClient() {
     $("is-cancel").onclick = invSheetClose;
     $("is-ok").onclick = () => { const v = $("fz-a").value.trim(), a = v === "" ? def : snum(v); if (!a) return toast("Введите сумму или нажмите «Убрать бонус»"); send(a); };
     if ($("fz-del")) $("fz-del").onclick = () => tg.showConfirm("Убрать замороженный бонус у этого договора?", ok => ok && send(0));
+  });
+  document.querySelectorAll("[data-iag]").forEach(b => b.onclick = async () => {
+    try { const r = await cpost({action: "inst_agreement", sale_id: +b.dataset.iag}); if (!r.ok) return toast(r.msg);
+      invSheet(`<h3>📝 Доп. соглашение${r.contract ? " · договор №" + esc(r.contract) : ""}</h3>
+        <div class="hint" style="font-size:13px;margin-bottom:8px">✅ Клиент согласился в кабинете ${esc(r.at)} · ${esc(r.phone)}${r.bot_uid ? " · Telegram " + r.bot_uid : ""} · ${r.lang === "uz" ? "на узбекском" : "на русском"} · код ${esc(r.hash)}</div>
+        <pre style="white-space:pre-wrap;font:13px/1.5 inherit;font-family:inherit;max-height:55vh;overflow:auto;background:var(--soft,#f4f4f5);padding:12px;border-radius:12px;margin:0 0 10px">${esc(r.text)}</pre>
+        <button class="btn btn-main" style="width:100%" id="is-cancel">Закрыть</button>`);
+      $("is-cancel").onclick = invSheetClose; } catch (e) { toast(e.message); }
   });
   document.querySelectorAll("[data-icn]").forEach(b => b.onclick = () => {
     const x = (c.inst || []).find(i => i.id === +b.dataset.icn); if (!x) return;

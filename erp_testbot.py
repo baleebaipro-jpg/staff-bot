@@ -745,6 +745,8 @@ def me_data(uid: int, main: bool = False) -> dict:
             "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
             "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' AND s.company_id=? "
             "ORDER BY s.id DESC", (cid, co))]
+        import agreements
+        agr = agreements.accepted(c, [x["id"] for x in inst])
     import exchanges
     net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
     fb = frozen(cid, co)
@@ -774,7 +776,8 @@ def me_data(uid: int, main: bool = False) -> dict:
                      "got": x["bst"] == "given" or (bool(x["bgot"]) and x["bst"] != "released"), "rel": x["bst"] == "released",
                      "xt": x["ext"], "xl": 0 if exchanges.expired(x["created_at"]) else max(0, x["ext"] - x["exu"]),
                      "xe": bool(x["ext"] > x["exu"] and exchanges.expired(x["created_at"])),
-                     "xu": _date(str(exchanges.till(x["created_at"]) or ""))} for x in inst if x["bst"] != "cancelled" or x["ext"]],
+                     "xu": _date(str(exchanges.till(x["created_at"]) or "")),
+                     "ag": bool(agr.get(x["id"]))} for x in inst if x["bst"] != "cancelled" or x["ext"]],
            "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
                             if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
                            + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
@@ -827,6 +830,21 @@ def exch_burn(uid: int, main: bool = False, sale_id=None):
     if not cid:
         return False, "none", None
     return exchanges.burn(cid, co, sale_id)
+
+
+def agreement(uid: int, main: bool, sale_id, lang: str = "uz", accept: bool = False):
+    """«📝 Доп. соглашение» к договору рассрочки: текст (accept=False) или согласие клиента (accept=True)."""
+    import agreements
+    if main:
+        cid = trial_client(uid)
+    else:
+        u = _user(uid)
+        cid = u["client_id"] if u else None
+    if not cid or not sale_id:
+        return None
+    if accept:
+        agreements.accept(int(cid), int(sale_id), lang, uid)
+    return agreements.get(int(cid), int(sale_id), lang)
 
 
 def _slides() -> list:
@@ -1023,6 +1041,16 @@ html.xp .frzc{background:var(--glass);border:1px solid rgba(96,165,250,.45);box-
 html.xp .frzc .ic{background:linear-gradient(150deg,#bfdbfe,#3b82f6 55%,#1e3a8a)}html.xp .frzc .cap{color:#93c5fd}html.xp .frzc .mini{color:var(--sub)}
 html.xp .debt{border-color:rgba(248,113,113,.45)}html.xp .dt b{color:var(--ink)}html.xp .dl,html.xp .dr{border-color:var(--line)}
 html.xp .tag{background:rgba(139,92,246,.18);color:var(--acc)}
+.ctseg{display:flex;overflow-x:auto;margin:0 0 14px;scrollbar-width:none}.ctseg button{white-space:nowrap;flex:1;padding:6px 7px;font-size:12.5px}
+.agok{background:rgba(34,197,94,.14)!important;color:#16a34a!important}.agno{background:rgba(245,158,11,.16)!important;color:#d97706!important}
+.agbtn{width:100%;border:0;font-family:inherit;text-align:left;color:inherit;cursor:pointer}.agbtn.ok span{color:#16a34a}
+.agdoc{padding:18px 16px;font-size:13.5px;line-height:1.5}.agdoc h3{margin:0 0 8px;font-size:17px;line-height:1.3}.agdoc h4{margin:16px 0 6px;font-size:14.5px}
+.agdoc p{margin:0 0 7px}.aghead{font-size:13px;opacity:.75;padding-bottom:10px;border-bottom:.5px solid var(--line)}
+.agchk{padding:14px 16px}.agchk label{display:flex;gap:10px;align-items:flex-start;padding:9px 0;font-size:14px;line-height:1.35;cursor:pointer}
+.agchk input{width:22px;height:22px;flex:none;margin:0;accent-color:#7a55e0}
+.agok-btn{width:100%;margin-top:12px;border:0;border-radius:14px;padding:15px;font:700 16px inherit;font-family:inherit;background:#7a55e0;color:#fff;cursor:pointer}
+.agok-btn:disabled{opacity:.4;cursor:default}#ag-need{text-align:center;margin-top:8px}
+.agdone{padding:16px;text-align:center;font-weight:700;font-size:16px;color:#16a34a}.agdone span{display:block;font-weight:500;font-size:13px;opacity:.75;margin-top:4px;color:var(--ink)}
 .xbtn{border:0;font-family:inherit;margin-top:6px;cursor:pointer;text-align:left}.xbtn.xon{background:#7a55e0;color:#fff}.xbtn.xoff{opacity:.5}
 html.xp .xbtn.xon{background:linear-gradient(90deg,#8b5cf6,#6d28d9);color:#fff}
 html.xp .sec span,html.xp .back{color:var(--acc)}html.xp .dh{color:var(--sub)}
@@ -1258,7 +1286,8 @@ function silverUp(t) {
 let view = null, bTab = "act", mainY = 0;
 function go(v) { haptic(); if (!view) mainY = window.scrollY; view = v; render(); window.scrollTo(0, 0);
   try { tg.BackButton.show(); } catch (e) {} }
-function back() { if (view === "ex" && D.inst && D.inst.length) { view = "inst"; render(); window.scrollTo(0, 0); return; } view = null; render(); window.scrollTo(0, mainY); try { tg.BackButton.hide(); } catch (e) {} }
+function back() { if (view === "ex" && ctSale) { view = "ct"; render(); window.scrollTo(0, 0); return; }
+  if ((view === "ex" || view === "ct") && D.inst && D.inst.length) { view = "inst"; ctSale = 0; render(); window.scrollTo(0, 0); return; } view = null; render(); window.scrollTo(0, mainY); try { tg.BackButton.hide(); } catch (e) {} }
 if (tg) try { tg.BackButton.onClick(back); } catch (e) {}
 const byDay = (list, row) => { const g = []; list.forEach(x => { const last = g[g.length - 1]; if (last && last.d === x.d) last.items.push(x); else g.push({d: x.d, items: [x]}); });
   return g.map(x => `<div class="dh">${x.d}</div><div class="card list">${x.items.map(row).join("")}</div>`).join(""); };
@@ -1287,11 +1316,57 @@ function renderInst(t) {
   return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.inst}</div>
    <div class="card bonus icard"><div class="ic">📄</div><div class="cap">${t.inst}</div><div class="num">${m(sum)} <small>${t.cur}</small></div>
     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)} · ${t.instH}</div></div>
-   <div class="card list">${D.inst.map(x => `<div class="row" style="cursor:default"><div class="rt">
+   <div class="card list">${D.inst.map(x => `<div class="row" data-ct="${x.s}"><div class="rt">
      <b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</b><div>${x.d} · ${esc(x.p)}</div>
+     <span class="tag ${x.ag ? "agok" : "agno"}">${x.ag ? CTL().agOk : "📝 " + CTL().agNeed}</span><br>
      ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : x.got ? "✅ " + t.b_got + " · " + m(x.b) : "🎁 +" + m(x.b) + (x.rel ? " · " + t.b_pts : "")}</span>` : x.got ? `<span class="tag">✅ ${t.b_got}</span>` : ""}
-     ${exTag(t, x)}</div>
-     <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
+     </div>
+     <div class="am">${m(x.a)}<div class="ar" style="text-align:right;opacity:.45">›</div></div></div>`).join("")}</div>`;
+}
+const CT = {
+  uz: {info: "Ma'lumot", ex: "Almashtirish", bonus: "Bonus", ag: "Kelishuv", agFull: "Qo'shimcha kelishuv", agOk: "✅ Kelishuv imzolangan", agNeed: "Kelishuvni imzolang",
+    sys: "Bo'lib to'lash tizimi", date: "Xarid sanasi", amt: "Bo'lib to'lash summasi", sale: "Xarid raqami", ctr: "Shartnoma raqami",
+    exLeft: "Qolgan almashtirishlar", exTill: "Amal qiladi", exDays: "Almashtirish kunlari", exHow: "Almashtirish kuni shu yerda QR-kod oling va sotuvchiga ko'rsating. QR-kod faqat o'sha kuni amal qiladi.",
+    bAmt: "Muzlatilgan bonus", bTill: "Muzdan chiqadi", bSt: "Holati", bFz: "❄︎ muzlatilgan", bGot: "✅ bonus olingan", bRel: "🎁 ballarga o'tdi", bNone: "Bu shartnoma bo'yicha bonus yo'q",
+    bHow: "Muddat kelganda bonus o'zi ballarga aylanadi — ularni keyingi xaridlarda ishlatish mumkin.", load: "Yuklanmoqda…", at: "Rozilik berilgan"},
+  ru: {info: "Инфо", ex: "Обмен", bonus: "Бонус", ag: "Соглашение", agFull: "Доп. соглашение", agOk: "✅ Соглашение подписано", agNeed: "Подпишите соглашение",
+    sys: "Система рассрочки", date: "Дата покупки", amt: "Сумма рассрочки", sale: "Номер покупки", ctr: "Номер договора",
+    exLeft: "Осталось обменов", exTill: "Действуют до", exDays: "Дни обмена", exHow: "В день обмена получите здесь QR-код и покажите продавцу. QR-код действует только в этот день.",
+    bAmt: "Замороженный бонус", bTill: "Разморозится", bSt: "Статус", bFz: "❄︎ заморожен", bGot: "✅ бонус получен", bRel: "🎁 перешёл в баллы", bNone: "По этому договору бонуса нет",
+    bHow: "В срок бонус сам станет баллами — их можно потратить на следующие покупки.", load: "Загрузка…", at: "Согласие дано"}};
+const CTL = () => CT[lang] || CT.ru;
+let ctSale = 0, ctTab = "info";
+const AGT = {};
+function renderCt(t) {
+  const x = (D.inst || []).find(i => i.s === ctSale), c = CTL();
+  if (!x) return `<button class="back" id="bk">‹ ${t.back}</button><div class="card e">—</div>`;
+  const kv = (k, v) => `<div class="row" style="cursor:default"><div class="rt"><div>${k}</div></div><div class="am" style="font-size:15px">${v}</div></div>`;
+  const tabs = [["info", "ℹ️ " + c.info], ["ex", "🔁 " + c.ex], ["bonus", "🎁 " + c.bonus], ["ag", "📝 " + c.ag]];
+  let body = "";
+  if (ctTab === "info") body = `<div class="card list">${kv(c.ctr, x.c ? "№" + esc(x.c) : "—")}${kv(c.sys, esc(x.p) || "—")}${kv(c.date, x.d)}${kv(c.amt, m(x.a) + " " + t.cur)}${kv(c.sale, "№" + x.s)}</div>
+    <button class="card lnk agbtn ${x.ag ? "ok" : ""}" data-ctt="ag"><div class="fi">📝</div><div style="min-width:0"><b>${c.agFull}</b><span>${x.ag ? c.agOk : c.agNeed}</span></div><div class="ar">›</div></button>`;
+  if (ctTab === "ex") body = `<div class="card list">${kv(c.exLeft, x.xt ? x.xl + " / " + x.xt : "—")}${x.xu ? kv(c.exTill, x.xu) : ""}${D.exch ? kv(c.exDays, exDays(t)) : ""}</div>
+    <div class="card" style="padding:14px 16px">${exTag(t, x).replace("<br>", "")}<div class="mini" style="margin-top:10px">${c.exHow}</div></div>`;
+  if (ctTab === "bonus") body = x.b ? `<div class="card list">${kv(c.bAmt, m(x.b) + " " + t.cur)}${x.u ? kv(c.bTill, x.u) : ""}${kv(c.bSt, x.fz ? c.bFz : x.got ? c.bGot : x.rel ? c.bRel : "—")}</div>
+    <div class="card mini" style="padding:14px 16px">${c.bHow}</div>` : `<div class="card e" style="padding:30px 10px">${x.got ? c.bGot : c.bNone}</div>`;
+  if (ctTab === "ag") { const a = AGT[x.s + ":" + lang];
+    if (!a) { loadAg(x.s); body = `<div class="card e" style="padding:30px 10px">${c.load}</div>`; }
+    else body = `<div class="card agdoc"><h3>${esc(a.title)}</h3><div class="aghead">${a.head.map(esc).join("<br>")}</div>
+      ${a.sections.map(([h, ps]) => `<h4>${esc(h)}</h4>${ps.map(p => `<p>${esc(p)}</p>`).join("")}`).join("")}</div>
+      ${a.accepted_at ? `<div class="card agdone">${esc(a.done)}<span>${c.at}: ${esc(a.accepted_at)}</span></div>`
+      : `<div class="card agchk">${a.checks.map((k, i) => `<label><input type="checkbox" data-agc="${i}"><span>${esc(k)}</span></label>`).join("")}
+         <button class="agok-btn" id="ag-ok" disabled>${esc(a.btn)}</button><div class="mini" id="ag-need">${esc(a.need)}</div></div>`}`; }
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</div>
+    <div class="seg ctseg">${tabs.map(([k, n]) => `<button data-ctt="${k}" class="${k === ctTab ? "on" : ""}">${n}</button>`).join("")}</div>${body}`;
+}
+async function loadAg(sid) {
+  try { const r = await (await post("/api/erptest/agreement", {sale_id: sid, lang})).json(); if (r.ok) { AGT[sid + ":" + lang] = r; if (view === "ct" && ctSale === sid) render(); } } catch (e) { toast("⚠️"); }
+}
+async function acceptAg(sid) {
+  const b = document.getElementById("ag-ok"); if (b) b.disabled = true; haptic();
+  try { const r = await (await post("/api/erptest/agreement", {sale_id: sid, lang, accept: true})).json();
+    if (r.ok && r.accepted_at) { AGT[sid + ":" + lang] = r; D.inst.forEach(i => { if (i.s === sid) i.ag = true; }); try { tg.HapticFeedback.notificationOccurred("success"); } catch (e) {} render(); window.scrollTo(0, document.body.scrollHeight); }
+    else { toast("⚠️"); if (b) b.disabled = false; } } catch (e) { toast("⚠️"); if (b) b.disabled = false; }
 }
 const exDays = t => ((D.exch || {}).days || [4]).map(i => t.ex_dn[i]).join(t.ex_and);
 let exSale = 0;
@@ -1323,12 +1398,18 @@ async function exClick(t, sid, xl) {
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "rc" ? renderRc(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "ct" ? renderCt(t) : view === "rc" ? renderRc(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
     A.querySelectorAll("[data-rc]").forEach(b => b.onclick = () => { const x = RC[+b.dataset.rc], v = document.createElement("div"); v.id = "rcv";
       v.innerHTML = `<img src="${esc(x.url)}" alt="">${x.note ? `<div>💬 ${esc(x.note)}</div>` : ""}<div>${t.rc_x}</div>`; v.onclick = () => v.remove(); document.body.appendChild(v); });
     A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
-    A.querySelectorAll("[data-xs]").forEach(b => b.onclick = () => exClick(t, +b.dataset.xs, +b.dataset.xl));
+    A.querySelectorAll("[data-xs]").forEach(b => b.onclick = e => { e.stopPropagation(); exClick(t, +b.dataset.xs, +b.dataset.xl); });
+    A.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { haptic(); ctSale = +b.dataset.ct; ctTab = "info"; view = "ct"; render(); window.scrollTo(0, 0); });
+    A.querySelectorAll("[data-ctt]").forEach(b => b.onclick = () => { haptic(); ctTab = b.dataset.ctt; render(); window.scrollTo(0, 0); });
+    const agc = A.querySelectorAll("[data-agc]");
+    agc.forEach(i => i.onchange = () => { const all = [...agc].every(z => z.checked); document.getElementById("ag-ok").disabled = !all;
+      document.getElementById("ag-need").style.visibility = all ? "hidden" : "visible"; });
+    if (document.getElementById("ag-ok")) document.getElementById("ag-ok").onclick = () => acceptAg(ctSale);
     return;
   }
   if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
