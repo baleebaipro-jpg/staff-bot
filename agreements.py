@@ -47,6 +47,9 @@ def _ctx(c, cid: int, sale_id: int) -> dict | None:
                     "WHERE sp.sale_id=? AND t.kind='nasiya' ORDER BY sp.amount DESC", (int(sale_id),)).fetchall()
     if not pay:
         return None
+    import exchanges
+    if not exchanges.nav_on(s["nav_mode"] if "nav_mode" in s.keys() else None):  # «🚀 Наворот режим» выключен у договора
+        return None
     b = c.execute("SELECT amount, unfreeze_at, status FROM shop_bonus WHERE sale_id=? AND status<>'cancelled'", (int(sale_id),)).fetchone()
     co = s["company_id"] or 1
     seller = SELLER

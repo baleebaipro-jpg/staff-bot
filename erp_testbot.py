@@ -741,7 +741,7 @@ def me_data(uid: int, main: bool = False) -> dict:
                                            "AND s.company_id=? ORDER BY p.id DESC", (cid, co))]
         inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
             "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst, "
-            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot "
+            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot, s.nav_mode "
             "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
             "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' AND s.company_id=? "
             "ORDER BY s.id DESC", (cid, co))]
@@ -777,7 +777,7 @@ def me_data(uid: int, main: bool = False) -> dict:
                      "xt": x["ext"], "xl": 0 if exchanges.expired(x["created_at"]) else max(0, x["ext"] - x["exu"]),
                      "xe": bool(x["ext"] > x["exu"] and exchanges.expired(x["created_at"])),
                      "xu": _date(str(exchanges.till(x["created_at"]) or "")),
-                     "ag": bool(agr.get(x["id"]))} for x in inst if x["bst"] != "cancelled" or x["ext"]],
+                     "ag": bool(agr.get(x["id"])), "nv": exchanges.nav_on(x["nav_mode"])} for x in inst if x["bst"] != "cancelled" or x["ext"]],
            "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
                             if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
                            + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
@@ -1316,12 +1316,12 @@ function renderInst(t) {
   return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.inst}</div>
    <div class="card bonus icard"><div class="ic">📄</div><div class="cap">${t.inst}</div><div class="num">${m(sum)} <small>${t.cur}</small></div>
     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)} · ${t.instH}</div></div>
-   <div class="card list">${D.inst.map(x => `<div class="row" data-ct="${x.s}"><div class="rt">
+   <div class="card list">${D.inst.map(x => `<div class="row" ${x.nv ? `data-ct="${x.s}"` : 'style="cursor:default"'}><div class="rt">
      <b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</b><div>${x.d} · ${esc(x.p)}</div>
-     <span class="tag ${x.ag ? "agok" : "agno"}">${x.ag ? CTL().agOk : "📝 " + CTL().agNeed}</span><br>
+     ${x.nv ? `<span class="tag ${x.ag ? "agok" : "agno"}">${x.ag ? CTL().agOk : "📝 " + CTL().agNeed}</span><br>` : ""}
      ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : x.got ? "✅ " + t.b_got + " · " + m(x.b) : "🎁 +" + m(x.b) + (x.rel ? " · " + t.b_pts : "")}</span>` : x.got ? `<span class="tag">✅ ${t.b_got}</span>` : ""}
-     </div>
-     <div class="am">${m(x.a)}<div class="ar" style="text-align:right;opacity:.45">›</div></div></div>`).join("")}</div>`;
+     ${x.nv ? "" : exTag(t, x)}</div>
+     <div class="am">${m(x.a)}${x.nv ? '<div class="ar" style="text-align:right;opacity:.45">›</div>' : ""}</div></div>`).join("")}</div>`;
 }
 const CT = {
   uz: {info: "Ma'lumot", ex: "Almashtirish", bonus: "Bonus", ag: "Rozilik", agFull: "Rozilik", agOk: "✅ Rozilik berilgan", agNeed: "Rozilik bering",

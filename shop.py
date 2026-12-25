@@ -242,6 +242,8 @@ def save_settings(data: dict):
         if v < 0:
             return False, "Сумма для Silver — не меньше 0."
         st["silver_min"] = v
+    if "nav_mode" in data:  # «🚀 Наворот режим в рассрочках» — для всех договоров (вручную у договора — главнее)
+        st["nav_mode"] = bool(data["nav_mode"])
     if "client_live" in data:
         st["client_live"] = bool(data["client_live"])
     if "tag_layout" in data:  # шаблон этикетки (ценника) — один для всех

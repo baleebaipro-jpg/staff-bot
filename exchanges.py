@@ -51,6 +51,24 @@ def init() -> None:
         for col in ("exch_total", "exch_used", "bonus_got"):
             if col not in cols:
                 c.execute(f"ALTER TABLE shop_sales ADD COLUMN {col} INTEGER DEFAULT 0")
+        if "nav_mode" not in cols:  # «🚀 Наворот режим» у договора: NULL — как в настройках, 1 / 0 — включён / выключен вручную
+            c.execute("ALTER TABLE shop_sales ADD COLUMN nav_mode INTEGER")
+
+
+def nav_on(v) -> bool:
+    """«🚀 Наворот режим» договора (вкладки Инфо / Обмен / Бонус / Rozilik): вручную у договора — главнее общего выключателя."""
+    if v is not None:
+        return bool(v)
+    import shop
+    return bool(shop.settings().get("nav_mode"))
+
+
+def set_nav(uid: int, sale_id: int, on: bool):
+    if not _owner(uid):
+        return False, "Только владелец."
+    with core.db() as c:
+        n = c.execute("UPDATE shop_sales SET nav_mode=? WHERE id=?", (1 if on else 0, int(sale_id))).rowcount
+    return (True, "🚀 Наворот режим " + ("включён" if on else "выключен")) if n else (False, "Договор не найден.")
 
 
 DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
