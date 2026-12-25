@@ -917,6 +917,8 @@ def client(uid: int, cid: int):
             "b.unfreeze_at, b.status AS bst FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t "
             "ON t.id=sp.pay_type_id LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' "
             "ORDER BY s.created_at DESC, s.id DESC", (int(cid),)) if x["id"] in sset]
+        import agreements
+        agr = agreements.accepted(c, [x["id"] for x in inst])
     bx_co = shop.company() == shop.billz_company()
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
@@ -960,7 +962,8 @@ def client(uid: int, cid: int):
                       "pay": x["title"] or "", "seller": core.name(x["seller_id"]) if x["seller_id"] else "",
                       "bonus": x["bonus"] or 0, "until": _dmy(x["unfreeze_at"]) if x["unfreeze_at"] else "",
                       "bst": x["bst"] or "", "ext": x["ext"], "exu": x["exu"],
-                      "bgot": bool(x["bgot"] or x["bst"] in ("released", "given"))} for x in inst],
+                      "bgot": bool(x["bgot"] or x["bst"] in ("released", "given")),
+                      "ag": (_dmy(agr[x["id"]]["accepted_at"]) + " " + agr[x["id"]]["accepted_at"][11:16]) if x["id"] in agr else ""} for x in inst],
             "bonus_pct_default": getattr(config, "SALE_BONUS_PCT", 29),
             "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
             "tier": tier_info(tier), "tiers": [tier_info(k) for k in config.CLIENT_TIERS],
