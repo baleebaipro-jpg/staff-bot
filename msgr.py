@@ -519,7 +519,7 @@ def num_stats() -> dict:
     """Для списка номеров: сколько менеджеров и чатов у каждого."""
     with core.db() as c:
         ids = [r["id"] for r in c.execute("SELECT id FROM msgr_numbers")]
-    return {str(n): {"managers": len(num_managers(n)), "chats": len(number_peers(n))} for n in ids}
+    return {str(n): {"managers": len(num_managers(n)), "chats": len(number_peers(n)), "err": dialogs_error(n)} for n in ids}
 
 
 def chat_funnels(staff_uid: int) -> dict:
@@ -985,7 +985,7 @@ def hidden_peers() -> set:
 def set_hidden(peers, on: bool) -> int:
     n = 0
     with core.db() as c:
-        for p in (peers or [])[:1000]:
+        for p in (peers or [])[:20000]:
             try:
                 p = int(p)
             except (TypeError, ValueError):
@@ -1002,7 +1002,7 @@ def set_hidden(peers, on: bool) -> int:
 
 def assign_many(peers, staff_uid: int) -> int:
     n = 0
-    for p in (peers or [])[:1000]:
+    for p in (peers or [])[:20000]:
         try:
             p = int(p)
         except (TypeError, ValueError):
@@ -1031,42 +1031,91 @@ def number_peers(nid) -> list:
 
 
 _dlg_busy = set()
+DLG_QUICK_SEC, DLG_FULL_SEC, DLG_QUICK_N = 600, 3600, 300
+
+
+def _kv_get(key):
+    with core.db() as c:
+        r = c.execute("SELECT value FROM msgr_kv WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else None
+
+
+def _kv_set(key, value):
+    with core.db() as c:
+        c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES(?, ?)", (key, str(value)))
 
 
 def refresh_dialogs(nid, force: bool = False, wait: bool = False, first_wait: bool = False) -> None:
-    """Список чатов рабочего аккаунта (с сервера, через сессию номера) — раз в 10 мин, в фоне.
-    Нужен, чтобы в кабинете были все чаты номера, даже если бизнес-бот к аккаунту не подключён."""
+    """Список чатов рабочего аккаунта (с сервера, через сессию номера), в фоне, без ограничения по количеству:
+    раз в час — полностью (все чаты, включая архив; ушедшие из аккаунта убираются),
+    раз в 10 мин — быстро последние 300 (новые чаты и группы появляются сразу).
+    force — «🔄 Обновить сейчас»: полная загрузка. Первый раз (ещё ничего нет) — быстрая с ожиданием, полная — в фоне.
+    Ошибка запоминается (dialogs_err:<nid>) и видна в кабинете у номера."""
     nid = int(nid or 0)
     if not nid or nid in _dlg_busy:
         return
-    key = f"dialogs_at:{nid}"
-    with core.db() as c:
-        r = c.execute("SELECT value FROM msgr_kv WHERE key=?", (key,)).fetchone()
-    if not force and r and time.time() - float(r["value"] or 0) < 600:
+    now = time.time()
+    full_at = float(_kv_get(f"dialogs_full:{nid}") or 0)
+    quick_at = float(_kv_get(f"dialogs_at:{nid}") or 0)
+    full = force or now - full_at >= DLG_FULL_SEC
+    if not full and now - quick_at < DLG_QUICK_SEC:
         return
+    first = not quick_at and not full_at
+    # что загружать: «🔄» — всё; первый раз — сначала последние (быстро), потом всё; иначе — что пора
+    modes = [True] if force else [False, True] if first else [True] if full else [False]
+    now_n = bool(wait or (first_wait and first and not force))  # первый шаг — с ожиданием
     _dlg_busy.add(nid)
 
-    def go():
+    def go(full_load: bool):
+        import tgnumbers
+        # отметки — до запроса: при ошибке не повторять на каждом открытии кабинета
+        _kv_set(f"dialogs_at:{nid}", time.time())
+        if full_load:
+            _kv_set(f"dialogs_full:{nid}", time.time())
         try:
-            import tgnumbers
-            with core.db() as c:  # отметка — до запроса: при ошибке не повторять каждый раз
-                c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES(?, ?)", (key, str(time.time())))
-            items = tgnumbers.dialogs(nid)
-            with core.db() as c:
-                if items:
-                    c.execute("DELETE FROM msgr_dialogs WHERE number_id=?", (nid,))
-                    c.executemany("INSERT OR REPLACE INTO msgr_dialogs(number_id, peer, title, username, kind, last) "
-                                  "VALUES(?, ?, ?, ?, ?, ?)",
-                                  [(nid, d["peer"], d["title"][:120], d["username"][:64], d["kind"], d["last"]) for d in items])
+            items = tgnumbers.dialogs(nid, None if full_load else DLG_QUICK_N)
         except Exception as e:  # noqa: BLE001
-            print("msgr.refresh_dialogs", nid, e, flush=True)
+            _kv_set(f"dialogs_err:{nid}", str(e)[:200] or type(e).__name__)
+            print("msgr.refresh_dialogs", nid, repr(e), flush=True)
+            return False
+        _kv_set(f"dialogs_err:{nid}", "")
+        rows = [(nid, d["peer"], d["title"][:120], d["username"][:64], d["kind"], d["last"]) for d in items]
+        with core.db() as c:
+            if full_load and items:  # полная загрузка — список целиком (ушедшие из аккаунта чаты убираются)
+                c.execute("DELETE FROM msgr_dialogs WHERE number_id=?", (nid,))
+            c.executemany("INSERT OR REPLACE INTO msgr_dialogs(number_id, peer, title, username, kind, last) "
+                          "VALUES(?, ?, ?, ?, ?, ?)", rows)
+        return True
+
+    def run(steps):
+        try:
+            for m in steps:
+                if not go(m):
+                    break
+        except Exception as e:  # noqa: BLE001
+            print("msgr.refresh_dialogs", nid, repr(e), flush=True)
         finally:
             _dlg_busy.discard(nid)
 
-    if wait or (first_wait and not r):  # первый раз — дождаться, чтобы список сразу был полный
-        go()
-    else:
-        threading.Thread(target=go, daemon=True).start()
+    if not now_n:
+        threading.Thread(target=run, args=(modes,), daemon=True).start()
+    elif len(modes) == 1:
+        run(modes)
+    else:  # первый раз: дождаться быстрой загрузки, полную — в фоне
+        try:
+            ok = go(modes[0])
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            print("msgr.refresh_dialogs", nid, repr(e), flush=True)
+        if ok:
+            threading.Thread(target=run, args=(modes[1:],), daemon=True).start()
+        else:
+            _dlg_busy.discard(nid)
+
+
+def dialogs_error(nid) -> str:
+    """Почему сервер не может загрузить чаты номера (пусто — всё в порядке)."""
+    return _kv_get(f"dialogs_err:{int(nid or 0)}") or ""
 
 
 def num_sessions(nid: int) -> dict:
@@ -1165,7 +1214,7 @@ def report_groups(items: list, number_id=None) -> None:
                        int(number_id) if number_id else None))
 
 
-def chats_admin(q: str = "", limit: int = 5000, number_id: int = 0) -> list:
+def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
     """Для кабинета: последние чаты рабочих аккаунтов и кому назначены (number_id — только этого номера)."""
     q = (q or "").strip().lower()
     number_id = int(number_id or 0)
