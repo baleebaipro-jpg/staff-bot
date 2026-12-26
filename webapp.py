@@ -4342,6 +4342,23 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
   #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
     background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
+  /* RADI Team, открытый из R-Kassa (?app=team): одна тема с кассой — «День» (tm-light) / «Ночь» (tm-dark). Кнопки те же, цвета — как в R-Kassa. */
+  html.tm-light, html.tm-dark { --accent: #7c3aed; --accent2: #6d28d9; --ebr: 124,58,237; }
+  html.tm-light { --bg: #f5f5f7; --es: #f5f5f7; --card: #fff; --card2: rgba(0,0,0,.045); --line: rgba(0,0,0,.08); --text: #1d1d1f; --hint: #6e6e73;
+    --glass: #fff; --icon: linear-gradient(150deg, #a78bfa 0%, #7c3aed 60%, #6d28d9 100%); --wr: 0,0,0; --lr: 60,60,67; --green: #1a8f45; --red: #d70015; --orange: #b85c00; color-scheme: light; }
+  html.tm-dark { --bg: #000; --es: #000; --card: #121214; --card2: rgba(255,255,255,.075); --line: rgba(255,255,255,.1); --text: #f5f5f7; --hint: #8e8e93;
+    --glass: #121214; --icon: linear-gradient(150deg, #a78bfa 0%, #7c3aed 60%, #5b21b6 100%); --wr: 255,255,255; --lr: 235,235,245; color-scheme: dark; }
+  html.tm-light body, html.tm-dark body { background: var(--bg) !important; color: var(--text); }
+  html.tm-light body::before, html.tm-dark body::before { background: none !important; }
+  html.tm-light .card, html.tm-light .folder, html.tm-light .soon { box-shadow: 0 1px 2px rgba(0,0,0,.03), 0 6px 22px rgba(0,0,0,.05) !important; border-color: rgba(0,0,0,.06) !important; }
+  html.tm-dark .card, html.tm-dark .folder, html.tm-dark .soon { box-shadow: none !important; }
+  html.tm-light .tabbar { --sr: 255,255,255; box-shadow: 0 6px 24px rgba(0,0,0,.1); border-color: rgba(0,0,0,.06); }
+  html.tm-dark .tabbar { --sr: 18,18,20; box-shadow: 0 8px 28px rgba(0,0,0,.6); }
+  html.tm-light .tabbar button.on { color: #7c3aed; } html.tm-light .tabbar button.on svg { filter: none; }
+  html.tm-light .brand-logo, html.tm-light .load-logo { filter: invert(1) brightness(.15); }
+  html.tm-light #splash.tm-sp { background: #f5f5f7; }
+  html.tm-light .hero, html.tm-light .hero .page-title { color: #fff; } html.tm-light .hero .page-sub { color: rgba(255,255,255,.82); } html.tm-dark #splash.tm-sp { background: #000; }
+  html.tm-light input, html.tm-light select, html.tm-light textarea { background: rgba(0,0,0,.04); color: var(--text); border-color: rgba(0,0,0,.1); }
   /* переход RADI ERP ↔ RADI Team: без заставки с логотипом — экран уходит вглубь, фиолетовое свечение, кабинет проявляется */
   #xfade { position: fixed; inset: 0; z-index: 130; pointer-events: none; opacity: 0; transition: opacity .5s cubic-bezier(.4,0,.2,1);
     background: radial-gradient(520px 420px at 85% 0%, rgba(124,58,237,.42), transparent 70%),
@@ -4680,7 +4697,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 <script>/* RADI ERP: своя заставка — белый фон, логотип RADI & CO. (анимация всегда целиком, не зависит от загрузки) */
 (function () { var s = document.getElementById("splash"), bars = function (c, l) { try { window.RadiApp.setBars(c, l); } catch (e) {} };
   if (/[?&]app=team\b/.test(location.search)) {  // RADI Team из RADI ERP: без логотипа — только мягкое свечение и плавное появление
-    s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars("#06050c", false); return; }
+    var lt = true; try { lt = (localStorage.getItem("radi_erp_theme") || "light") === "light"; } catch (e) {}
+    document.documentElement.classList.add(lt ? "tm-light" : "tm-dark");  // одна тема с R-Kassa: «День» / «Ночь»
+    s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars(lt ? "#f5f5f7" : "#000000", lt); return; }
   if (!/[?&]app=erp\b/.test(location.search)) return;
   var back = ""; try { back = sessionStorage.getItem("radi_xf") || ""; sessionStorage.removeItem("radi_xf"); } catch (e) {}
   if (back) {  // возврат из RADI Team в кассу — тоже без заставки
@@ -9359,11 +9378,17 @@ function shopNav() {
   const p = shopS.me.perms;
   document.body.classList.toggle("erp-desk", document.body.classList.contains("erp-ui") && window.innerWidth >= 1100);
   if (shopTab === "sell" && !p.includes("sell")) shopTab = "home";
+  if (shopTab === "catalog" && !p.includes("catalog")) shopTab = "home";  // «Каталог» — только у кого отмечено в доступах
+  const cb = document.querySelector('#shop-nav [data-snav="catalog"]');  // вместо «Каталога» — «Team» (кабинет RADI TEAM)
+  if (cb && !cb.dataset.cat) cb.dataset.cat = cb.innerHTML;
+  if (cb) { const team = !!shopS.me.team; cb.dataset.team = team ? "1" : "";
+    cb.innerHTML = team ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.5c2.6-.3 4.8 1.4 5.5 4.5"/></svg>Team' : cb.dataset.cat; }
+  const vis = b => !(b.dataset.snav === "sell" && !p.includes("sell")) && !(b.dataset.snav === "catalog" && !p.includes("catalog") && !shopS.me.team);  // телефон: место «Каталога» — «Team» (каталог — 🔍 в продаже)
   document.querySelectorAll("#shop-nav [data-snav]").forEach(b => {
     b.classList.toggle("on", b.dataset.snav === shopTab);
-    b.style.display = b.dataset.snav === "sell" && !p.includes("sell") ? "none" : "";
+    b.style.display = vis(b) ? "" : "none";
   });
-  $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 5 : 4},1fr)`;
+  $("shop-nav").style.gridTemplateColumns = `repeat(${[...document.querySelectorAll("#shop-nav [data-snav]")].filter(vis).length},1fr)`;
   if (cart.loyalty_value === null) cart.loyalty_value = shopS.settings.loyalty_pct;
   if (!cart.seller_id && shopS.me.role !== "owner" && shopS.sellers.find(x => x.id === shopS.me.id)) cart.seller_id = shopS.me.id;
 }
@@ -9435,7 +9460,7 @@ function renderShop() {
   if (shopTab === "catalog") return catEdit ? catEditPage() : shopCatalog();
   return shopMenu();
 }
-document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => leaveOk(() => {
+document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => b.dataset.team ? openTeam() : leaveOk(() => {
   shopTab = b.dataset.snav; shopSub = null; setSec = null; cfOpen = false; if (!isDesk()) shopOpenTx = null; catEdit = null; if (cart.step === "client") cart.step = "details"; shopGo();
 }));
 function sourceSwitch(id) {
@@ -9743,7 +9768,7 @@ function sellPad() {
       ${total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"}</button></div>`;
   const bindFoot = () => {
     document.querySelectorAll("[data-cv]").forEach(b => b.onclick = () => { cart.view = b.dataset.cv; shopSell(); });
-    $("pad-find").onclick = () => { shopTab = "catalog"; loadShop(); };
+    $("pad-find").onclick = () => { if (!shopS.me.perms.includes("catalog")) return toast("Каталог закрыт — попросите руководителя включить «📚 Каталог»"); shopTab = "catalog"; loadShop(); };
     $("pad-next").onclick = () => { cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
   };
   if (cart.view === "cart") {
@@ -9800,7 +9825,8 @@ function erpSide() {
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
   el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div>
     <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
-      ${grp("cart", "Товары", [it("catalog", "Каталог")])}
+      ${shopS.me.team ? `<button data-xteam="1" class="ds-home"><span class="ds-i">${_sv('<circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.5c2.6-.3 4.8 1.4 5.5 4.5"/>')}</span><span class="ds-t">Team</span></button>` : ""}
+      ${p.includes("catalog") ? grp("cart", "Товары", [it("catalog", "Каталог")]) : ""}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`), p.includes("delete") && it("deleted", "Удалённые")])}
       ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">Обмен по QR</button>`,
@@ -9824,6 +9850,7 @@ function deskNav(e) {
   if (g) { const box = g.parentElement; box.classList.toggle("open"); sideOpen[g.dataset.dg] = box.classList.contains("open"); return; }
   if (e.target.closest("[data-xscan]")) { exchScan(); return; }
   if (e.target.closest("[data-xinv]")) { openInvErp(); return; }
+  if (e.target.closest("[data-xteam]")) { openTeam(); return; }
   const b = e.target.closest("[data-dk]"); if (!b) return;
   sideOpen = {};  // перешли на другой экран — открыт только его раздел
   const k = b.dataset.dk;
@@ -9839,7 +9866,7 @@ document.addEventListener("keydown", e => {
   if (!k || e.ctrlKey || e.metaKey || e.altKey || !document.body.classList.contains("erp-ui")) return;
   e.preventDefault();  // F5 — не обновлять страницу (обновить — Ctrl+R)
   const b = document.querySelector(`[data-dk="${k}"]`);
-  if (!b || e.repeat) return;
+  if (!b || e.repeat) return;  // нет раздела (например, «Каталог» закрыт) — ничего
   if (!$("inv-sheet-bg").classList.contains("hidden")) invSheetClose();
   b.click();
 }, true);

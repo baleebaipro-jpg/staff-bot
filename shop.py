@@ -34,8 +34,9 @@ PERMS = {
     "backdate": "Пробивать продажи задним числом",
     "points": "Оплата баллами",
     "invest": "💰 Инвестиции (заявки, выплаты, настройки)",  # RADI Invest: руководитель бота — всегда; остальным — галочкой вручную
+    "catalog": "📚 Каталог товаров (раздел в меню)",  # по умолчанию скрыт у всех; руководитель бота видит всегда
 }
-ROLE_PERMS = {"owner": set(PERMS) - {"invest"}, "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
+ROLE_PERMS = {"owner": set(PERMS) - {"invest", "catalog"}, "cashier": {"sell", "debts"}, "senior": set(), "seller": set()}
 PAY_KINDS = {"normal": "Обычная", "debt": "В долг", "nasiya": "❄︎ Рассрочка — замороженный бонус (Uzum Nasiya, Variant, Iman, Anor Bank)"}
 FREEZE_DAYS = 210  # замороженный бонус за рассрочку: 7 месяцев, потом сам переходит в баллы клиента
 NASIYA_RE = r"nasiya|насия|насийя|рассроч|imanum|iman|иман|muddatli|installment|variant|вариант|anor|анор|uzum(?!\s*(bank|card|karta|pay))|узум"
