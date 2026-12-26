@@ -4342,6 +4342,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
   #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
     background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
+  .cs-r { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-left: auto; flex: none; }
+  .cs-bot { font-size: 11px; font-weight: 500; color: var(--hint); white-space: nowrap; } .cs-bot.on { color: var(--green, #1a8f45); }
   /* «Все клиенты» → экран поиска: без шапки, нижнего меню, плиток; строка поиска сверху, «Отмена» */
   body.cl-searching:not(.erp-desk) #shop-nav, body.cl-searching:not(.erp-desk) #view-shop .sh-head, body.cl-searching:not(.erp-desk) #to-erp { display: none !important; }
   body.cl-searching #view-shop > #shop-body > .card:first-child { position: sticky; top: 0; z-index: 5; margin-top: 6px; }
@@ -10395,7 +10397,7 @@ function sellClient() {
     $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
         <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
         <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
-        ${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<span class="cs-chev">›</span></button>`).join("")
+        <span class="cs-r">${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<small class="cs-bot ${x.in_bot ? "on" : ""}">${x.in_bot ? "в боте" : "не в боте"}</small></span><span class="cs-chev">›</span></button>`).join("")
       : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
     document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
     hkSel = 0; hkMark("[data-cpick]");
@@ -11085,6 +11087,8 @@ function cliFilterSheet(draft) {
   const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
   const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
   invSheet(`<h3>Фильтр клиентов</h3>
+    <label class="sw-row cf-nobuy" style="cursor:pointer"><div><b>🛍 Без покупок</b><div class="hint" style="font-size:12.5px">только клиенты, у которых нет ни одной покупки</div></div>
+      <span class="sw"><input type="checkbox" id="cf-nobuy" ${f.last === "never" ? "checked" : ""}><span></span></span></label>
     <div class="cf-l">Статус</div>${chips("tier", CLI_TIERS, f.tier)}
     ${cliFacets.companies.length > 1 ? `<div class="cf-l">Компания (где покупал)</div>${chips("co", [["", "Все"], ...cliFacets.companies.map(c => [String(c.id), c.title])], f.co)}` : ""}
     <div class="cf-l">Менеджер</div><select id="cf-mgr"><option value="">Все</option><option value="none" ${f.manager === "none" ? "selected" : ""}>Без менеджера</option>
@@ -11108,6 +11112,7 @@ function cliFilterSheet(draft) {
     b.parentElement.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); f[k] = v;
   });
   if ($("cf-shop")) $("cf-shop").onchange = e => f.shop = e.target.value;
+  $("cf-nobuy").onchange = e => { keep(); f.last = e.target.checked ? "never" : ""; if (e.target.checked) { delete f.n_min; delete f.sum_min; } cliFilterSheet(f); };
   const back = () => cliFilterSheet(f);
   const rng = (key, title) => { keep(); rangePicker({from: f[key + "_from"] || "", to: f[key + "_to"] || ""}, v => { f[key + "_from"] = v.from; f[key + "_to"] = v.to; back(); },
     {title, onCancel: back}); };
