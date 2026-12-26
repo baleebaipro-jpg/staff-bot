@@ -332,9 +332,31 @@ def mgr_login(login: str, password: str, login_token: str, device_name: str = ""
     return out
 
 
-def funnels() -> list:
-    """Воронки (категории клиента) — фиксированные."""
+def funnels(nid=0) -> list:
+    """Названия трёх воронок (категорий клиента). У номера — свои, если руководитель переименовал
+    (кабинет → номер → Воронки и этапы → «✏️ Названия воронок»); иначе — стандартные."""
+    names = _num_raw(nid).get("funnels") if nid else None
+    if isinstance(names, list) and len(names) == FUNNEL_COUNT:
+        return [str(x).strip()[:20] or FUNNELS[i] for i, x in enumerate(names)]
     return list(FUNNELS)
+
+
+def set_num_funnels(nid: int, names) -> dict:
+    nid = int(nid or 0)
+    if not nid:
+        return {"ok": False, "error": "Нет номера."}
+    names = [str(x or "").strip()[:20] for x in (names or [])][:FUNNEL_COUNT]
+    if len(names) != FUNNEL_COUNT or not all(names):
+        return {"ok": False, "error": "Заполните названия всех трёх воронок."}
+    if len({x.lower() for x in names}) != FUNNEL_COUNT:
+        return {"ok": False, "error": "Названия воронок не должны повторяться."}
+    d = _num_raw(nid)
+    if names == FUNNELS:
+        d.pop("funnels", None)
+    else:
+        d["funnels"] = names
+    _num_write(nid, d)
+    return {"ok": True, "funnels": funnels(nid)}
 
 
 def _clamp_funnel(f) -> int:
@@ -470,6 +492,11 @@ def copy_num_stages(from_nid: int, to_nid: int) -> dict:
         return {"ok": False, "error": "Нет номера."}
     d = _num_raw(to_nid)
     d["stages"] = num_settings(int(from_nid or 0))["stages"]
+    src = _num_raw(int(from_nid or 0)).get("funnels")  # и названия воронок
+    if src:
+        d["funnels"] = src
+    else:
+        d.pop("funnels", None)
     _num_write(to_nid, d)
     return {"ok": True}
 
@@ -970,7 +997,7 @@ def assignments_for(dev: dict) -> dict:
             "mine": mine,
             "others": others + sorted(hidden),       # скрытые — как чужие (не видны), и отдельным списком
             "hidden": sorted(hidden),
-            "funnels": funnels(),                   # 3 воронки (категории клиента)
+            "funnels": funnels((dev or {}).get("number_id")),  # 3 воронки (названия — свои у номера)
             "stages": s["stages"],                  # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
             "chat_funnels": chat_funnels(me),       # peer -> номер воронки (1..3)
             "chat_stages": chat_stages(me)}         # peer -> номер этапа внутри воронки (1..10)

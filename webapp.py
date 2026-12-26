@@ -437,6 +437,11 @@ def api_msgr_admin(uid, data):
     if a == "set_stages":  # этапы номера (number_id) или общие
         msgr.set_num_stages(int(data.get("number_id") or 0), int(data.get("funnel") or 1), data.get("names") or [])
         msg = "✅ Этапы воронки сохранены"
+    if a == "set_funnels":  # названия трёх воронок номера
+        rr = msgr.set_num_funnels(int(data.get("number_id") or 0), data.get("names") or [])
+        if not rr.get("ok"):
+            return jsonify(ok=False, msg=rr["error"], error=rr["error"]), 400
+        msg = "✅ Названия воронок сохранены. Телефоны получат их в течение 5 минут."
     if a == "copy_stages":
         msgr.copy_num_stages(int(data.get("from_id") or 0), int(data.get("number_id") or 0))
         msg = "✅ Этапы скопированы"
@@ -498,7 +503,7 @@ def api_msgr_admin(uid, data):
         print("msgr dialogs", e, flush=True)
     if num:
         cfg = msgr.num_settings(num)
-        num_cfg = dict(cfg, id=num, managers=[{"uid": u, "name": core.name(u)} for u in msgr.num_managers(num)])
+        num_cfg = dict(cfg, id=num, funnels=msgr.funnels(num), managers=[{"uid": u, "name": core.name(u)} for u in msgr.num_managers(num)])
     fcount = msgr.funnels_count()
     staff = [dict(x, **msgr.staff_perms(x["uid"]), funnels=fcount.get(x["uid"], 0)) for x in msgr.staff()]
     return jsonify(ok=True, msg=msg, devices=msgr.devices(), staff=staff, perms=s["perms"], perm_titles=msgr.PERMS,
@@ -12858,7 +12863,7 @@ function msDrawHome(r) {
 /* --- страница номера: меню разделов --- */
 function msDrawNum(r, n) {
   const c = r.num_cfg || {}, st = (r.num_stats || {})[String(n.id)] || {};
-  const stg = c.stages || {}, F = r.funnels || [];
+  const stg = c.stages || {}, F = c.funnels || r.funnels || [];
   const mg = (c.managers || []).map(m => m.name);
   const row = (sub, ic, t, s) => `<button class="card row-btn" data-ms-sub="${sub}"><span class="ri">${ic}</span><span class="rt"><b>${t}</b><span style="font-weight:500">${esc(s)}</span></span><span class="ra">›</span></button>`;
   $("ms-root").innerHTML =
@@ -12903,16 +12908,22 @@ function msDrawNum(r, n) {
 
 /* --- 🗂 Воронки и этапы номера --- */
 function msDrawStages(r, n) {
-  const c = r.num_cfg || {}, F = r.funnels || [];
+  const c = r.num_cfg || {}, F = c.funnels || r.funnels || [];
   const others = (r.numbers || []).filter(x => x.id !== n.id);
   $("ms-root").innerHTML = `<div class="card">
       <div class="hint" style="margin-bottom:10px">У каждой воронки этого номера — свои этапы (до 10). В приложении у менеджеров этого номера этапы — вкладками.</div>
-      <div class="quick" id="fs-tabs" style="margin:0 0 10px">${F.map((f, i) => `<button data-fs="${i + 1}">${esc(f)}</button>`).join("")}</div>
+      <div style="display:flex;gap:6px;align-items:center;margin:0 0 10px"><div class="quick" id="fs-tabs" style="margin:0;flex:1">${F.map((f, i) => `<button data-fs="${i + 1}">${esc(f)}</button>`).join("")}</div>
+        <button class="btn btn-soft" id="fs-ren" title="Переименовать воронки" style="padding:8px 11px;flex:none">✏️</button></div>
+      <div id="fs-ren-box" class="hidden" style="margin:0 0 12px;padding:10px;border:1px solid var(--line);border-radius:12px">
+        <b>✏️ Названия воронок</b><div class="hint" style="font-size:12px;margin:2px 0 8px">Только у этого номера. Менеджеры увидят новые названия вкладок в приложении.</div>
+        ${F.map((f, i) => `<input class="fs-fn" value="${esc(f)}" maxlength="20" placeholder="Воронка ${i + 1}" style="width:100%;margin:0 0 6px">`).join("")}
+        <div style="display:flex;gap:6px"><button class="btn btn-main" id="fs-ren-ok" style="flex:1">💾 Сохранить названия</button>
+          <button class="btn btn-soft" id="fs-ren-def" style="flex:none;padding:8px 10px" title="Вернуть стандартные">↺</button></div></div>
       <div id="fs-list"></div>
       <button class="btn btn-soft" id="fs-add" style="width:100%;margin-bottom:8px">➕ Добавить этап</button>
       <button class="btn btn-main" id="fs-save" style="width:100%">💾 Сохранить этапы</button></div>
     ${others.length ? `<div class="card"><b>📋 Скопировать этапы с другого номера</b>
-      <div class="hint" style="font-size:12px;margin:4px 0 8px">Все три воронки заменятся этапами выбранного номера</div>
+      <div class="hint" style="font-size:12px;margin:4px 0 8px">Все три воронки (этапы и названия) заменятся как у выбранного номера</div>
       <select id="fs-copy-from" style="width:100%;margin-bottom:8px">${others.map(x => `<option value="${x.id}">📞 ${esc(x.title)}</option>`).join("")}</select>
       <button class="btn btn-soft" id="fs-copy" style="width:100%">📋 Скопировать</button></div>` : ""}`;
   let cur = window._fsFunnel || 1;
@@ -12925,6 +12936,9 @@ function msDrawStages(r, n) {
     if (v.length >= 10) return toast("Максимум 10 этапов");
     v.push(""); fsRender(v);
   };
+  $("fs-ren").onclick = () => $("fs-ren-box").classList.toggle("hidden");
+  $("fs-ren-ok").onclick = () => msgrApi({action: "set_funnels", number_id: n.id, names: [...document.querySelectorAll(".fs-fn")].map(x => x.value.trim())});
+  $("fs-ren-def").onclick = () => { const D = r.funnels || []; document.querySelectorAll(".fs-fn").forEach((x, i) => x.value = D[i] || ""); };
   $("fs-save").onclick = () => {
     const names = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value.trim()).filter(Boolean);
     if (!names.length) return toast("Нужен хотя бы один этап");
