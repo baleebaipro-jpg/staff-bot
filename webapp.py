@@ -4240,13 +4240,6 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   body.erp-desk[data-stab="sell"]:not(:has(.sell2)) #view-shop .sh-head { max-width: 680px !important; margin-left: auto !important; margin-right: auto !important; }
   body.erp-desk #view-shop .card { margin-bottom: 12px; }
   body.erp-desk #shop-body .kv { padding: 13px 0; }
-  /* калибровка ширины (широкие мониторы): все экраны одной ширины по центру — не шире 1280; меню, настройки, профиль — 980;
-     шапка экрана всегда той же ширины, что и страница */
-  body.erp-desk #view-shop .sh-head, body.erp-desk #shop-body { max-width: 1280px !important; margin-left: auto !important; margin-right: auto !important; }
-  body.erp-desk[data-stab="menu"] #view-shop .sh-head, body.erp-desk[data-stab="menu"] #shop-body,
-  body.erp-desk[data-stab="set"] #view-shop .sh-head, body.erp-desk[data-stab="set"] #shop-body { max-width: 980px !important; }
-  body.erp-desk[data-stab="sell"] #shop-body:not(:has(> .sell2)), body.erp-desk[data-stab="sell"]:not(:has(.sell2)) #view-shop .sh-head { max-width: 680px !important; }
-  body.erp-desk[data-stab="sell"] #shop-body:has(> .sell2), body.erp-desk[data-stab="sell"]:has(.sell2) #view-shop .sh-head { max-width: 1280px !important; }
   /* «Новая продажа»: две колонки одной высоты, низ на одной линии */
   .sell2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; gap: 0 24px !important; align-items: stretch !important; }
   #sell-l, #sell-r { display: flex; flex-direction: column; min-width: 0; }
