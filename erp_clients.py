@@ -261,6 +261,31 @@ def _tier_maps(c):
 _BOT_REAL = "NOT (COALESCE(source,'')='import' AND lang IS NULL)"  # импорт из файла без входа в бот — не считается
 
 
+def _radi_bot(c) -> tuple:
+    """Клиенты в боте RADI (Hamyon, erp_test_users): (id клиентов, хвосты номеров)."""
+    ids, tails = set(), set()
+    for cid_, ph in c.execute("SELECT client_id, phone FROM erp_test_users"):
+        if cid_:
+            ids.add(cid_)
+        t = shop._tail(ph or "")
+        if t:
+            tails.add(t)
+    return ids, tails
+
+
+def bot_check(c, co: int = None):
+    """Функция r -> «в боте своей компании»: XUPING (1) — XUPING Bonus, другие (RADI) — бот RADI."""
+    co = shop.company() if co is None else co
+    if co == 1:
+        xt = _bot_tails(c)
+        return lambda r: shop._tail(r["phone"] or "") in xt or shop._tail((r["phone2"] if "phone2" in r.keys() else "") or "") in xt
+    try:
+        ids, rt = _radi_bot(c)
+    except Exception:  # noqa: BLE001 — таблицы бота RADI ещё нет
+        ids, rt = set(), set()
+    return lambda r: r["id"] in ids or shop._tail(r["phone"] or "") in rt or shop._tail((r["phone2"] if "phone2" in r.keys() else "") or "") in rt
+
+
 def _bot_tails(c) -> set:
     """Номера (хвосты) клиентов, которые сами зарегистрировались в боте XUPING Bonus."""
     out = set()
@@ -727,7 +752,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok' AND company_id=?", (shop.company(),)):
             cos_of.setdefault(cid_, set()).add(co_ or 1)
         co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
-        in_bot = _bot_tails(c)
+        in_bot = bot_check(c)  # «В боте» — бот своей компании (XUPING Bonus / бот RADI)
         hay_extra, con_hit = {}, {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes WHERE COALESCE(company_id, 1)=?", (shop.company(),)):
@@ -782,7 +807,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         shop_n = b.get("shop") or pt_title.get(first_pt.get(r["id"])) or ""
         if shop_n:
             shops.add(shop_n)
-        ib = shop._tail(r["phone"]) in in_bot or shop._tail(r.get("phone2")) in in_bot
+        ib = in_bot(r)
         if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib, "shop": shop_n, "reg": reg}, a, r, cos):
             continue
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
@@ -900,6 +925,7 @@ def client(uid: int, cid: int):
         bot = c.execute(f"SELECT user_id FROM clients WHERE phone LIKE ? AND {_BOT_REAL}", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) and shop.company() == 1 else None  # XUPING Bonus — клиенты XUPING
         tier = _tier_of(r, *_tier_maps(c))
+        bots = {"xuping": bot_check(c, 1)(r), "radi": bot_check(c, 2)(r)}  # карточка: в каком боте есть — по обеим компаниям
         bx = _billz_history(c, r)
         sids = [s["id"] for s in sales]
         items, spay = {}, {}
@@ -952,7 +978,7 @@ def client(uid: int, cid: int):
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "all_notes": _merge_notes(nl, sale_notes),
-            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]),
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "bots": bots, "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]),
             "silver_offer": bool("silver_offer" in r.keys() and r["silver_offer"]), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "cf": {k: (r["cf_" + k] if "cf_" + k in r.keys() else "") or "" for k, _t, _i in CF_KEYS},

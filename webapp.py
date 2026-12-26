@@ -4531,6 +4531,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
   .cl-bd.con { background: rgba(245,158,11,.16); color: #c27803; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
+  .cl-bd.nobot { background: rgba(120,120,128,.12); color: var(--hint); }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   /* Транзакции как в BILLZ: карточки, панель продажи сбоку, итоги справа (компьютер) */
   .txc { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin-bottom: 10px; cursor: pointer; border-radius: 20px;
@@ -11054,9 +11055,10 @@ let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: [], shops:
 const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
 const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
+const botYes = on => on ? '<span style="color:var(--green)">✅ есть</span>' : '<span class="hint">✖ нет</span>';
+const botsTxt = c => `<span style="font-size:15px;line-height:1.5">RADI: ${botYes((c.bots || {}).radi)}<br>XUPING: ${botYes((c.bots || {}).xuping)}</span>`;
 const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
-  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "")
-  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "")
+  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : `<span class="cl-bd nobot">Не в боте</span>`)
   + (x.contracts || []).map(c => `<span class="cl-bd con">📄 Договор №${esc(c)}</span>`).join("");
 function cliFList() {  // выбранные условия — короткими подписями
   const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
@@ -11455,11 +11457,11 @@ async function shopClient() {
       ${tile("Кол-во визитов", c.count, {sub: c.last ? "последний " + c.last : ""})}
       ${tile("Рассрочки", sm(inSum) + " UZS", {sub: IN.length ? IN.length + " " + plD(IN.length) + (inFrz ? " · ❄︎ " + sm(inFrz) : "") : "нет — добавить ›", click: "cc-inst"})}
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
-      ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}
+      ${tile("Боты", botsTxt(c), {sub: c.first ? "первая покупка " + c.first : ""})}
       ${c.invest ? tile("Инвестиции", Object.keys(c.invest.invested).length ? sumM(c.invest.invested) : "0 UZS",
         {sub: c.invest.items.length ? c.invest.items.length + " шт · к выплате " + sumM(c.invest.payout) : "нет — добавить ›", click: "cc-inv"}) : ""}</div>
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${CF().keys.map(([k, t, ic]) => kv(ic + " " + t, (c.cf || {})[k] ? esc(c.cf[k]) : '<span class="hint">—</span>')).join("")}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${CF().keys.map(([k, t, ic]) => kv(ic + " " + t, (c.cf || {})[k] ? esc(c.cf[k]) : '<span class="hint">—</span>')).join("")}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("Бот RADI", botYes((c.bots || {}).radi))}${kv("Бот XUPING", botYes((c.bots || {}).xuping))}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
   if (cliTab === "hist") {
     const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
     const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
