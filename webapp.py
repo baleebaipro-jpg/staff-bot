@@ -4359,6 +4359,56 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   html.tm-light #splash.tm-sp { background: #f5f5f7; }
   html.tm-light .hero, html.tm-light .hero .page-title { color: #fff; } html.tm-light .hero .page-sub { color: rgba(255,255,255,.82); } html.tm-dark #splash.tm-sp { background: #000; }
   html.tm-light input, html.tm-light select, html.tm-light textarea { background: rgba(0,0,0,.04); color: var(--text); border-color: rgba(0,0,0,.1); }
+  /* ===== Белая тема RADI Team — 3 варианта (html.tm-light.tv-apple / tv-gold / tv-lav) ===== */
+  html.tv-apple { --bg: #f2f2f7; --es: #f2f2f7; --card: #fff; --glass: #fff; --line: rgba(60,60,67,.12); --text: #000; --hint: #8a8a8e;
+    --ea: #007aff; --eb: #007aff; --ebr: 0,122,255; --icon: #f2f2f7; --muted: #8a8a8e; }
+  html.tv-apple body { font-family: -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; letter-spacing: -.01em; }
+  html.tv-apple .card, html.tv-apple .folder, html.tv-apple .soon, html.tv-apple .inv-tiles > div { border: 0 !important; border-radius: 18px;
+    box-shadow: 0 0 0 .5px rgba(0,0,0,.04), 0 1px 3px rgba(0,0,0,.04) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html.tv-apple .f-ic { background: #f2f2f7 !important; box-shadow: none !important; border-radius: 12px !important; }
+  html.tv-apple .hero { background: #fff; border: 0; box-shadow: 0 0 0 .5px rgba(0,0,0,.04); } html.tv-apple .hero::after { display: none; }
+  html.tv-apple .hero, html.tv-apple .hero .page-title { color: #000; } html.tv-apple .hero .page-sub { color: #8a8a8e; }
+  html.tv-apple .page-title, html.tv-apple h3 { font-weight: 700; letter-spacing: -.025em; }
+  html.tv-apple .emp-row { border-top: .5px solid rgba(60,60,67,.18); }
+  html.tv-apple .btn-main { background: #007aff !important; box-shadow: none !important; }
+  html.tv-apple .seg button.on { background: #fff; color: #000; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+  html.tv-apple .tabbar { --sr: 249,249,251; border-radius: 0 !important; border: 0; border-top: .5px solid rgba(0,0,0,.12); box-shadow: none !important; }
+  html.tv-apple .tabbar button.on { color: #007aff; }
+  html.tv-apple .ava { background: #e5e5ea !important; box-shadow: none !important; }
+
+  html.tv-gold { --bg: #f7f3ec; --es: #f7f3ec; --card: #fffdf9; --glass: #fffdf9; --line: rgba(150,120,70,.2); --text: #2a241c; --hint: #8c7f6c;
+    --ea: #a8863f; --eb: #b8955a; --ebr: 168,134,63; --icon: linear-gradient(150deg, #f3e6c8, #d9bd84); --muted: #8c7f6c; }
+  html.tv-gold body { font-family: Inter, -apple-system, system-ui, sans-serif; }
+  html.tv-gold .page-title, html.tv-gold h3, html.tv-gold .folder b, html.tv-gold .stat b { font-family: "Cormorant Garamond", Georgia, serif; font-weight: 700; letter-spacing: .01em; }
+  html.tv-gold .page-title { font-size: 26px; }
+  html.tv-gold .card, html.tv-gold .folder, html.tv-gold .soon, html.tv-gold .inv-tiles > div { border: 1px solid rgba(184,149,90,.28) !important; border-radius: 6px;
+    box-shadow: 0 10px 30px rgba(120,90,40,.06) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html.tv-gold .f-ic { background: linear-gradient(150deg, #f6ead0, #dcc08a) !important; border-radius: 50% !important; box-shadow: inset 0 0 0 1px rgba(168,134,63,.35) !important; }
+  html.tv-gold .hero { background: #fffdf9; border: 1px solid rgba(184,149,90,.35); border-radius: 6px; } html.tv-gold .hero::after { display: none; }
+  html.tv-gold .hero, html.tv-gold .hero .page-title { color: #2a241c; } html.tv-gold .hero .page-sub { color: #8c7f6c; }
+  html.tv-gold .hero { border-left: 3px solid #b8955a; }
+  html.tv-gold .emp-row { border-top: 1px solid rgba(184,149,90,.22); }
+  html.tv-gold .btn-main { background: #2a241c !important; color: #f7e7c4 !important; box-shadow: none !important; border-radius: 4px; letter-spacing: .06em; }
+  html.tv-gold .seg button.on { background: #2a241c; color: #f7e7c4; box-shadow: none; }
+  html.tv-gold .tabbar { --sr: 255,253,249; border-radius: 0 !important; border: 0; border-top: 1px solid rgba(184,149,90,.35); box-shadow: none !important; }
+  html.tv-gold .tabbar button.on { color: #a8863f; } html.tv-gold .tabbar button { letter-spacing: .04em; }
+  html.tv-gold .brand-logo { filter: invert(1) sepia(.6) brightness(.35) !important; }
+  html.tv-gold .brand-c #br-sub { color: #b8955a; }
+  html.tv-gold .ava { background: linear-gradient(150deg, #e8d3a2, #b8955a) !important; box-shadow: none !important; }
+
+  html.tv-lav { --bg: #f6f4fd; --es: #f6f4fd; --card: rgba(255,255,255,.78); --glass: rgba(255,255,255,.72); --line: rgba(124,58,237,.12); --text: #1e1633; --hint: #7a7194;
+    --ea: #7c3aed; --eb: #7c3aed; --ebr: 124,58,237; --icon: linear-gradient(150deg, #c4b5fd 0%, #8b5cf6 55%, #6d28d9 100%); --muted: #7a7194; }
+  html.tv-lav body { font-family: Manrope, -apple-system, system-ui, sans-serif; }
+  html.tv-lav body::before { background: radial-gradient(420px 320px at 105% -4%, rgba(167,139,250,.35), transparent 70%),
+    radial-gradient(420px 360px at -10% 104%, rgba(196,181,253,.35), transparent 70%) !important; }
+  html.tv-lav .card, html.tv-lav .folder, html.tv-lav .soon, html.tv-lav .inv-tiles > div { border: 1px solid rgba(255,255,255,.9) !important; border-radius: 24px;
+    box-shadow: 0 10px 30px rgba(124,58,237,.08), inset 0 1px 0 #fff !important; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+  html.tv-lav .f-ic { box-shadow: 0 6px 16px rgba(124,58,237,.3), inset 0 1px 0 rgba(255,255,255,.5) !important; }
+  html.tv-lav .hero { background: linear-gradient(120deg, #8b5cf6, #6d28d9); border: 0; box-shadow: 0 14px 34px rgba(124,58,237,.3); }
+  html.tv-lav .page-title, html.tv-lav h3 { font-weight: 800; letter-spacing: -.02em; }
+  html.tv-lav .emp-row { border-top: 1px solid rgba(124,58,237,.1); }
+  html.tv-lav .tabbar { --sr: 255,255,255; border: 1px solid rgba(255,255,255,.9); box-shadow: 0 10px 30px rgba(124,58,237,.14) !important; }
+  html.tv-lav .brand-logo { filter: invert(1) brightness(.2) sepia(1) hue-rotate(220deg) saturate(3) !important; }
   /* переход RADI ERP ↔ RADI Team: без заставки с логотипом — экран уходит вглубь, фиолетовое свечение, кабинет проявляется */
   #xfade { position: fixed; inset: 0; z-index: 130; pointer-events: none; opacity: 0; transition: opacity .5s cubic-bezier(.4,0,.2,1);
     background: radial-gradient(520px 420px at 85% 0%, rgba(124,58,237,.42), transparent 70%),
@@ -4699,6 +4749,11 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   if (/[?&]app=team\b/.test(location.search)) {  // RADI Team из RADI ERP: без логотипа — только мягкое свечение и плавное появление
     var lt = true; try { lt = (localStorage.getItem("radi_erp_theme") || "light") === "light"; } catch (e) {}
     document.documentElement.classList.add(lt ? "tm-light" : "tm-dark");  // одна тема с R-Kassa: «День» / «Ночь»
+    if (lt) { var lk = "apple"; try { lk = localStorage.getItem("radi_team_look") || "apple"; } catch (e) {}
+      if (!/^(apple|gold|lav)$/.test(lk)) lk = "apple";
+      document.documentElement.classList.add("tv-" + lk);  // вариант белой темы: Apple / Шампань / Лаванда
+      var fl = document.createElement("link"); fl.rel = "stylesheet"; fl.href = "https://fonts.googleapis.com/css2?family=" + ({apple: "Inter:wght@400;500;600;700",
+        gold: "Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600", lav: "Manrope:wght@400;500;600;700;800"})[lk] + "&display=swap"; document.head.appendChild(fl); }
     s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars(lt ? "#f5f5f7" : "#000000", lt); return; }
   if (!/[?&]app=erp\b/.test(location.search)) return;
   var back = ""; try { back = sessionStorage.getItem("radi_xf") || ""; sessionStorage.removeItem("radi_xf"); } catch (e) {}
