@@ -4359,6 +4359,24 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   html.tm-light #splash.tm-sp { background: #f5f5f7; }
   html.tm-light .hero, html.tm-light .hero .page-title { color: #fff; } html.tm-light .hero .page-sub { color: rgba(255,255,255,.82); } html.tm-dark #splash.tm-sp { background: #000; }
   html.tm-light input, html.tm-light select, html.tm-light textarea { background: rgba(0,0,0,.04); color: var(--text); border-color: rgba(0,0,0,.1); }
+  /* ===== Белая тема RADI Team «Apple» (html.tm-light.tv-apple): серый фон, белые карточки, тонкие линии, синий акцент ===== */
+  html.tv-apple { --bg: #f2f2f7; --es: #f2f2f7; --card: #fff; --glass: #fff; --line: rgba(60,60,67,.12); --text: #000; --hint: #8a8a8e;
+    --ea: #007aff; --eb: #007aff; --ebr: 0,122,255; --icon: #f2f2f7; --muted: #8a8a8e; }
+  html.tv-apple body { font-family: -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; letter-spacing: -.01em; }
+  html.tv-apple .card, html.tv-apple .folder, html.tv-apple .soon, html.tv-apple .inv-tiles > div { border: 0 !important; border-radius: 18px;
+    box-shadow: 0 0 0 .5px rgba(0,0,0,.04), 0 1px 3px rgba(0,0,0,.04) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html.tv-apple .f-ic { background: #f2f2f7 !important; box-shadow: none !important; border-radius: 12px !important; }
+  html.tv-apple .hero { background: #fff; border: 0; box-shadow: 0 0 0 .5px rgba(0,0,0,.04); } html.tv-apple .hero::after { display: none; }
+  html.tv-apple .hero, html.tv-apple .hero .page-title { color: #000; } html.tv-apple .hero .page-sub { color: #8a8a8e; }
+  html.tv-apple .page-title, html.tv-apple h3 { font-weight: 700; letter-spacing: -.025em; }
+  html.tv-apple .emp-row { border-top: .5px solid rgba(60,60,67,.18); }
+  html.tv-apple .btn-main { background: #007aff !important; box-shadow: none !important; }
+  html.tv-apple .seg button.on { background: #fff; color: #000; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+  html.tv-apple .tabbar { --sr: 249,249,251; border-radius: 0 !important; border: 0; border-top: .5px solid rgba(0,0,0,.12); box-shadow: none !important; }
+  html.tv-apple .tabbar button.on { color: #007aff; }
+  html.tv-apple .tabbar { background: rgba(249,249,251,.96) !important; -webkit-backdrop-filter: blur(20px) saturate(1.8); backdrop-filter: blur(20px) saturate(1.8); }
+  html.tv-apple .ava { background: #e5e5ea !important; box-shadow: none !important; }
+
   /* переход RADI ERP ↔ RADI Team: без заставки с логотипом — экран уходит вглубь, фиолетовое свечение, кабинет проявляется */
   #xfade { position: fixed; inset: 0; z-index: 130; pointer-events: none; opacity: 0; transition: opacity .5s cubic-bezier(.4,0,.2,1);
     background: radial-gradient(520px 420px at 85% 0%, rgba(124,58,237,.42), transparent 70%),
@@ -4699,6 +4717,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   if (/[?&]app=team\b/.test(location.search)) {  // RADI Team из RADI ERP: без логотипа — только мягкое свечение и плавное появление
     var lt = true; try { lt = (localStorage.getItem("radi_erp_theme") || "light") === "light"; } catch (e) {}
     document.documentElement.classList.add(lt ? "tm-light" : "tm-dark");  // одна тема с R-Kassa: «День» / «Ночь»
+    if (lt) { document.documentElement.classList.add("tv-apple");  // белая тема RADI Team — «Apple» (выбор владельца)
+      var fl = document.createElement("link"); fl.rel = "stylesheet"; fl.href = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"; document.head.appendChild(fl); }
     s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars(lt ? "#f5f5f7" : "#000000", lt); return; }
   if (!/[?&]app=erp\b/.test(location.search)) return;
   var back = ""; try { back = sessionStorage.getItem("radi_xf") || ""; sessionStorage.removeItem("radi_xf"); } catch (e) {}
