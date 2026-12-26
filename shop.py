@@ -798,10 +798,12 @@ def search_clients(q: str, limit: int = 20) -> list:
         pts = balances(c)
         ids = {_tail(r["phone"]): r["id"] for r in c.execute("SELECT id, phone FROM shop_clients") if r["id"] in mine}
         import erp_clients
-        bot = erp_clients._bot_tails(c)  # «в боте / не в боте» под кэшбэком в выборе клиента
+        chk = erp_clients.bot_check(c)  # «в боте / не в боте» под кэшбэком — бот своей компании
+        byid = {r["id"]: r for r in c.execute("SELECT id, phone, phone2 FROM shop_clients") if r["id"] in mine}
     for o in out:
         o["points"] = round(pts.get(ids.get(o["tail"]), 0) or 0, 2)
-        o["in_bot"] = o["tail"] in bot
+        r_ = byid.get(ids.get(o["tail"]))
+        o["in_bot"] = bool(r_ and chk(r_))
     # сначала точные совпадения номера, потом те, у кого есть имя
     out.sort(key=lambda o: (not (digits and o["tail"].endswith(digits[-9:])), not o["name"], o["name"].lower()))
     return out[:limit]
