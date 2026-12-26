@@ -4342,6 +4342,12 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
   #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
     background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
+  /* «Все клиенты» → экран поиска: без шапки, нижнего меню, плиток; строка поиска сверху, «Отмена» */
+  body.cl-searching:not(.erp-desk) #shop-nav, body.cl-searching:not(.erp-desk) #view-shop .sh-head, body.cl-searching:not(.erp-desk) #to-erp { display: none !important; }
+  body.cl-searching #view-shop > #shop-body > .card:first-child { position: sticky; top: 0; z-index: 5; margin-top: 6px; }
+  .cl-cancel { flex: none; background: none; border: 0; color: var(--ea, #7c3aed); font: inherit; font-size: 16px; font-weight: 500; padding: 0 4px 0 8px; cursor: pointer; }
+  .cl-sh { text-align: center; padding: 56px 24px; color: var(--hint); } .cl-sh i { display: block; font-size: 40px; font-style: normal; opacity: .5; margin-bottom: 10px; }
+  .cl-sh b { display: block; font-size: 18px; color: var(--text); margin-bottom: 6px; } .cl-sh span { font-size: 14px; line-height: 1.45; }
   /* RADI Team, открытый из R-Kassa (?app=team): одна тема с кассой — «День» (tm-light) / «Ночь» (tm-dark). Кнопки те же, цвета — как в R-Kassa. */
   html.tm-light, html.tm-dark { --accent: #7c3aed; --accent2: #6d28d9; --ebr: 124,58,237; }
   html.tm-light { --bg: #f5f5f7; --es: #f5f5f7; --card: #fff; --card2: rgba(0,0,0,.045); --line: rgba(0,0,0,.08); --text: #1d1d1f; --hint: #6e6e73;
@@ -5472,6 +5478,7 @@ function radiBack() {
     const dk = document.querySelector(".dk-modal, .dk-drawer");
     if (dk) { dk.remove(); return true; }
     if (view === "shop") {
+      if (cliSearch && shopSub === "clients") { cliSearchOn(false); return true; }
       if (shopTab === "catalog" && catEdit) { catEdit = null; renderShop(); return true; }
       if (shopTab === "sell" && cart.step !== "amount" && !(cart.step === "details" && sellDeskOn())) { cart.step = cart.step === "details" ? "amount" : "details"; shopSell(); return true; }
       if (shopTab === "menu" && shopSub) { menuBack(); return true; }
@@ -9453,7 +9460,9 @@ function erpRestoreView() {
 }
 function renderShop() {
   setTimeout(rkBadge, 0);
-  document.body.classList.toggle("sh-menu", shopTab === "menu" && !shopSub);  // «Выйти из приложения» — только в «Меню», не посреди экранов
+  document.body.classList.toggle("sh-menu", shopTab === "menu" && !shopSub);
+  if (shopSub !== "clients" && cliSearch) { cliSearch = false; cliQ = ""; }  // ушли из «Все клиенты» — экран поиска закрыт
+  document.body.classList.toggle("cl-searching", shopSub === "clients" && cliSearch);  // «Выйти из приложения» — только в «Меню», не посреди экранов
   if (shopSub !== "set" || setSec !== "money") ptGuard = null;
   erpSaveView();
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
@@ -11125,19 +11134,37 @@ function cliFilterSheet(draft) {
   };
 }
 let cliSeq = 0, cliOpenH = null;
+/* «Все клиенты» → поиск: отдельный чистый экран (строка поиска · Фильтр · Отмена и только найденные), без плиток и разделов */
+let cliSearch = false, cliRebuild = false;
+function cliSearchOn(on) {
+  if (cliSearch === on) return;
+  cliSearch = on; if (!on) cliQ = "";
+  document.body.classList.toggle("cl-searching", on);
+  cliRebuild = true; shopClients(); window.scrollTo(0, 0);
+  if (on) setTimeout(() => { const q = $("cl-q"); if (q) { q.focus(); try { q.setSelectionRange(q.value.length, q.value.length); } catch (e) {} } }, 30);
+}
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
-  const typing = !more && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
+  const typing = !more && !cliRebuild && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
+  cliRebuild = false;
   const my = ++cliSeq;
   const fl = cliFList();
   if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, № договора, № чека, заметка…" value="${esc(cliQ)}" style="margin:0">
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button>
-      ${can ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}</div>
+      ${can && !cliSearch ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}${cliSearch ? `<button class="cl-cancel" id="cl-cancel">Отмена</button>` : ""}</div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
-    <div id="cl-tiles" class="cl-sts"></div><div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
+    ${cliSearch || cliQ ? "" : '<div id="cl-tiles" class="cl-sts"></div>'}<div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
+  if (!more) { const q = $("cl-q"); if (q) q.onfocus = () => { if (!isDesk()) cliSearchOn(true); }; if ($("cl-cancel")) $("cl-cancel").onclick = () => cliSearchOn(false); }
+  if (!more && cliSearch && !cliQ && !fl.length) {  // экран поиска, ещё ничего не ввели — пусто, без списка всех клиентов
+    $("cl-list").innerHTML = `<div class="cl-sh"><i>🔍</i><b>Поиск клиента</b><span>Имя, номер телефона, № договора, № чека или заметка. Или нажмите «Фильтр».</span></div>`;
+    let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim(); shopClients(); }, 300); };
+    if ($("cl-flt")) $("cl-flt").onclick = cliFilterSheet; if ($("cl-fx")) $("cl-fx").onclick = () => { cliF = {}; shopClients(); };
+    return;
+  }
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
   cliFacets = {managers: r.managers || [], companies: r.companies || [], shops: r.shops || []};
+  if (!more && (cliQ || cliSearch) && $("cl-tiles")) $("cl-tiles").remove();  // ищут — плитки не нужны
   if (!more && r.stats && $("cl-tiles")) {  // плитки как в BILLZ: нажатие — показать только этих клиентов, ещё раз — всех
     const st = r.stats, ic = d => `<i class="cl-sti">${_sv(d)}</i>`;
     const T = [["", "Всего клиентов", st.total, '<circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.6.2 4.4 1.9 5 4.8"/>'],
@@ -11150,7 +11177,7 @@ async function shopClients(more) {
       const k = b.dataset.clq; cliF = Object.assign({}, cliF); if (!k || cliF.quick === k) delete cliF.quick; else cliF.quick = k;
       cliPick = new Set(); shopClients(); });
   }
-  if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
+  if (!more && !cliSearch && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
