@@ -225,18 +225,22 @@ def _session(nid: int):
 
 # ---------- список чатов рабочего аккаунта (для кабинета RADI Chat) ----------
 
-def dialogs(nid: int, limit: int = 1000) -> list:
-    """Все чаты аккаунта номера (через серверную сессию): личные (без ботов) и группы / каналы.
-    peer — как в приложении: человек — его id, группа / канал — минус id. Не читает и не меняет сообщения."""
+def dialogs(nid: int, limit=None) -> list:
+    """Чаты аккаунта номера (через серверную сессию): личные (без ботов) и группы / каналы, включая архив.
+    limit=None — все, сколько есть; число — только последние (быстрая догрузка новых).
+    peer — как в приложении: человек — его id, группа / канал — минус id. Не читает и не меняет сообщения.
+    Ошибка (номер не подключён, сессия завершена) — исключение с понятным текстом."""
     session, _pw = _session(nid)
     if not session:
-        return []
+        raise RuntimeError("номер не подключён на сервере")
 
     async def go():
         cl = _client(session)
         await cl.connect()
         out = []
         try:
+            if not await cl.is_user_authorized():
+                raise RuntimeError("вход сервера в аккаунт завершён — переподключите номер")
             async for d in cl.iter_dialogs(limit=limit):
                 e = d.entity
                 if d.is_user:
@@ -253,7 +257,7 @@ def dialogs(nid: int, limit: int = 1000) -> list:
             await cl.disconnect()
         return out
 
-    return _run(go(), timeout=120)
+    return _run(go(), timeout=600 if limit is None else 120)
 
 
 # ---------- вход телефона по ключу ----------

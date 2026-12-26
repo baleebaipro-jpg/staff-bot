@@ -461,7 +461,8 @@ def api_msgr_admin(uid, data):
         msg = f"✅ Назначено чатов: {n}" if data.get("staff_uid") else f"Свободных чатов: {n}"
     if a == "dialogs_refresh":  # «🔄 Обновить сейчас» в чатах номера
         msgr.refresh_dialogs(int(data.get("num") or 0), force=True, wait=True)
-        msg = "🔄 Список чатов обновлён"
+        er = msgr.dialogs_error(int(data.get("num") or 0))
+        msg = f"⚠️ Чаты не загрузились: {er}" if er else "🔄 Список чатов обновлён — загружены все чаты номера"
     if a == "sess_kick":  # завершить один вход в рабочий аккаунт
         ok = msgr.kick_session(int(data.get("num") or 0), str(data.get("hash") or ""))
         if not ok:
@@ -12805,7 +12806,7 @@ function msgrRender(r) {
   msDraw();
 }
 function msGo(num, sub) {
-  msPage = {num: num || 0, sub: sub || ""};
+  msPage = {num: num || 0, sub: sub || ""}; window._msSel = null; window._msShow = 0;
   msgrApi({}); window.scrollTo(0, 0);
 }
 function msDraw() {
@@ -12848,7 +12849,7 @@ function msDrawHome(r) {
       const s = st[String(n.id)] || {};
       return `<button class="card row-btn" data-ms-open="${n.id}" style="margin:0 0 8px;padding:14px 12px !important">
         <span class="ri">${n.ready ? "📞" : "⏳"}</span>
-        <span class="rt"><b>${esc(n.title)}</b><span style="font-weight:500">${esc(n.phone)} · ${s.managers || 0} менедж. · ${s.chats || 0} чатов${n.ready ? "" : " · не завершено"}</span></span>
+        <span class="rt"><b>${esc(n.title)}</b><span style="font-weight:500">${esc(n.phone)} · ${s.managers || 0} менедж. · ${s.chats || 0} чатов${n.ready ? "" : " · не завершено"}</span>${s.err ? `<span style="display:block;font-weight:600;color:#ffb35c;font-size:12px">⚠️ Чаты не загружаются: ${esc(s.err)}</span>` : ""}</span>
         <span class="ra">›</span></button>`; }).join("")
     : `<div class="hint">${r.numbers_enabled ? "Пока ни одного номера" : "⚠️ На сервере нет TG_API_ID / TG_API_HASH — добавьте их в Railway → Variables"}</div>`;
   document.querySelectorAll("[data-ms-open]").forEach(b => b.onclick = () => msGo(Number(b.dataset.msOpen), ""));
@@ -13062,6 +13063,8 @@ function msDrawChats(r, n) {
   const all = r.chats || [];
   const list = all.filter(ch => flt === "hidden" ? ch.hidden : flt === "free" ? (!ch.staff_uid && !ch.hidden) : true);
   const nh = all.filter(ch => ch.hidden).length;
+  const SHOW = window._msShow || 300, shown = list.slice(0, SHOW);  // длинный список — частями, чтобы телефон не тормозил
+  const sel = window._msSel instanceof Set ? window._msSel : (window._msSel = new Set());  // выбор не теряется при «Показать ещё»
   const tab = (k, t) => `<button class="btn ${flt === k ? "btn-main" : "btn-soft"}" data-msf="${k}" style="flex:1;padding:7px 4px;font-size:13px">${t}</button>`;
   $("ms-root").innerHTML = `<div class="card">
       <div style="display:flex;gap:8px;margin:0 0 8px"><input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0;flex:1">
@@ -13069,12 +13072,13 @@ function msDrawChats(r, n) {
       <div style="display:flex;gap:6px;margin-bottom:8px">${tab("all", "Все")}${tab("free", "Свободные")}${tab("hidden", "🙈 Скрытые" + (nh ? " " + nh : ""))}</div>
       <div class="hint" style="font-size:12px;margin-bottom:6px">Отметьте чаты галочками — и назначьте их менеджеру или скройте разом. Скрытые чаты не видит ни один менеджер; вы видите их здесь и можете вернуть.</div>
       <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px"><input type="checkbox" id="ms-all" style="width:auto;margin:0"> выбрать все (${list.length})</label>
-      <div id="ms-chats">${list.length ? list.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);${ch.hidden ? "opacity:.55" : ""}">
-        <input type="checkbox" data-ms-pick="${ch.peer}" style="width:auto;margin:0;flex:none">
+      <div id="ms-chats">${list.length ? shown.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);${ch.hidden ? "opacity:.55" : ""}">
+        <input type="checkbox" data-ms-pick="${ch.peer}" ${sel.has(ch.peer) ? "checked" : ""} style="width:auto;margin:0;flex:none">
         <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ch.hidden ? "🙈 " : ""}${esc(ch.name)}</b>
           <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span></span>
         <select data-as-peer="${ch.peer}" style="width:38%;margin:0">${opts}</select>
-        <button class="btn btn-soft" data-ms-hide="${ch.peer}" data-on="${ch.hidden ? 0 : 1}" title="${ch.hidden ? "Вернуть" : "Скрыть"}" style="padding:7px 9px;flex:none">${ch.hidden ? "👁" : "🙈"}</button></div>`).join("") : `<div class="hint">Чатов нет</div>`}</div></div>
+        <button class="btn btn-soft" data-ms-hide="${ch.peer}" data-on="${ch.hidden ? 0 : 1}" title="${ch.hidden ? "Вернуть" : "Скрыть"}" style="padding:7px 9px;flex:none">${ch.hidden ? "👁" : "🙈"}</button></div>`).join("") : `<div class="hint">Чатов нет</div>`}</div>
+      ${list.length > SHOW ? `<button class="btn btn-soft" id="ms-more" style="width:100%;margin-top:10px">⬇️ Показать ещё (показано ${SHOW} из ${list.length})</button>` : ""}</div>
     <div id="ms-bulk" style="display:none;position:sticky;bottom:8px;z-index:5" class="card">
       <div style="font-size:13px;margin-bottom:6px">Выбрано: <b id="ms-bn">0</b></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -13084,21 +13088,25 @@ function msDrawChats(r, n) {
         <button class="btn btn-soft" id="ms-bshow" style="flex:1 1 90px">👁 Вернуть</button></div></div>`;
   $("ms-q").value = q;
   let t = null;
-  $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
-  document.querySelectorAll("[data-msf]").forEach(b => b.onclick = () => { window._msF = b.dataset.msf; msDrawChats(r, n); });
+  $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; window._msShow = 0; window._msSel = null; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
+  document.querySelectorAll("[data-msf]").forEach(b => b.onclick = () => { window._msF = b.dataset.msf; window._msShow = 0; window._msSel = null; msDrawChats(r, n); });
+  if ($("ms-more")) $("ms-more").onclick = () => { window._msShow = SHOW + 500; const y = window.scrollY; msDrawChats(r, n); window.scrollTo(0, y); };
   $("ms-dlg-ref").onclick = () => { $("ms-dlg-ref").disabled = true; $("ms-dlg-ref").textContent = "⏳"; msgrApi({action: "dialogs_refresh"}); };
   document.querySelectorAll("[data-as-peer]").forEach(sel => {
     const ch = all.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
     sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value)});
   });
   document.querySelectorAll("[data-ms-hide]").forEach(b => b.onclick = () => msgrApi({action: "hide", peers: [Number(b.dataset.msHide)], on: b.dataset.on === "1"}));
-  const picks = () => [...document.querySelectorAll("[data-ms-pick]:checked")].map(x => Number(x.dataset.msPick));
-  const upd = () => { const k = picks().length; $("ms-bulk").style.display = k ? "" : "none"; $("ms-bn").textContent = k; };
-  document.querySelectorAll("[data-ms-pick]").forEach(x => x.onchange = upd);
-  $("ms-all").onchange = () => { document.querySelectorAll("[data-ms-pick]").forEach(x => x.checked = $("ms-all").checked); upd(); };
-  $("ms-bassign").onclick = () => msgrApi({action: "assign_many", peers: picks(), staff_uid: Number($("ms-bwho").value)});
-  $("ms-bhide").onclick = () => msgrApi({action: "hide", peers: picks(), on: true});
-  $("ms-bshow").onclick = () => msgrApi({action: "hide", peers: picks(), on: false});
+  const picks = () => [...sel];  // «выбрать все» — весь список, в том числе ещё не показанные
+  const upd = () => { const k = sel.size; $("ms-bulk").style.display = k ? "" : "none"; $("ms-bn").textContent = k; };
+  document.querySelectorAll("[data-ms-pick]").forEach(x => x.onchange = () => { const p = Number(x.dataset.msPick); x.checked ? sel.add(p) : sel.delete(p); upd(); });
+  $("ms-all").onchange = () => { const on = $("ms-all").checked; sel.clear(); if (on) list.forEach(ch => sel.add(ch.peer));
+    document.querySelectorAll("[data-ms-pick]").forEach(x => x.checked = on); upd(); };
+  const bulk = body => { const P = picks(); window._msSel = null; msgrApi(Object.assign({peers: P}, body)); };
+  $("ms-bassign").onclick = () => bulk({action: "assign_many", staff_uid: Number($("ms-bwho").value)});
+  $("ms-bhide").onclick = () => bulk({action: "hide", on: true});
+  $("ms-bshow").onclick = () => bulk({action: "hide", on: false});
+  $("ms-all").checked = list.length > 0 && sel.size === list.length; upd();
 }
 
 /* --- 🔐 Активные сессии рабочего аккаунта --- */
