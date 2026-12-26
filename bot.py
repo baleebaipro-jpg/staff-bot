@@ -1849,7 +1849,8 @@ def _s3_buttons(sid: int):
     if not e.get("date_set") and not any(v[0] == "ok" for v in st.values()):
         return _date_buttons(sid, e)
     rows = []
-    if st["billz"][0] == "wait" and savdo.can_run(savdo.get(sid).get("plan") or {}):
+    import erp
+    if st["billz"][0] == "wait" and not erp.off() and savdo.can_run(savdo.get(sid).get("plan") or {}):
         rows.append([InlineKeyboardButton("1️⃣ ✅ BILLZ", callback_data=f"s3:b:{sid}")])
     if st["erp"][0] in ("wait", "fail"):
         rows.append([InlineKeyboardButton("2️⃣ ✅ RADI ERP", callback_data=f"s3:e:{sid}")])
