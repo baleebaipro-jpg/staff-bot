@@ -1293,6 +1293,8 @@ def api_shop_state(uid, data):
     if bad:
         return bad
     me = shop.staff_row(uid)
+    if me["role"] != "owner" and me.get("point_id"):  # доступ к одному магазину — только он, другие не видны
+        data = dict(data, point_id=me["point_id"])
     owner_view = me["role"] == "owner" or "settings" in me["perms"]
     source = "billz" if data.get("source") == "billz" and owner_view else "erp"
     args = (data.get("from") or None, data.get("to") or None)
@@ -1624,6 +1626,9 @@ def api_shop_clients(uid, data):
         ok, msg = ec.set_due(uid, int(data.get("sale_id") or 0), data.get("due") or "")
         return jsonify(ok=ok, msg=msg)
     if a == "report":
+        me_ = shop.staff_row(uid)
+        if me_["role"] != "owner" and me_.get("point_id"):
+            data = dict(data, point_id=me_["point_id"])
         return jsonify(ec.report(uid, data.get("kind") or "svod", data.get("from") or None, data.get("to") or None,
                                  data.get("point_id") or None))
     return jsonify(ok=False, msg="Неизвестное действие"), 400
@@ -9525,7 +9530,9 @@ function bindRecon() {
   $("rc-sync").onclick = () => { const d = shopDay || {from: todayISO(), to: todayISO()}; toast("Загружаю продажи из BILLZ…");
     api("/api/shop/settings", {action: "mirror_billz", from: d.from, to: d.to}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
 }
+const ptLocked = () => !!(shopS && shopS.me && shopS.me.point_id && shopS.me.role !== "owner");  // доступ только к своему магазину
 function pointChips(id) {
+  if (ptLocked()) return "";  // кнопок с магазинами нет — только свой
   const pts = shopS.points.filter(p => p.active);
   return `<div class="chips" id="${id}"><button data-pt="" class="${!shopPoint ? "on" : ""}">Все точки</button>${pts.map(p =>
     `<button data-pt="${p.id}" class="${+shopPoint === p.id ? "on" : ""}">${esc(p.title)}</button>`).join("")}</div>`;
@@ -10631,12 +10638,12 @@ function txBar() {
   const txt = d.from === t && d.to === t ? "Сегодня " + dmy(t) : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
   const uniq = f => [...new Set(shopS.sales.flatMap(f).filter(v => v && v !== "—"))].sort((a, b) => a.localeCompare(b));
   const opt = (id, lbl, vals, cur) => `<div><div class="f-lbl">${lbl}</div><select id="${id}"><option value="">Все</option>${vals.map(v => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div>`;
-  const pts = shopS.points.filter(p => p.active), n = txFN() + (shopPoint ? 1 : 0);
+  const pts = shopS.points.filter(p => p.active), n = txFN() + (shopPoint && !ptLocked() ? 1 : 0);
   return `<div class="card tx-bar"><input id="tx-q" placeholder="🔍 ID транзакции, клиент, продавец" value="${esc(shopQ)}">
       ${isDesk() ? `<button class="btn btn-soft" id="tx-date">📅 ${txt}</button>` : ""}
       <button class="btn btn-soft ${n || txFOpen ? "on" : ""}" id="tx-fb">⚙ Фильтры${n ? " · " + n : ""}</button></div>
     ${txFOpen ? `<div class="card tx-flt"><div class="tx-fg">
-      <div><div class="f-lbl">Магазин</div><select id="tf-pt"><option value="">Все</option>${pts.map(p => `<option value="${p.id}" ${+shopPoint === p.id ? "selected" : ""}>${esc(p.title)}</option>`).join("")}</select></div>
+      ${ptLocked() ? "" : `<div><div class="f-lbl">Магазин</div><select id="tf-pt"><option value="">Все</option>${pts.map(p => `<option value="${p.id}" ${+shopPoint === p.id ? "selected" : ""}>${esc(p.title)}</option>`).join("")}</select></div>`}
       ${opt("tf-pay", "Тип оплаты", uniq(x => (x.pays || []).map(p => p.title || "")), txF.pay)}
       <div><div class="f-lbl">Сумма чека</div><div class="two"><input id="tf-min" inputmode="numeric" placeholder="от" value="${txF.min !== "" ? sm(txF.min) : ""}"><input id="tf-max" inputmode="numeric" placeholder="до" value="${txF.max !== "" ? sm(txF.max) : ""}"></div></div>
       <div></div>
@@ -10654,7 +10661,7 @@ function bindTxBar(list) {
     txF = {pay: $("tf-pay").value, seller: $("tf-sel").value, cashier: $("tf-cas").value, min: n($("tf-min").value), max: n($("tf-max").value)};
     if (txF.min !== "" && txF.max !== "" && txF.min > txF.max) return toast("Сумма «от» больше, чем «до»");
     txFOpen = false;
-    if (String($("tf-pt").value) !== String(shopPoint || "")) { setPoint($("tf-pt").value); loadShop(); } else shopList();
+    if ($("tf-pt") && String($("tf-pt").value) !== String(shopPoint || "")) { setPoint($("tf-pt").value); loadShop(); } else shopList();
   };
   $("tf-reset").onclick = () => { txF = {pay: "", min: "", max: "", seller: "", cashier: ""}; txFOpen = false;
     if (shopPoint) { setPoint(""); loadShop(); } else shopList(); };
