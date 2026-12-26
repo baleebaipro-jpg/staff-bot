@@ -380,6 +380,8 @@ def plan(text: str, poster: int = 0) -> dict:
     p = parse(text)
     p["text"] = text
     p["problems"] = list(p["problems"])
+    if erp.off():  # связь с BILLZ отключена — только разбор, в BILLZ не ищем (R-Kassa пробивает сама)
+        return p
     try:
         s = _match_seller(p["seller"], poster) if p["seller"] else None
         p["seller_id"], p["seller_name"] = (s["id"], s["name"]) if s else ("", "")

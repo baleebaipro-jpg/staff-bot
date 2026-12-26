@@ -144,6 +144,8 @@ CLIENT_ACCESS = "erp"  # вход в XUPING Bonus — номер есть в RAD
 CLIENT_BILLZ = False   # бот клиентов не ходит в BILLZ (всё из RADI ERP); True — как было раньше
 BILLZ_SYNC = False     # фоновая связь с BILLZ выключена (в BILLZ больше не пробивают): проверка продаж каждые 30 с,
                        # копия продаж BILLZ в ERP, ежедневная копия клиентов BILLZ, авто-загрузка истории. True — как раньше
+BILLZ_OFF = True       # с 26.12.2026 связь с BILLZ отключена полностью: работаем только с R-Kassa (RADI ERP).
+                       # Всё, что уже скачано из BILLZ (клиенты, история, долги, каталог), остаётся. False — как раньше
 # «🥈 Стать Silver» — клиентам Bronza в мини-приложении и в боте: ссылка на бот подписки (пусто — блока нет)
 SILVER_UPGRADE_URL = "https://t.me/xupinguzbekistan_bot"
 SILVER_UPGRADE_SOON = True  # True — кнопка видна, но не работает: «Tez orada ⏳» (False — ведёт в бот подписки)

@@ -1834,7 +1834,9 @@ def daily() -> None:
         logging.exception("XUPING: авто Silver раз в день")
     try:
         import billz_import
-        billz_import.debt_sync_tick()  # погашения долгов, сделанные в BILLZ → в ERP (раз в 30 мин, в фоне)
+        import erp as _erp
+        if not _erp.off():  # связь с BILLZ отключена — не ходим
+            billz_import.debt_sync_tick()  # погашения долгов, сделанные в BILLZ → в ERP (раз в 30 мин, в фоне)
     except Exception:  # noqa: BLE001
         logging.exception("ERP: погашения из BILLZ")
     try:
@@ -1861,7 +1863,9 @@ def daily() -> None:
         logging.exception("ERP: статусы клиентов")
     try:
         import catalog
-        catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары
+        import erp as _erp
+        if not _erp.off():
+            catalog.sync_due()  # каталог BILLZ: докачать после перезапуска / раз в час — изменённые товары
     except Exception:  # noqa: BLE001
         import logging
         logging.exception("Каталог BILLZ")
