@@ -126,6 +126,7 @@ def cfg() -> dict:
         "copy": dict(c["copy"]) if isinstance(c.get("copy"), dict) else {},
         "on": {str(k): bool(v) for k, v in (c.get("on") or {}).items() if k in SECTIONS},
         "sale_date": c.get("sale_date") if c.get("sale_date") in SALE_DATE_MODES else "confirm",
+        "copy_routes": [dict(r) for r in (c.get("copy_routes") or []) if isinstance(r, dict) and r.get("id")],
     }
 
 
@@ -358,6 +359,102 @@ def sales_on() -> bool:
     return section_on("sales")
 
 
+# ---------- копии раздела «Пересылка без записи» (дубликаты со своими «откуда» и группами) ----------
+# Каждая копия: {id, title, on, source: {chat_id, thread_id, title}, dests: [как у раздела 2]}.
+
+def copy_routes() -> list:
+    return [dict(r, dests=[dict(d) for d in (r.get("dests") or [])]) for r in cfg()["copy_routes"]]
+
+
+def _save_routes(routes: list) -> None:
+    c = cfg()
+    c["copy_routes"] = routes
+    _save(c)
+
+
+def _route(routes: list, rid) -> dict:
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):
+        raise ValueError("Копия не найдена.")
+    for r in routes:
+        if r["id"] == rid:
+            return r
+    raise ValueError("Копия не найдена.")
+
+
+def route_duplicate() -> tuple:
+    """Копия раздела 2 со всеми его настройками: откуда и группы берём как есть, дальше меняете в панели."""
+    routes = copy_routes()
+    rid = max([r["id"] for r in routes] + [0]) + 1
+    chat, thread, title = copy_source()
+    n = len(routes) + 1
+    routes.append({"id": rid, "title": f"Пересылка без записи · копия {n}", "on": True,
+                   "source": {"chat_id": chat, "thread_id": thread, "title": title},
+                   "dests": [dict(d) for d in copy_dests()]})
+    _save_routes(routes)
+    return rid, f"Копия {n} создана: настройки раздела 2 скопированы"
+
+
+def route_set_on(rid, on: bool) -> None:
+    routes = copy_routes()
+    _route(routes, rid)["on"] = bool(on)
+    _save_routes(routes)
+
+
+def route_set_source(rid, chat_id, thread_id) -> str:
+    chat, thread = parse_place(chat_id, thread_id)
+    title = check_place(chat, thread)
+    routes = copy_routes()
+    _route(routes, rid)["source"] = {"chat_id": chat, "thread_id": thread, "title": title}
+    _save_routes(routes)
+    return title
+
+
+def route_add_dest(rid, chat_id, thread_id, delay=0) -> str:
+    chat, thread = parse_place(chat_id, thread_id)
+    try:
+        sec = int(delay or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Задержка — число секунд.")
+    if not 0 <= sec <= MAX_DELAY:
+        raise ValueError(f"Задержка от 0 до {MAX_DELAY} секунд.")
+    title = check_place(chat, thread)
+    routes = copy_routes()
+    r = _route(routes, rid)
+    r["dests"] = [d for d in r["dests"] if not (d["chat_id"] == chat and d.get("thread_id") == thread)]
+    r["dests"].append({"chat_id": chat, "thread_id": thread, "title": title, "delay": sec})
+    _save_routes(routes)
+    return title
+
+
+def route_del_dest(rid, chat_id, thread_id) -> None:
+    chat, thread = parse_place(chat_id, thread_id)
+    routes = copy_routes()
+    r = _route(routes, rid)
+    r["dests"] = [d for d in r["dests"] if not (d["chat_id"] == chat and d.get("thread_id") == thread)]
+    _save_routes(routes)
+
+
+def route_delete(rid) -> None:
+    routes = copy_routes()
+    _route(routes, rid)
+    _save_routes([r for r in routes if r["id"] != int(rid)])
+
+
+def copy_matches(msg) -> list:
+    """Разделы «без записи», которые принимают это сообщение: [(название, группы)] — раздел 2 и включённые копии."""
+    out = []
+    if copy_on() and _is_copy_source(msg):
+        out.append(("", copy_dests()))
+    for r in copy_routes():
+        s = r.get("source") or {}
+        if r.get("on") and s.get("chat_id") and int(s["chat_id"]) == msg.chat_id \
+                and (not s.get("thread_id") or msg.message_thread_id == s["thread_id"]):
+            out.append((r["title"], r["dests"]))
+    return out
+
+
 def _known_ids() -> dict:
     out = {}
     for name in TARGETS:
@@ -572,6 +669,16 @@ def panel_state() -> dict:
         })
     copies = [{"chat_id": str(d["chat_id"]), "thread_id": d.get("thread_id"), "delay": int(d.get("delay") or 0),
                "label": _place_label(d["chat_id"], d.get("thread_id"), d.get("title"))} for d in copy_dests()]
+    routes = []
+    for r in copy_routes():
+        s = r.get("source") or {}
+        routes.append({
+            "id": r["id"], "title": r["title"], "on": bool(r.get("on")),
+            "source": _place_label(s.get("chat_id"), s.get("thread_id"), s.get("title")) if s.get("chat_id") else "не выбрано",
+            "source_chat": str(s.get("chat_id") or ""), "source_thread": s.get("thread_id") or "",
+            "dests": [{"chat_id": str(d["chat_id"]), "thread_id": d.get("thread_id"), "delay": int(d.get("delay") or 0),
+                       "label": _place_label(d["chat_id"], d.get("thread_id"), d.get("title"))} for d in r["dests"]],
+        })
     sales_chat = st.get("chat")
     erp_chat = et.get("chat")
     return {
@@ -586,6 +693,7 @@ def panel_state() -> dict:
         },
         "targets": targets,
         "copy_dests": copies,
+        "copy_routes": routes,
         "seen": seen_list(),
     }
 
@@ -771,10 +879,15 @@ async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         note_seen(msg)
     except Exception:
         logging.exception("Не удалось запомнить место сообщения")
-    if _is_copy_source(msg):
+    if _is_copy_source(msg) or any(r.get("on") for r in copy_routes() if _route_hits(r, msg)):
         await _collect_copy(msg, context)
     elif msg.photo or msg.video:
         await collect(update, context)
+
+
+def _route_hits(r: dict, msg) -> bool:
+    s = r.get("source") or {}
+    return bool(s.get("chat_id")) and int(s["chat_id"]) == msg.chat_id and (not s.get("thread_id") or msg.message_thread_id == s["thread_id"])
 
 
 async def _collect_copy(msg, context):
@@ -810,10 +923,15 @@ async def _deliver_copy(dest, label, ids, first, context) -> bool:
 
 
 async def _copy(ids, first, context):
-    if not copy_on():
-        return
+    seen, dests = set(), []
+    for _, group in copy_matches(first):
+        for d in group:
+            k = (str(d["chat_id"]), d.get("thread_id"))
+            if k not in seen:
+                seen.add(k)
+                dests.append(d)
     ok = False
-    for dest in copy_dests():
+    for dest in dests:
         label = dest.get("title") or "copy"
         delay = int(dest.get("delay") or 0)
         if delay:

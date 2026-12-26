@@ -612,6 +612,24 @@ def api_relay(uid, data):
         elif act == "copy_del":
             relay.copy_del(data.get("chat_id"), data.get("thread_id"))
             msg = "Убрано из списка"
+        elif act == "route_dup":
+            rid, msg = relay.route_duplicate()
+            return jsonify(ok=True, msg=msg, open=f"r{rid}", **relay.panel_state())
+        elif act == "route_on":
+            relay.route_set_on(data.get("id"), bool(data.get("on")))
+            msg = "Копия включена ✅" if data.get("on") else "Копия выключена — по ней ничего не пересылается"
+        elif act == "route_source":
+            title = relay.route_set_source(data.get("id"), data.get("chat_id"), data.get("thread_id"))
+            msg = f"Откуда: {title} ✅"
+        elif act == "route_dest_add":
+            title = relay.route_add_dest(data.get("id"), data.get("chat_id"), data.get("thread_id"), data.get("delay"))
+            msg = f"Добавлено: {title} ✅"
+        elif act == "route_dest_del":
+            relay.route_del_dest(data.get("id"), data.get("chat_id"), data.get("thread_id"))
+            msg = "Убрано из списка"
+        elif act == "route_del":
+            relay.route_delete(data.get("id"))
+            msg = "Копия удалена"
         elif act == "seen":
             title = relay.seen_do(data.get("key"), data.get("do"))
             msg = f"Готово: {title} ✅"
@@ -5811,14 +5829,26 @@ function renderRelay(r, msg) {
     {k: "catalog", t: "4. Каталог", on: S.catalog?.on, sum: "Ценовые альбомы → мини-приложение клиентов"},
   ];
   let body;
+  // карточка раздела с «⋮»: в меню — «Дублировать» (пока только для раздела 2)
+  const secCard = c => `<div class="card" style="margin:10px 0 0;padding:14px 16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <b data-open="${c.k}" style="font-size:15px;flex:1;min-width:0;cursor:pointer">${c.t}</b>
+        <span class="hint" style="font-size:12px">${c.on ? "✅ Вкл" : "⏸ Выкл"}</span>
+        <button class="btn btn-soft" data-more="${c.k}" style="padding:2px 10px" aria-label="Меню">⋮</button></div>
+      <div class="hint" data-open="${c.k}" style="font-size:12px;margin-top:6px;cursor:pointer">${esc(c.sum)}</div>
+      <div id="rlm-${c.k}" class="hidden" style="margin-top:10px">${c.menu}</div></div>`;
+  const dupMenu = `<button class="btn btn-main" data-dup="1">Дублировать</button>`;
+  const noDup = `<div class="hint" style="font-size:12px">Дублировать пока можно только раздел 2 «Пересылка без записи».</div>`;
+  const cards = secs.map(c => { c.menu = c.k === "copy" ? dupMenu : noDup; return c; });
+  const routeCards = (r.copy_routes || []).map((x, i) => secCard({k: "r" + x.id, t: `2.${i + 1} · ${esc(x.title)}`, on: x.on,
+    sum: "Откуда: " + x.source + " · групп: " + x.dests.length,
+    menu: `<button class="btn btn-soft" data-rdelete="${x.id}">Удалить копию</button>`})).join("");
   if (!rlSec) {
-    body = secs.map(c => `<button class="card" data-open="${c.k}" style="display:block;width:100%;text-align:left;margin:10px 0 0;padding:14px 16px;cursor:pointer">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px">${c.t}</b><span class="hint" style="font-size:12px">${c.on ? "✅ Вкл" : "⏸ Выкл"}</span></div>
-        <div class="hint" style="font-size:12px;margin-top:6px">${esc(c.sum)}</div></button>`).join("") +
+    body = secCard(cards[0]) + secCard(cards[1]) + routeCards + secCard(cards[2]) + secCard(cards[3]) +
       `<div class="card" style="margin:10px 0 0"><b style="font-size:15px">Места, где бот уже видел сообщения</b><div style="margin-top:6px">${seenRows}</div></div>`;
   } else {
     const back = `<button class="btn btn-soft" data-back="1" style="margin:6px 0 2px">‹ Все разделы</button>`;
-    const cur = secs.find(c => c.k === rlSec) || secs[0];
+    const cur = secs.find(c => c.k === rlSec) || secs[0];  // для копий ниже свой заголовок
     let inner = "";
     if (rlSec === "priced") {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "priced", cur.on)}
@@ -5840,6 +5870,20 @@ function renderRelay(r, msg) {
         <div style="display:flex;gap:6px;margin-top:6px"><button class="btn ${S.sales?.date_mode === "confirm" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="confirm">День подтверждения</button><button class="btn ${S.sales?.date_mode === "command" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="command">День команды</button></div>
         <div class="hint" style="font-size:12px;margin-top:10px">Тема RADI ERP: <b>${esc(S.sales?.erp || "")}</b></div>
         ${pf("src-erp", "Изменить тему RADI ERP", "Сохранить", `data-src="erp"`)}</div>`;
+    } else if (rlSec[0] === "r" && (r.copy_routes || []).some(q => "r" + q.id === rlSec)) {
+      const x = (r.copy_routes || []).find(q => "r" + q.id === rlSec);
+      const n = (r.copy_routes || []).indexOf(x) + 1;
+      inner = `<div class="card" style="margin:6px 0 0">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px;min-width:0">2.${n} · ${esc(x.title)}</b>
+          <button class="btn ${x.on ? "btn-main" : "btn-soft"}" data-ron="${x.id}" data-on="${x.on ? 0 : 1}">${x.on ? "✅ Вкл" : "⏸ Выкл"}</button></div>
+        <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(x.source)}</b></div>
+        ${pf("src-r" + x.id, "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-rsrc="${x.id}"`)}
+        <div style="margin-top:12px">${x.dests.map(d => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
+          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(d.label)} · ${d.delay || 0} сек</span>
+          <button class="btn btn-soft" data-rdest="${x.id}|${esc(d.chat_id)}|${esc(d.thread_id || "")}">✕</button></div>`).join("") || `<div class="hint">Групп пока нет</div>`}</div>
+        ${pf("add-r" + x.id, "Добавить группу или тему (ID, тема, задержка сек)", "Добавить", `data-radd="${x.id}"`,
+          `<input id="radd-delay-${x.id}" type="number" min="0" max="3600" value="0" style="width:90px">`)}
+        <div style="margin-top:14px"><button class="btn btn-soft" data-rdelete="${x.id}">Удалить копию</button></div></div>`;
     } else {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "catalog", cur.on)}
         <div class="hint" style="font-size:12px;margin-top:8px">Ценовые альбомы из раздела 1 попадают в каталог Silver и Bronza. Альбом со словом Test — только руководителю.</div></div>`;
@@ -5857,6 +5901,13 @@ function renderRelay(r, msg) {
   const cadd = document.getElementById("copy-add-btn");
   if (cadd) cadd.onclick = () => relayAct({action: "copy_add", ...rlPlaceVal("copy-add"), delay: document.getElementById("copy-add-delay").value});
   box.querySelectorAll("[data-cdel]").forEach(b => b.onclick = () => { const [c, t] = b.dataset.cdel.split("|"); relayAct({action: "copy_del", chat_id: c, thread_id: t}); });
+  box.querySelectorAll("[data-more]").forEach(b => b.onclick = () => { const m = document.getElementById("rlm-" + b.dataset.more); if (m) m.classList.toggle("hidden"); });
+  box.querySelectorAll("[data-dup]").forEach(b => b.onclick = () => relayAct({action: "route_dup"}));
+  box.querySelectorAll("[data-ron]").forEach(b => b.onclick = () => relayAct({action: "route_on", id: b.dataset.ron, on: b.dataset.on === "1"}));
+  box.querySelectorAll("[data-rsrc]").forEach(b => b.onclick = () => relayAct({action: "route_source", id: b.dataset.rsrc, ...rlPlaceVal("src-r" + b.dataset.rsrc)}));
+  box.querySelectorAll("[data-radd]").forEach(b => b.onclick = () => relayAct({action: "route_dest_add", id: b.dataset.radd, ...rlPlaceVal("add-r" + b.dataset.radd), delay: document.getElementById("radd-delay-" + b.dataset.radd).value}));
+  box.querySelectorAll("[data-rdest]").forEach(b => b.onclick = () => { const [i, c, t] = b.dataset.rdest.split("|"); relayAct({action: "route_dest_del", id: i, chat_id: c, thread_id: t}); });
+  box.querySelectorAll("[data-rdelete]").forEach(b => b.onclick = () => tg.showConfirm("Удалить копию?", ok => { if (ok) { rlSec = null; relayAct({action: "route_del", id: b.dataset.rdelete}); } }));
   box.querySelectorAll("[data-seen]").forEach(s => s.onchange = () => { if (s.value) relayAct({action: "seen", key: s.dataset.seen, do: s.value}); });
   box.querySelectorAll("[data-chat]").forEach(b => b.onclick = () => relayAct({action: "chat", chat_id: b.dataset.chat, on: b.dataset.on === "1"}));
   box.querySelectorAll("[data-save-delay]").forEach(b => b.onclick = () => {
@@ -5871,7 +5922,7 @@ function renderRelay(r, msg) {
   if (msg) toast(msg);
 }
 async function relayAct(body) {
-  try { const r = await api("/api/relay", body); renderRelay(r, r.msg); }
+  try { const r = await api("/api/relay", body); if (r.open) rlSec = r.open; renderRelay(r, r.msg); }
   catch (e) { toast(e.message); loadRelay(); }
 }
 
