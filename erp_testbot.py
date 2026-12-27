@@ -1058,6 +1058,7 @@ html.xp .dcard .ic,html.xp .debt .ic{background:linear-gradient(150deg,#fca5a5,#
 html.xp .dcard .cap,html.xp .dcard .num,html.xp .debt .num,html.xp .da b{color:#f87171}html.xp .dcard .num small{color:var(--sub)}
 html.xp .dcard .mini,html.xp .dcard .more{color:var(--ink)}
 html.xp .icard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .icard .mini{color:var(--sub)}
+html.xp .bcard:before,html.xp .bcard:after{display:none}html.xp .bcard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .bcard .mini{color:var(--sub)}
 html.xp .frzc{background:var(--glass);border:1px solid rgba(96,165,250,.45);box-shadow:var(--shadow)}
 html.xp .frzc .ic{background:linear-gradient(150deg,#bfdbfe,#3b82f6 55%,#1e3a8a)}html.xp .frzc .cap{color:#93c5fd}html.xp .frzc .mini{color:var(--sub)}
 html.xp .debt{border-color:rgba(248,113,113,.45)}html.xp .dt b{color:var(--ink)}html.xp .dl,html.xp .dr{border-color:var(--line)}
@@ -1338,10 +1339,18 @@ function xTier(t) {
    ${box("gold", "🥇", "Gold", ["✨ " + xt(9)], k === "gold")}
    <div class="e" style="padding:6px 10px 20px">${xt(15)}</div>`;
 }
-function xBuy(t) {
-  return `${D.inst.length ? `<div class="card bonus icard tap" data-v="inst" style="margin-top:6px"><div class="ic">📄</div><div class="cap">${t.inst}</div>
-     <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
-     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
+function xBuy(t) {  // «Xaridlar»: два раздела — Bo'lib to'lash и Xaridlar, нажатие — внутрь, как сейчас
+  const ia = D.inst.reduce((a, x) => a + x.a, 0);
+  return `<div class="pg">${t.buys}</div>
+   <div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
+     <div class="num">${m(ia)} <small>${t.cur}</small></div>
+     <div class="mini">${D.inst.length ? D.inst.length + " " + pl(D.inst.length, t.contracts) : t.instH}</div><div class="more">${t.more}<span>›</span></div></div>
+   <div class="card bonus bcard tap" data-v="buys"><div class="ic">${I.bag}</div><div class="cap">${t.buys}</div>
+     <div class="num">${m(D.total)} <small>${t.cur}</small></div>
+     <div class="mini">${D.count} ${t.n} · ${t.month}: ${m(D.month)}</div><div class="more">${t.more}<span>›</span></div></div>`;
+}
+function renderBuys(t) {
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.buys}</div>
    <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
     <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
    ${buyList(t)}`;
@@ -1491,8 +1500,9 @@ async function exClick(t, sid, xl) {
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "ct" ? renderCt(t) : view === "rc" ? renderRc(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "ct" ? renderCt(t) : view === "rc" ? renderRc(t) : view === "buys" ? renderBuys(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
+    A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
     A.querySelectorAll("[data-rc]").forEach(b => b.onclick = () => { const x = RC[+b.dataset.rc], v = document.createElement("div"); v.id = "rcv";
       v.innerHTML = `<img src="${esc(x.url)}" alt="">${x.note ? `<div>💬 ${esc(x.note)}</div>` : ""}<div>${t.rc_x}</div>`; v.onclick = () => v.remove(); document.body.appendChild(v); });
     A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
