@@ -3040,8 +3040,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .rec-ring { position: relative; width: min(72vw, 300px); aspect-ratio: 1; }
   .rec-ring svg { position: absolute; inset: -8px; width: calc(100% + 16px); height: calc(100% + 16px); transform: rotate(-90deg); }
   .rec-ring circle { fill: none; stroke: var(--ea, #a78bfa); stroke-width: 2.4; stroke-dasharray: 301.6; stroke-dashoffset: 301.6; stroke-linecap: round; }
-  .rec-ring video { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; transform: scaleX(-1); background: var(--es, #120f22);
-    border: 1px solid var(--line); }
+  .rec-ring video { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--es, #120f22); }
+  /* зеркало — на обёртке, а не на <video>: на части Android transform у самого видео даёт чёрный кадр */
+  .rec-m { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; transform: scaleX(-1); border: 1px solid var(--line); }
   .rec-ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 54px; pointer-events: none; }
   .rec-hint { color: var(--muted); font-size: 14px; text-align: center; min-height: 20px; }
   .rec-btn { width: min(80vw, 320px); }
@@ -4366,7 +4367,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 <div id="rec" class="hidden">
   <div class="rec-code"><span id="rec-say">Скажите вслух число</span><b id="rec-code">—</b></div>
   <div class="rec-ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" id="rec-prog"/></svg>
-    <video id="rec-v" playsinline muted autoplay></video><div class="rec-ph" id="rec-ph">📹</div></div>
+    <div class="rec-m" id="rec-m"><video id="rec-v" autoplay muted playsinline webkit-playsinline></video></div><div class="rec-ph" id="rec-ph">📹</div></div>
   <div class="rec-hint" id="rec-hint">Включаю камеру…</div>
   <button class="btn btn-main rec-btn" id="rec-btn" disabled>● Записать</button>
   <label class="btn btn-soft rec-btn hidden" id="rec-file"><span id="rec-file-t">📹 Открыть камеру</span><input type="file" accept="video/*" capture="user" hidden id="rec-input"></label>
@@ -11816,13 +11817,19 @@ const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainCon
 /* Видео-подтверждение прихода прямо в кабинете: камера на экране, человек говорит вслух число */
 const REC_MAX = 8;
 let recStream = null, recRec = null, recTimer = null, recMax = REC_MAX, recOnSend = null;
+/* Камера не выключается между записями и закрытием окна: иначе Telegram заново спрашивает разрешение.
+   Поток гасим только при уходе со страницы или если кадров нет. */
 function recStop() {
   clearInterval(recTimer);
   if (recRec && recRec.state !== "inactive") { recRec.onstop = null; recRec.stop(); }
-  if (recStream) recStream.getTracks().forEach(t => t.stop());
-  recStream = recRec = null;
+  recRec = null;
 }
-function recClose() { recStop(); $("rec").classList.add("hidden"); $("rec-v").srcObject = null; }
+function recCamGone() {
+  if (recStream) recStream.getTracks().forEach(t => t.stop());
+  recStream = null;
+}
+function recClose() { recStop(); $("rec").classList.add("hidden"); }
+window.addEventListener("pagehide", recCamGone);
 async function recSend(blob, dur) {
   $("rec-hint").textContent = sx("rec_send"); $("rec-btn").disabled = true;
   const url = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(blob); });
@@ -11836,13 +11843,24 @@ async function recSend(blob, dur) {
   } catch (e) { $("rec-hint").textContent = e.message; $("rec-btn").disabled = false; }
 }
 async function recCamera() {
-  if (recStream) return true;
-  try {
-    recStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user", width: {ideal: 480}, height: {ideal: 480}},
-                                                           audio: RAW_AUDIO});
-  } catch (e) { return false; }
-  $("rec-v").srcObject = recStream; $("rec-ph").classList.add("hidden");
-  return true;
+  if (!(recStream && recStream.getVideoTracks().some(t => t.readyState === "live"))) {
+    try {
+      recStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user", width: {ideal: 480}, height: {ideal: 480}},
+                                                             audio: RAW_AUDIO});
+    } catch (e) { recStream = null; return false; }
+  }
+  const v = $("rec-v");
+  v.muted = true; v.setAttribute("playsinline", ""); v.srcObject = recStream;
+  try { await v.play(); } catch (e) {}  // без play() на Android превью чёрное
+  // проверяем, что кадры реально идут: 2,5 с, каждые 200 мс
+  const t0 = Date.now();
+  while (Date.now() - t0 < 2500) {
+    if (v.videoWidth > 0 && v.readyState >= 2) { $("rec-ph").classList.add("hidden"); return true; }
+    await new Promise(ok => setTimeout(ok, 200));
+    try { await v.play(); } catch (e) {}
+  }
+  recCamGone();  // кадров нет — системная камера телефона
+  return false;
 }
 async function openRecorder(r) {
   const minSec = r.min_sec || 3;
@@ -11874,14 +11892,13 @@ async function openRecorder(r) {
       if ((Date.now() - recRec.t0) / 1000 < minSec) return toast(sx("rec_short", {s: minSec}));
       return recRec.stop();
     }
-    const type = ["video/mp4", "video/webm;codecs=vp8,opus", "video/webm"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    const type = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
     const chunks = [];
     recRec = new MediaRecorder(recStream, Object.assign({videoBitsPerSecond: 700000, audioBitsPerSecond: 128000}, type ? {mimeType: type} : {}));
     recRec.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
     recRec.onstop = () => {
       clearInterval(recTimer);
       const dur = (Date.now() - recRec.t0) / 1000, mime = (recRec.mimeType || type || "video/webm").split(";")[0];
-      if (recStream) recStream.getTracks().forEach(t => t.stop()); recStream = null;
       recSend(new Blob(chunks, {type: mime}), dur);
     };
     recRec.t0 = Date.now(); recRec.start(250);
