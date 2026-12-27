@@ -972,6 +972,27 @@ html.xp .tier.t-gold{background:linear-gradient(90deg,#fff0a8,#e0a21c);color:#1a
 html.xp .seg{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:3px}
 html.xp .seg button{color:#f5f3ff;font-weight:600;border-radius:10px}
 html.xp .seg button.on{background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;box-shadow:0 4px 14px rgba(124,58,237,.4)}
+html.xp .w{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+html.xp .xnav{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;padding:8px 8px calc(8px + env(safe-area-inset-bottom));
+ background:rgba(10,8,20,.92);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-top:1px solid var(--line)}
+html.xp .xnav button{flex:1;border:0;background:none;color:var(--sub);display:flex;flex-direction:column;align-items:center;gap:3px;font:inherit;font-size:11.5px;font-weight:600;padding:4px 0;cursor:pointer}
+html.xp .xnav i{height:26px;display:grid;place-items:center}html.xp .xnav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+html.xp .xnav .xe{font-size:21px;line-height:1;filter:grayscale(.5);opacity:.75}
+html.xp .xnav button.on{color:#c4b5fd}html.xp .xnav button.on svg{filter:drop-shadow(0 0 6px rgba(167,139,250,.8))}html.xp .xnav button.on .xe{filter:none;opacity:1}
+html.xp .tier[data-goxt]{cursor:pointer}
+html.xp .xhero{position:relative;text-align:center;padding:26px 16px 22px;margin:4px 0 14px;border-radius:24px;border:1px solid var(--line);background:linear-gradient(160deg,#1a1530,#0d0a1a);box-shadow:var(--shadow)}
+html.xp .xhero.t-silver{border-color:rgba(226,232,240,.55);box-shadow:0 0 34px rgba(226,232,240,.12),var(--shadow)}
+html.xp .xhero.t-gold{border-color:rgba(234,179,8,.6);box-shadow:0 0 34px rgba(234,179,8,.16),var(--shadow)}
+html.xp .xhero.t-bronza{border-color:rgba(240,178,122,.5)}
+html.xp .xhe{font-size:62px;line-height:1.1}html.xp .xhn{font-size:28px;font-weight:800;margin-top:4px}html.xp .xhs{color:var(--sub);font-size:14px;margin:2px 0 10px}
+html.xp .xhero .xcb{display:inline-block}
+html.xp .xtier{margin-bottom:10px}html.xp .xtier.cur{border:1.5px solid rgba(196,181,253,.7);box-shadow:0 0 26px rgba(139,92,246,.22),var(--shadow)}
+html.xp .xth{display:flex;justify-content:space-between;align-items:center;font-size:17px;margin-bottom:6px}
+html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99px;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff}
+html.xp .xtp{font-size:14px;padding:4px 0;color:#ddd6fe}
+html.xp .xlock{text-align:center;padding:40px 20px;margin-top:10px}html.xp .xle{font-size:58px;margin-bottom:10px}html.xp .xlock b{font-size:20px}
+html.xp .xls{display:inline-block;margin:10px 0;padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-weight:700;font-size:14px}
+html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
 /* «Стать Silver» — как в XUPING Bonus */
 html.xp .su{position:relative;overflow:hidden;margin-bottom:12px;padding:16px;border-radius:22px;border:1px solid rgba(226,232,240,.55);color:#fff;
  background:radial-gradient(120% 90% at 100% 0%,rgba(226,232,240,.28),transparent 55%),linear-gradient(140deg,#2a2d3a 0%,#4b5163 45%,#1c1e28 100%);
@@ -1037,6 +1058,7 @@ html.xp .dcard .ic,html.xp .debt .ic{background:linear-gradient(150deg,#fca5a5,#
 html.xp .dcard .cap,html.xp .dcard .num,html.xp .debt .num,html.xp .da b{color:#f87171}html.xp .dcard .num small{color:var(--sub)}
 html.xp .dcard .mini,html.xp .dcard .more{color:var(--ink)}
 html.xp .icard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .icard .mini{color:var(--sub)}
+html.xp .bcard:before,html.xp .bcard:after{display:none}html.xp .bcard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .bcard .mini{color:var(--sub)}
 html.xp .frzc{background:var(--glass);border:1px solid rgba(96,165,250,.45);box-shadow:var(--shadow)}
 html.xp .frzc .ic{background:linear-gradient(150deg,#bfdbfe,#3b82f6 55%,#1e3a8a)}html.xp .frzc .cap{color:#93c5fd}html.xp .frzc .mini{color:var(--sub)}
 html.xp .debt{border-color:rgba(248,113,113,.45)}html.xp .dt b{color:var(--ink)}html.xp .dl,html.xp .dr{border-color:var(--line)}
@@ -1231,7 +1253,7 @@ function toast(m) { const d = document.createElement("div"); d.className = "toas
 function xpExtra(t) {
   return (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
     // RADI Invest: раздел «Инвестиции» — только клиентам, кому руководитель включил (экран инвестиций в основном кабинете)
-    + (D.invest ? `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>` : "")
+    + (D.invest && !XP ? `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>` : "")
     + `<div class="card lnk" data-v="rc"><div class="fi">🧾</div><div style="min-width:0"><b>${t.rc}</b><span>${D.receipts ? D.receipts + " " + t.rc_n : t.rc_s}</span></div><div class="ar">›</div></div>`;
 }
 function xpNews(t) {
@@ -1275,6 +1297,85 @@ function chNoBuy(r) {
   if (m) m.onclick = () => { close(); open(r.mgr.url); };
 }
 // XUPING Bonus: вместо слайдов — «Стать Silver» (только Bronza), как в старом кабинете
+// XUPING Hamyon: 4 вкладки внизу — Asosiy · статус (Silver / Bronza / Gold) · Investitsiya · Profil
+let xtab = "home";
+const XT = {uz: ["Asosiy", "Investitsiya", "Profil", "Sizning statusingiz", "Imkoniyatlar", "Bonus ballar har xariddan", "Katalog — Bronza bo'limi",
+  "Katalog — Silver bo'limi", "Yopiq kanal", "Barcha Silver imkoniyatlari", "Tez orada ochiladi", "Bo'lim ochilganda sizga xabar beramiz", "Ochish", "Til", "Telefon",
+  "Statusni obuna orqali olasiz", "Chiqish — botdagi «🚪 Chiqish» tugmasi"],
+  ru: ["Главная", "Инвестиции", "Профиль", "Ваш статус", "Возможности", "Бонусы с каждой покупки", "Каталог — раздел Bronza",
+  "Каталог — раздел Silver", "Закрытый канал", "Все возможности Silver", "Скоро откроется", "Когда раздел откроется, мы вам сообщим", "Открыть", "Язык", "Телефон",
+  "Статус даётся по подписке", "Выйти — кнопка «🚪 Выход» в боте"],
+  en: ["Home", "Invest", "Profile", "Your status", "Benefits", "Bonus points on every purchase", "Catalog — Bronza section",
+  "Catalog — Silver section", "Private channel", "All Silver benefits", "Opening soon", "We will let you know when it opens", "Open", "Language", "Phone",
+  "Status comes with a subscription", "Log out — the «🚪 Log out» button in the bot"]};
+const xt = i => (XT[lang] || XT.uz)[i];
+const XNI = {home: `<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>`,
+  buy: `<svg viewBox="0 0 24 24"><path d="M5 8h14l-1.2 11.2a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>`,
+  inv: `<svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>`,
+  prof: `<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>`};
+function xNav(t) {
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"};
+  const it = (k, ic, tx) => `<button data-xt="${k}" class="${xtab === k ? "on" : ""}"><i>${ic}</i><span>${esc(tx)}</span></button>`;
+  return `<nav class="xnav">${it("home", XNI.home, xt(0))}${it("tier", `<b class="xe">${tr.emoji}</b>`, tr.title)}${it("buy", XNI.buy, t.buys)}${it("prof", XNI.prof, xt(2))}</nav>`;
+}
+function bindNav() {
+  document.querySelectorAll("[data-xt]").forEach(b => b.onclick = () => { if (b.dataset.xt === xtab) return; haptic(); xtab = b.dataset.xt; render(); window.scrollTo(0, 0); });
+  document.querySelectorAll("[data-goxt]").forEach(b => b.onclick = e => { e.stopPropagation(); haptic(); xtab = b.dataset.goxt; render(); window.scrollTo(0, 0); });
+}
+function xTier(t) {
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, s = t.su, k = tr.key;
+  const box = (key, em, name, perks, cur) => `<div class="card xtier ${cur ? "cur" : ""} t-${key}"><div class="xth"><b>${em} ${name}</b>${cur ? `<span class="xtag">${{uz: "Sizda", ru: "У вас", en: "Yours"}[lang] || "Sizda"}</span>` : ""}</div>
+    ${perks.map(p => `<div class="xtp">${p}</div>`).join("")}</div>`;
+  const silverP = ["🏷 " + s[2], "👤 " + s[3], "🔒 " + s[4], "📢 " + xt(8), "📚 " + xt(7)];
+  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${xt(3)}</div>
+     ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
+   ${silverUp(t)}
+   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+     <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
+   ${D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : ""}
+   <div class="sec">${xt(4)}</div>
+   ${box("bronza", "🥉", "Bronza", ["🎁 " + xt(5), "📚 " + xt(6)], k === "bronza")}
+   ${box("silver", "🥈", "Silver", silverP, k === "silver")}
+   ${box("gold", "🥇", "Gold", ["✨ " + xt(9)], k === "gold")}
+   <div class="e" style="padding:6px 10px 20px">${xt(15)}</div>`;
+}
+function xBuy(t) {  // «Xaridlar»: статистика сразу, ниже — раздел «Bo'lib to'lash», ещё ниже — все покупки
+  const ia = D.inst.reduce((a, x) => a + x.a, 0);
+  return `<div class="pg">${t.buys}</div>
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   <div class="card lnk" data-v="inst"><div class="fi xin">💳</div><div style="min-width:0"><b>${t.inst}</b>
+     <span>${D.inst.length ? m(ia) + " " + t.cur + " · " + D.inst.length + " " + pl(D.inst.length, t.contracts) : t.instH}</span></div><div class="ar">›</div></div>
+   ${buyList(t)}`;
+}
+function renderBuys(t) {
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.buys}</div>
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   ${buyList(t)}`;
+}
+function xInv(t) {
+  if (D.invest) return `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>`;
+  return `<div class="card lnk xlk"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>🔒 ${xt(10)} ⏳</span></div></div>`;
+}
+function xProf(t) {
+  return `<div class="hdr"><div class="ava ${D.tier ? D.tier.key : ""}">${xpAva()}</div>
+    <div style="min-width:0"><div class="nm">${esc(D.name || "")}</div><div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div></div></div>
+   <div class="cap" style="margin:4px 4px 8px">🌐 ${xt(13)}</div>
+   <div class="seg xpl">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${{uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k]}${k.toUpperCase()}</button>`).join("")}</div>
+   ${xInv(t)}
+   <div class="e" style="padding:10px">${xt(16)}</div>`;
+}
+function bindTab(t) {
+  const A = document.getElementById("app");
+  A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
+  A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
+  const inv = document.getElementById("xp-inv"); if (inv) inv.onclick = () => location.href = "/?inv=1" + location.hash;
+  if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
+  A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
+  if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
+  if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
+}
 function silverUp(t) {
   if (!("upgrade" in D)) return "";
   const s = t.su;
@@ -1398,8 +1499,9 @@ async function exClick(t, sid, xl) {
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "ct" ? renderCt(t) : view === "rc" ? renderRc(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "ct" ? renderCt(t) : view === "rc" ? renderRc(t) : view === "buys" ? renderBuys(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
+    A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
     A.querySelectorAll("[data-rc]").forEach(b => b.onclick = () => { const x = RC[+b.dataset.rc], v = document.createElement("div"); v.id = "rcv";
       v.innerHTML = `<img src="${esc(x.url)}" alt="">${x.note ? `<div>💬 ${esc(x.note)}</div>` : ""}<div>${t.rc_x}</div>`; v.onclick = () => v.remove(); document.body.appendChild(v); });
     A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
@@ -1413,13 +1515,14 @@ function render() {
     return;
   }
   if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
+  if (XP && xtab !== "home") { A.innerHTML = `<div class="fade">${xtab === "tier" ? xTier(t) : xtab === "buy" ? xBuy(t) : xProf(t)}</div>${xNav(t)}`; bindNav(); bindTab(t); return; }
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
    <div class="hdr"><div class="ava ${XP && D.tier ? D.tier.key : ""}">${XP ? xpAva() : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
-    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
+    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}" ${XP ? 'data-goxt="tier"' : ""}>${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
-   ${XP ? silverUp(t) : slider(t)}
+   ${XP ? "" : slider(t)}
    ${XP ? xCard(t) : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="more">${t.more}<span>›</span></div></div>`}
@@ -1429,18 +1532,27 @@ function render() {
      <div class="num">${m(D.debt)} <small>${t.cur}</small></div>
      <div class="mini">${D.debts.length} ${pl(D.debts.length, t.dcount)}${D.debts.length ? " · " + t.nearest + " " + D.debts.map(x => x.due).sort((a, b) => a.split(".").reverse().join("").localeCompare(b.split(".").reverse().join("")))[0] : ""}</div>
      <div class="more">${t.more}<span>›</span></div></div>` : ""}
-   ${D.inst.length ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
+   ${D.inst.length && !XP ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
      <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
      <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
-   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+   ${D.manager && !XP ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
    ${XP ? xpExtra(t) : ""}
-   <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
+   ${XP ? "" : buyList(t)}
+   ${XP ? xpNews(t) : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>${XP ? xNav(t) : ""}`;
+  bindNav();
+  bindMain(t);
+}
+function buyList(t) {
+  return `<div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${XP ? (x.ret ? t.ret : t.xr) : x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
       <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
      <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
-   ${XP ? xpNews(t) : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>`;
+`;
+}
+function bindMain(t) {
+  const A = document.getElementById("app");
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
   const inv = document.getElementById("xp-inv"); if (inv) inv.onclick = () => location.href = "/?inv=1" + location.hash;
