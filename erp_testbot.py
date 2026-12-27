@@ -992,7 +992,14 @@ html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99
 html.xp .xtp{font-size:14px;padding:4px 0;color:#ddd6fe}
 html.xp .xlock{text-align:center;padding:40px 20px;margin-top:10px}html.xp .xle{font-size:58px;margin-bottom:10px}html.xp .xlock b{font-size:20px}
 html.xp .xls{display:inline-block;margin:10px 0;padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-weight:700;font-size:14px}
-html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
+html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xcmp{padding:6px 12px}html.xp .xcr{display:grid;grid-template-columns:1fr 52px 52px 52px;align-items:center;gap:4px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+html.xp .xcr:last-child{border-bottom:0}html.xp .xcr i{font-style:normal;text-align:center;font-weight:700;font-size:12.5px;color:#a7f3d0}html.xp .xcr i.no{color:var(--sub);opacity:.6}
+html.xp .xcr i.on,html.xp .xcr b.on{background:rgba(139,92,246,.18);border-radius:8px;padding:4px 0}html.xp .xchd b{text-align:center;font-size:11.5px;line-height:1.3;color:var(--sub)}html.xp .xchd b.on{color:#fff}
+html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
+html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
+html.xp .xfaq summary:after{content:"+";position:absolute;right:2px;top:10px;font-size:22px;color:#a78bfa;transition:.2s}html.xp .xfaq details[open] summary:after{transform:rotate(45deg)}
+html.xp .xfaq details div{padding:0 0 14px;color:#ddd6fe;font-size:14px;line-height:1.5}
+html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
 /* «Стать Silver» — как в XUPING Bonus */
 html.xp .su{position:relative;overflow:hidden;margin-bottom:12px;padding:16px;border-radius:22px;border:1px solid rgba(226,232,240,.55);color:#fff;
  background:radial-gradient(120% 90% at 100% 0%,rgba(226,232,240,.28),transparent 55%),linear-gradient(140deg,#2a2d3a 0%,#4b5163 45%,#1c1e28 100%);
@@ -1322,22 +1329,44 @@ function bindNav() {
   document.querySelectorAll("[data-xt]").forEach(b => b.onclick = () => { if (b.dataset.xt === xtab) return; haptic(); xtab = b.dataset.xt; render(); window.scrollTo(0, 0); });
   document.querySelectorAll("[data-goxt]").forEach(b => b.onclick = e => { e.stopPropagation(); haptic(); xtab = b.dataset.goxt; render(); window.scrollTo(0, 0); });
 }
+// Вкладка статуса — инфо-страница: статус клиента, сравнение уровней, вопросы и ответы, менеджер, кнопка
+const XL = {
+ uz: {your: "Sizning statusingiz", what: "Statuslar nima beradi?", faq: "Ko'p beriladigan savollar", lv: ["Bronza", "Silver", "Gold"],
+  rows: ["🎁 Bonus ballar har xariddan", "💰 Shaxsiy keshbek", "📚 Katalog", "📢 Yopiq kanal", "👤 Shaxsiy menejer", "🏷 Maxsus narxlar", "💎 Yangi kolleksiyalar birinchi"],
+  cat: ["Bronza", "Silver", "Silver"],
+  q: [["Status nima?", "Status — XUPING mijozi darajasi: Bronza, Silver yoki Gold. Daraja qancha yuqori bo'lsa, shuncha ko'p imkoniyat: maxsus narxlar, shaxsiy menejer, yopiq kanal."],
+   ["Silver qanday olinadi?", "Silver obuna orqali beriladi. «Silver bo'lish» tugmasini bosing — @xupinguzbekistan_bot obunani rasmiylashtiradi, status Hamyon'da o'zi yangilanadi."],
+   ["Obuna narxi qancha?", "[narx va muddat — rahbar yozadi]"],
+   ["Obuna tugasa nima bo'ladi?", "Status Bronza'ga qaytadi, yopiq kanal yopiladi. Bonus ballaringiz va xaridlaringiz saqlanib qoladi."],
+   ["Shaxsiy menejer nima qiladi?", "Tanlashda yordam beradi, buyurtmani rasmiylashtiradi, yangi kolleksiyalar haqida birinchi bo'lib xabar beradi."],
+   ["Bonus ballar va keshbek qanday ishlaydi?", "Har xariddan summaning bir qismi bonus ball bo'lib qaytadi (keshbek %). Ballarni keyingi xaridda ishlatish mumkin."]],
+  cur: "Sizda", mgrq: "Savol bormi? Menejeringizga yozing"},
+ ru: {your: "Ваш статус", what: "Что дают статусы?", faq: "Частые вопросы", lv: ["Bronza", "Silver", "Gold"],
+  rows: ["🎁 Бонусы с каждой покупки", "💰 Личный кэшбэк", "📚 Каталог", "📢 Закрытый канал", "👤 Личный менеджер", "🏷 Специальные цены", "💎 Новые коллекции первыми"],
+  cat: ["Bronza", "Silver", "Silver"],
+  q: [["Что такое статус?", "Статус — уровень клиента XUPING: Bronza, Silver или Gold. Чем выше уровень, тем больше возможностей: специальные цены, личный менеджер, закрытый канал."],
+   ["Как получить Silver?", "Silver даётся по подписке. Нажмите «Стать Silver» — @xupinguzbekistan_bot оформит подписку, статус в Hamyon обновится сам."],
+   ["Сколько стоит подписка?", "[цена и срок — напишет руководитель]"],
+   ["Что будет, когда подписка закончится?", "Статус вернётся в Bronza, закрытый канал закроется. Бонусы и покупки сохранятся."],
+   ["Что делает личный менеджер?", "Помогает с выбором, оформляет заказ, первым сообщает о новых коллекциях."],
+   ["Как работают бонусы и кэшбэк?", "С каждой покупки часть суммы возвращается бонусами (кэшбэк %). Бонусы можно потратить на следующую покупку."]],
+  cur: "У вас", mgrq: "Остались вопросы? Напишите менеджеру"}};
+XL.en = XL.ru;
 function xTier(t) {
-  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, s = t.su, k = tr.key;
-  const box = (key, em, name, perks, cur) => `<div class="card xtier ${cur ? "cur" : ""} t-${key}"><div class="xth"><b>${em} ${name}</b>${cur ? `<span class="xtag">${{uz: "Sizda", ru: "У вас", en: "Yours"}[lang] || "Sizda"}</span>` : ""}</div>
-    ${perks.map(p => `<div class="xtp">${p}</div>`).join("")}</div>`;
-  const silverP = ["🏷 " + s[2], "👤 " + s[3], "🔒 " + s[4], "📢 " + xt(8), "📚 " + xt(7)];
-  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${xt(3)}</div>
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, silver: 1, gold: 2}[k] || 0;
+  const has = [[1, 1, 1], [1, 1, 1], [1, 1, 1], [0, 1, 1], [0, 1, 1], [0, 1, 1], [0, 0, 1]];
+  const cell = (r, i) => r === 2 ? x.cat[i] : has[r][i] ? "✓" : "—";
+  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>
      ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
    ${silverUp(t)}
-   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+   <div class="sec">${x.what}</div>
+   <div class="card xcmp"><div class="xcr xchd"><span></span>${x.lv.map((l, i) => `<b class="${i === ki ? "on" : ""}">${["🥉", "🥈", "🥇"][i]}<br>${l}</b>`).join("")}</div>
+     ${x.rows.map((r, ri) => `<div class="xcr"><span>${r}</span>${[0, 1, 2].map(i => `<i class="${i === ki ? "on" : ""} ${cell(ri, i) === "—" ? "no" : ""}">${cell(ri, i)}</i>`).join("")}</div>`).join("")}</div>
+   <div class="sec">${x.faq}</div>
+   <div class="card xfaq">${x.q.map(([q, a]) => `<details><summary>${q}</summary><div>${a}</div></details>`).join("")}</div>
+   ${D.manager ? `<div class="cap" style="margin:16px 4px 8px">${x.mgrq}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
-   ${D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : ""}
-   <div class="sec">${xt(4)}</div>
-   ${box("bronza", "🥉", "Bronza", ["🎁 " + xt(5), "📚 " + xt(6)], k === "bronza")}
-   ${box("silver", "🥈", "Silver", silverP, k === "silver")}
-   ${box("gold", "🥇", "Gold", ["✨ " + xt(9)], k === "gold")}
-   <div class="e" style="padding:6px 10px 20px">${xt(15)}</div>`;
+   ${D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : ""}`;
 }
 function xBuy(t) {  // «Xaridlar»: статистика сразу, ниже — раздел «Bo'lib to'lash», ещё ниже — все покупки
   const ia = D.inst.reduce((a, x) => a + x.a, 0);
