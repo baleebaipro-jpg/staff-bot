@@ -992,7 +992,7 @@ html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99
 html.xp .xtp{font-size:14px;padding:4px 0;color:#ddd6fe}
 html.xp .xlock{text-align:center;padding:40px 20px;margin-top:10px}html.xp .xle{font-size:58px;margin-bottom:10px}html.xp .xlock b{font-size:20px}
 html.xp .xls{display:inline-block;margin:10px 0;padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-weight:700;font-size:14px}
-html.xp .xlk{opacity:.75;cursor:default}html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
+html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
 /* «Стать Silver» — как в XUPING Bonus */
 html.xp .su{position:relative;overflow:hidden;margin-bottom:12px;padding:16px;border-radius:22px;border:1px solid rgba(226,232,240,.55);color:#fff;
  background:radial-gradient(120% 90% at 100% 0%,rgba(226,232,240,.28),transparent 55%),linear-gradient(140deg,#2a2d3a 0%,#4b5163 45%,#1c1e28 100%);
@@ -1339,15 +1339,14 @@ function xTier(t) {
    ${box("gold", "🥇", "Gold", ["✨ " + xt(9)], k === "gold")}
    <div class="e" style="padding:6px 10px 20px">${xt(15)}</div>`;
 }
-function xBuy(t) {  // «Xaridlar»: два раздела — Bo'lib to'lash и Xaridlar, нажатие — внутрь, как сейчас
+function xBuy(t) {  // «Xaridlar»: статистика сразу, ниже — раздел «Bo'lib to'lash», ещё ниже — все покупки
   const ia = D.inst.reduce((a, x) => a + x.a, 0);
   return `<div class="pg">${t.buys}</div>
-   <div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
-     <div class="num">${m(ia)} <small>${t.cur}</small></div>
-     <div class="mini">${D.inst.length ? D.inst.length + " " + pl(D.inst.length, t.contracts) : t.instH}</div><div class="more">${t.more}<span>›</span></div></div>
-   <div class="card bonus bcard tap" data-v="buys"><div class="ic">${I.bag}</div><div class="cap">${t.buys}</div>
-     <div class="num">${m(D.total)} <small>${t.cur}</small></div>
-     <div class="mini">${D.count} ${t.n} · ${t.month}: ${m(D.month)}</div><div class="more">${t.more}<span>›</span></div></div>`;
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   <div class="card lnk" data-v="inst"><div class="fi xin">💳</div><div style="min-width:0"><b>${t.inst}</b>
+     <span>${D.inst.length ? m(ia) + " " + t.cur + " · " + D.inst.length + " " + pl(D.inst.length, t.contracts) : t.instH}</span></div><div class="ar">›</div></div>
+   ${buyList(t)}`;
 }
 function renderBuys(t) {
   return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.buys}</div>
