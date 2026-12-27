@@ -381,6 +381,7 @@ def plan(text: str, poster: int = 0) -> dict:
     p["text"] = text
     p["problems"] = list(p["problems"])
     if erp.off():  # связь с BILLZ отключена — только разбор, в BILLZ не ищем (R-Kassa пробивает сама)
+        p["bonus_add"] = round(p["total"] * BONUS_PCT / 100) if p.get("bonus") and p.get("total") else 0
         return p
     try:
         s = _match_seller(p["seller"], poster) if p["seller"] else None
@@ -421,6 +422,14 @@ def money(n) -> str:
 
 def preview(p: dict, poster_name: str = "") -> str:
     client = p.get("client_name") or "—"
+    import erp
+    if erp.off():  # BILLZ отключён — без строк про BILLZ (продавец / оплата / касса BILLZ)
+        return "\n".join([f"🧾 <b>Продажа из чата</b>{' · от ' + poster_name if poster_name else ''}",
+                          f"🙍 Клиент: {client} · {p.get('phone') or '❓'}",
+                          f"🎂 {p['birth'][8:10]}.{p['birth'][5:7]}.{p['birth'][:4]}" if p.get("birth") else "🎂 —",
+                          f"📄 Договор: {p.get('contract') or '—'}",
+                          f"💰 Сумма: <b>{money(p.get('total') or 0)}</b>"]
+                         + (["\n⚠️ " + "\n⚠️ ".join(p["problems"])] if p.get("problems") else []))
     lines = [f"🧾 <b>Продажа из чата</b>{' · от ' + poster_name if poster_name else ''}",
              f"👤 Продавец: {p.get('seller_name') or '❓ ' + (p['seller'] or '—')}"
              + (f" ↔ {p['seller_emp']} ✅" if p.get("seller_emp") else (" (без связки с сотрудником)" if p.get("seller_name") else "")),
