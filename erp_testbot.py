@@ -797,7 +797,7 @@ def me_data(uid: int, main: bool = False) -> dict:
     for e in res["dhist"]:
         e.pop("i", None)
         e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
-    if cl and main:  # статус Bronza / Silver / Gold — только XUPING (в RADI статусов пока нет)
+    if cl and main:  # статус Bronza / Plus / Silver — только XUPING (в RADI статусов пока нет)
         with core.db() as c:
             tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
         res["tier"] = erp_clients.tier_info(tk)
@@ -805,7 +805,7 @@ def me_data(uid: int, main: bool = False) -> dict:
             soon = bool(getattr(config, "SILVER_UPGRADE_SOON", False)) and not erp_clients.silver_offer(cid)  # выключатель в карточке
             res["upgrade"] = "" if soon else config.SILVER_UPGRADE_URL
             res["upgrade_soon"] = soon
-        if tk == "bronza" and getattr(config, "SILVER_UPGRADE_URL", ""):  # вкладка статуса: «🚀 Statusni oshirish» под таблицей — всегда работает
+        if tk in ("bronza", "plus") and getattr(config, "SILVER_UPGRADE_URL", ""):  # вкладка статуса: «🚀 Statusni oshirish» под таблицей — всегда работает
             res["up_url"] = config.SILVER_UPGRADE_URL
     if cl and main:  # «💰 Кэшбэк N%»: личный % клиента в XUPING (shop_client_co.loyalty_pct), пусто — общий из настроек ERP
         try:
@@ -931,7 +931,7 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .pos{color:#34c759}
 .tier{display:inline-block;margin:4px 0 2px;padding:4px 12px;border-radius:99px;font-size:13px;font-weight:700;letter-spacing:.02em}
 .tier.t-bronza{background:linear-gradient(135deg,#f3d2b3,#e0a77a);color:#6b3e1c}.tier.t-silver{background:linear-gradient(135deg,#f1f3f6,#c9ced6);color:#4a4f58}
-.tier.t-gold{background:linear-gradient(135deg,#fff1c2,#e8bf55);color:#6a4c00}
+.tier.t-gold{background:linear-gradient(135deg,#fff1c2,#e8bf55);color:#6a4c00}.tier.t-plus{background:linear-gradient(135deg,#fbe3c8,#d9a676);color:#5a2f12}
 .mgr{display:flex;align-items:center;gap:14px;margin-bottom:12px}.mgr .av{width:52px;height:52px;border-radius:50%;flex:none;display:grid;place-items:center;
  font-size:22px;font-weight:700;color:#fff;background:linear-gradient(135deg,#f7a6c8,#d6588e);box-shadow:0 8px 20px rgba(214,88,142,.3)}
 .mgr .mt{flex:1;min-width:0}.mgr .mt b{display:block;font-size:17px}.mgr .mt span{font-size:13px;color:var(--sub)}
@@ -968,6 +968,7 @@ html.xp .hdr .ava{width:112px;height:112px;padding:4px;position:relative;box-sha
 html.xp .hdr .ava.bronza{background:linear-gradient(135deg,#f0b27a,#8a4f24);box-shadow:0 0 22px rgba(205,127,50,.45)}
 html.xp .hdr .ava.silver{background:linear-gradient(135deg,#f4f6fa,#8e98a8);box-shadow:0 0 22px rgba(200,210,225,.45)}
 html.xp .hdr .ava.gold{background:linear-gradient(135deg,#ffe680,#c58a10);box-shadow:0 0 24px rgba(255,200,60,.55)}
+html.xp .hdr .ava.plus{background:linear-gradient(135deg,#fbe3c8,#b9835a);box-shadow:0 0 22px rgba(226,180,138,.5)}
 html.xp .hdr .ava img,html.xp .hdr .ava .ini{width:100%;height:100%;border-radius:50%;object-fit:cover;border:3px solid #06050c;background:#1a1530}
 html.xp .hdr .ava .ini{display:grid;place-items:center;font-size:38px;font-weight:700;color:#fff;background:transparent}
 html.xp .tb{position:absolute;right:-2px;bottom:-2px;width:36px;height:36px;border-radius:50%;border:3px solid #06050c;background:#1a1530;
@@ -982,6 +983,7 @@ html.xp .xtrow{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:6
 html.xp .tier.t-bronza{background:linear-gradient(90deg,#f0b27a,#b26a32);color:#1a1306}
 html.xp .tier.t-silver{background:linear-gradient(90deg,#fff,#a9b3c2);color:#1a1306}
 html.xp .tier.t-gold{background:linear-gradient(90deg,#fff0a8,#e0a21c);color:#1a1306}
+html.xp .tier.t-plus{background:linear-gradient(90deg,#fbe3c8,#d9a676);color:#3a1d08}
 html.xp .seg{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:3px}
 html.xp .seg button{color:#f5f3ff;font-weight:600;border-radius:10px}
 html.xp .seg button.on{background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;box-shadow:0 4px 14px rgba(124,58,237,.4)}
@@ -996,6 +998,7 @@ html.xp .tier[data-goxt]{cursor:pointer}
 html.xp .xhero{position:relative;text-align:center;padding:26px 16px 22px;margin:4px 0 14px;border-radius:24px;border:1px solid var(--line);background:linear-gradient(160deg,#1a1530,#0d0a1a);box-shadow:var(--shadow)}
 html.xp .xhero.t-silver{border-color:rgba(226,232,240,.55);box-shadow:0 0 34px rgba(226,232,240,.12),var(--shadow)}
 html.xp .xhero.t-gold{border-color:rgba(234,179,8,.6);box-shadow:0 0 34px rgba(234,179,8,.16),var(--shadow)}
+html.xp .xhero.t-plus{border-color:rgba(226,180,138,.6);box-shadow:0 0 34px rgba(226,180,138,.16),var(--shadow)}
 html.xp .xhero.t-bronza{border-color:rgba(240,178,122,.5)}
 html.xp .xhe{font-size:62px;line-height:1.1}html.xp .xhn{font-size:28px;font-weight:800;margin-top:4px}html.xp .xhs{color:var(--sub);font-size:14px;margin:2px 0 10px}
 html.xp .xhero .xcb{display:inline-block}
@@ -1340,7 +1343,7 @@ function chNoBuy(r) {
   if (m) m.onclick = () => { close(); open(r.mgr.url); };
 }
 // XUPING Bonus: вместо слайдов — «Стать Silver» (только Bronza), как в старом кабинете
-// XUPING Hamyon: 4 вкладки внизу — Asosiy · статус (Silver / Bronza / Gold) · Investitsiya · Profil
+// XUPING Hamyon: 4 вкладки внизу — Asosiy · статус (Bronza / Plus / Silver) · Investitsiya · Profil
 let xtab = "home";
 const XT = {uz: ["Asosiy", "Investitsiya", "Profil", "Sizning statusingiz", "Imkoniyatlar", "Bonus ballar har xariddan", "Katalog — Bronza bo'limi",
   "Katalog — Silver bo'limi", "Yopiq kanal", "Barcha Silver imkoniyatlari", "Tez orada ochiladi", "Bo'lim ochilganda sizga xabar beramiz", "Ochish", "Til", "Telefon",
@@ -1398,7 +1401,7 @@ const XL = {
   mgrq: "Остались вопросы? Напишите менеджеру", up: "Повысить статус"}};
 XL.en = XL.ru;
 function xTier(t) {
-  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, silver: 2}[k];
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, plus: 1, silver: 2}[k];
   const li = lang === "uz" ? 1 : 2;
   const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(lang === "ru" ? String(v).replace("mln", "млн") : v)}</i>`;
   return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>

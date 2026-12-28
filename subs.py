@@ -2,13 +2,13 @@
 
 Бот подписки после оплаты выдаёт ссылку в канал, а когда подписка не продлена — удаляет человека из канала.
 XUPING Bonus — админ этих каналов и видит, кто вошёл и кто вышел:
-  вошёл в «XP (Gold Plan)»        → статус Gold;
-  вошёл в «XUPING (Silver Tarif)» → статус Silver (если не в Gold);
+  вошёл в «XUPING (Silver Tarif)» → статус Silver;
+  вошёл в «XP ( Gold Plan)»       → статус Plus (если не в Silver);
   удалили / вышел                 → статус по оставшимся каналам, нет ни в одном — Bronza.
 Статус меняется везде: XUPING Bonus (clients.tier, клиенту — сообщение) и RADI ERP (shop_clients.tier).
 Кто в канале, но ещё не в XUPING Bonus — статус ставится после регистрации (subs_pending).
 Один раз по каждому каналу — «подгонка» тех, кто уже там сидит (только повышение, ручные статусы не понижаем).
-Канал Gold бот находит сам по названию (любое событие из канала со словом «gold»).
+Порядок статусов: Bronza → Plus → Silver. Каналы — config.SUB_CHANNELS. Бывшие Gold один раз переведены в Plus (migrate_gold).
 """
 import asyncio
 import logging
@@ -20,22 +20,47 @@ from telegram.error import TelegramError
 import config
 import core
 
-RANK = {"bronza": 0, "silver": 1, "gold": 2}
-# Канал → статус. Gold, если не задан, бот находит по названию.
-TITLE_WORD = {"gold": "gold", "silver": "silver tarif"}
+RANK = {"bronza": 0, "plus": 1, "silver": 2}
+ORDER = ("silver", "plus")  # от старшего: в каком канале человек — такой статус
+# Канал → статус, если не задан в config: бот находит по названию.
+TITLE_WORD = {"silver": "silver tarif"}
 
 
 def init() -> None:
     with core.db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS subs_pending(uid INTEGER PRIMARY KEY, tier TEXT, at TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS subs_log(id INTEGER PRIMARY KEY, uid INTEGER, tier TEXT, why TEXT, at TEXT)")
+    migrate_gold()
+
+
+def migrate_gold() -> None:
+    """Один раз: Gold → Plus везде (канал «XP ( Gold Plan)» теперь Plus). Без сообщений клиентам."""
+    if not core.flag_once("tier_gold_to_plus_v1"):
+        return
+    n = 0
+    with core.db() as c:
+        for tbl in ("clients", "store_tiers", "subs_pending", "shop_clients"):
+            try:
+                n += c.execute(f"UPDATE {tbl} SET tier='plus' WHERE tier='gold'").rowcount
+            except Exception:  # noqa: BLE001 — таблицы может не быть
+                pass
+        try:
+            c.execute("UPDATE subs_log SET tier='plus' WHERE tier='gold'")
+        except Exception:  # noqa: BLE001
+            pass
+    saved = core.flag_json("sub_channels") or {}
+    if "gold" in saved:  # найденный раньше по названию канал Gold — это Plus
+        saved.setdefault("plus", saved.pop("gold"))
+        core.flag_json("sub_channels", saved)
+    logging.info("Подписка: Gold → Plus, строк: %s", n)
 
 
 def channels() -> dict:
     """{'silver': chat_id, 'gold': chat_id} — из config.SUB_CHANNELS и найденных по названию."""
-    out = {k: v for k, v in (getattr(config, "SUB_CHANNELS", {}) or {}).items() if v}
+    out = {k: v for k, v in (getattr(config, "SUB_CHANNELS", {}) or {}).items() if v and k in RANK}
     for k, v in (core.flag_json("sub_channels") or {}).items():
-        out.setdefault(k, v)
+        if k in RANK and v not in out.values():
+            out.setdefault(k, v)
     return out
 
 
@@ -47,7 +72,7 @@ def _tier_of_chat(chat_id) -> str:
 
 
 def _discover(chat) -> None:
-    """Канал со словом «gold» / «silver tarif» в названии — запомнить, если такого статуса ещё нет."""
+    """Канал со словом «silver tarif» в названии — запомнить, если такого статуса ещё нет."""
     if not chat or chat.type not in ("channel", "supergroup", "group"):
         return
     title = (chat.title or "").lower()
@@ -103,10 +128,10 @@ async def _in_channel(bot, chat_id, uid) -> bool:
 
 
 async def recompute(bot, uid: int, why: str) -> str:
-    """Статус по каналам, в которых человек сейчас: Gold → Silver → Bronza."""
+    """Статус по каналам, в которых человек сейчас: Silver → Plus → Bronza."""
     ch = channels()
     tier = "bronza"
-    for t in ("gold", "silver"):
+    for t in ORDER:
         if t in ch and await _in_channel(bot, ch[t], uid):
             tier = t
             break
@@ -166,7 +191,7 @@ async def sync_loop(bot) -> None:
                 logging.info("Подписка: подгонка канала %s (%s) — проверено %s, повышено %s", chat_id, tier, len(ids), up)
         except Exception:  # noqa: BLE001
             logging.exception("Подписка: подгонка")
-        await asyncio.sleep(600)  # новый канал (например, Gold найден позже) — подгоним в следующий круг
+        await asyncio.sleep(600)  # новый канал (например, найден позже) — подгоним в следующий круг
 
 
 async def _undo_admins(bot) -> None:
@@ -183,7 +208,7 @@ async def _undo_admins(bot) -> None:
         if not m or m.status not in ("administrator", "creator"):
             continue
         tier = "bronza"
-        for t in ("gold", "silver"):
+        for t in ORDER:
             if t in ch and await _in_channel(bot, ch[t], r["uid"]):
                 tier = t
                 break
@@ -208,7 +233,7 @@ def status_text() -> str:
     ch = channels()
     done = core.flag_json("sub_synced") or {}
     lines = ["💳 Подписка через каналы:"]
-    for t in ("silver", "gold"):
+    for t in ("plus", "silver"):
         cid = ch.get(t)
         d = done.get(str(cid)) if cid else None
         lines.append(f"• {t.capitalize()}: " + (f"канал {cid}" if cid else "канал не найден — напишите в нём любой пост")

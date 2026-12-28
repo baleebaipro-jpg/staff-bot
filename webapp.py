@@ -2767,6 +2767,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .tier-ring.bronza { background: linear-gradient(135deg, #f0b27a, #8a4f24); box-shadow: 0 0 22px rgba(205,127,50,.45); }
   .tier-ring.silver { background: linear-gradient(135deg, #f4f6fa, #8e98a8); box-shadow: 0 0 22px rgba(200,210,225,.45); }
   .tier-ring.gold   { background: linear-gradient(135deg, #ffe680, #c58a10); box-shadow: 0 0 24px rgba(255,200,60,.55); }
+  .tier-ring.plus   { background: linear-gradient(135deg, #fbe3c8, #b9835a); box-shadow: 0 0 22px rgba(226,180,138,.5); }
   .tier-ring #cl-ava > div, .tier-ring #cl-ava > img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover;
          background: var(--card2); display: flex; align-items: center; justify-content: center; font-size: 34px;
          font-weight: 700; border: 3px solid var(--bg); }
@@ -2803,6 +2804,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     50% { box-shadow: 0 10px 40px rgba(226,232,240,.32), inset 0 1px 0 rgba(var(--wr, 255,255,255),.35); } }
   @keyframes suCta { from { background-position: 0 0; } to { background-position: 200% 0; } }
   .tier-pill.gold   { background: linear-gradient(90deg, #fff0a8, #e0a21c); }
+  .tier-pill.plus   { background: linear-gradient(90deg, #fbe3c8, #d9a676); }
   .cl-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
   .cl-row:first-child { border-top: none; }
   .cl-row select { width: auto; margin: 0; padding: 7px 8px; font-size: 13px; }
@@ -3873,7 +3875,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .mod-c .mod-grid { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
   .mod-c.open .mod-grid { display: grid; }
 
-  .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
+  .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-plus { background: rgba(217,166,118,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
   body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
   body.erp-ui .btn-main { background: linear-gradient(180deg, var(--eb, #9b74ff), var(--eb, #7c3aed)); box-shadow: 0 6px 18px rgba(var(--ebr, 124,58,237),.35), inset 0 .5px 0 rgba(var(--wr, 255,255,255),.35); }
   body.erp-ui .btn-soft { background: rgba(118,118,128,.24); border: 0; }
@@ -4512,6 +4514,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
   .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
   .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
+  .cl-bd.t-plus { background: rgba(217,166,118,.2); color: #a0602c; }
   /* кнопка внизу (Новый клиент / Период) — вплотную к нижней панели, под ней ничего не просвечивает */
   body.erp-ui:not(.erp-desk) #shop-body > .bottom-bar { bottom: 81px; padding-bottom: 8px; box-shadow: 0 48px 0 var(--bg); }
   body.erp-ui .sd-stick .row-btn { margin: 0 !important; }
@@ -4598,6 +4601,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .sd-acts .btn { padding: 14px 8px; }
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
+  body:not(.erp-light) .cl-bd.t-plus { color: #f0c49a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
   .cl-sts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0 0 12px; }
   .cl-st { text-align: left; border: 1.5px solid transparent; background: var(--card); border-radius: 18px; padding: 14px 16px; cursor: pointer;
@@ -8704,7 +8708,7 @@ function newsHtml(items, admin) {
       <span>🗓 ${n.date}${admin && n.langs && n.langs.length ? `<span class="lang-badges">${n.langs.map(l => `<span>${l.toUpperCase()}</span>`).join("")}</span>` : ""}</span>${admin ? `<button class="link" data-delnews="${n.id}">удалить</button>` : ""}</div>${esc(n.text)}</div>`).join("")
     : `<div class="empty">Новостей пока нет</div>`;
 }
-const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
+const TIER_EMOJI = {bronza: "🥉", plus: "💎", silver: "🥈", gold: "🥇"};
 const CL_T = {
   uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_buy: "Xarid", bm_ret_t: "Qaytarish", bm_list: "Xaridlar ›", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
@@ -11108,7 +11112,7 @@ async function shopCompanyPage() {
 }
 /* --- все клиенты --- */
 let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: [], shops: []};
-const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
+const CLI_TIERS = [["bronza", "Bronza"], ["plus", "Plus"], ["silver", "Silver"]];
 const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
 const botYes = on => on ? '<span style="color:var(--green)">✅ есть</span>' : '<span class="hint">✖ нет</span>';
@@ -11354,7 +11358,7 @@ function wheelDate(cur, cb) {
    (день рождения — обязательно, пол, заметка). opt.sale — из продажи: после сохранения клиент сразу выбран. */
 let cfOpen = false;
 function clientForm(c) { clientEdit(c, {}); }
-const TIER_E = {bronza: "🥉", silver: "🥈", gold: "🥇"};
+const TIER_E = {bronza: "🥉", plus: "💎", silver: "🥈", gold: "🥇"};
 const sdTier = (c, w) => !c || !c.tier_erp ? "" : `<span class="cl-bd t-${c.tier_erp.key} sd-tier sd-${w}" title="Статус клиента — по подписке на каналы">${c.tier_erp.emoji} ${esc(c.tier_erp.title)}</span>`;
 function tierSheet(c, after) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
   invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
