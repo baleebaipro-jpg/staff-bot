@@ -84,7 +84,7 @@
   На карте баллов кабинета ERP — иконка кошелька (`WALLET`).
   **4 вкладки внизу кабинета** (`erp_testbot.py`, только XUPING / `XP`; `xtab`, `xNav`, `bindNav`): «Asosiy» (шапка, карта баллов, плитки, долг,
   канал, квитанции, новости) · статус (название по статусу клиента; `xTier`: статус, кэшбэк, «Silver bo'lish», менеджер, канал, «Imkoniyatlar»;
-  плашка статуса в шапке тоже ведёт сюда) · «Xaridlar» (`xBuy`: статистика, «💳 Bo'lib to'lash» → `inst`, список покупок `buyList`) ·
+  плашка статуса в шапке тоже ведёт сюда; таблица статусов руководителя Bronza · Plus · Silver — `XT3`, вопросы — `XL`, uz / ru) · «Xaridlar» (`xBuy`: статистика, «💳 Bo'lib to'lash» → `inst`, список покупок `buyList`) ·
   «Profil» (`xProf`: номер, день рождения, язык, «💼 Investitsiyalar» — `D.invest`, иначе «🔒 Tez orada ochiladi»). Кабинет RADI — без вкладок.
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
 - **Статусы:** `config.CLIENT_TIERS` (bronza / silver / gold); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
