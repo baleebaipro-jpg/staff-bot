@@ -1098,10 +1098,10 @@ def number_peers(nid) -> list:
             ph = ",".join("?" * len(conns))
             rows = c.execute(f"SELECT DISTINCT chat_id AS p FROM biz_messages WHERE conn_id IN ({ph})", conns).fetchall() if conns else []
             groups = c.execute("SELECT peer AS p FROM msgr_groups WHERE number_id=? UNION "
-                               "SELECT peer AS p FROM msgr_dialogs WHERE number_id=?", (nid, nid)).fetchall()
+                               "SELECT peer AS p FROM msgr_dialogs WHERE number_id=? AND kind!='bot'", (nid, nid)).fetchall()
         else:
             rows = c.execute("SELECT DISTINCT chat_id AS p FROM biz_messages").fetchall()
-            groups = c.execute("SELECT peer AS p FROM msgr_groups UNION SELECT peer AS p FROM msgr_dialogs").fetchall()
+            groups = c.execute("SELECT peer AS p FROM msgr_groups UNION SELECT peer AS p FROM msgr_dialogs WHERE kind!='bot'").fetchall()
     return list(dict.fromkeys([r["p"] for r in rows if r["p"]] + [r["p"] for r in groups if r["p"]]))
 
 
@@ -1294,6 +1294,7 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
     q = (q or "").strip().lower()
     number_id = int(number_id or 0)
     conns = [k for k, v in _conn_numbers().items() if v == number_id] if number_id else None
+    bots = set()  # чаты с ботами (вкладка «🤖 Боты»)
     with core.db() as c:
         if conns is None:
             rows = c.execute("SELECT chat_id, MAX(chat_name) AS name, MAX(chat_username) AS un, MAX(sent_at) AS last "
@@ -1310,8 +1311,9 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
             known = {r["chat_id"] for r in rows} | {g["peer"] for g in groups}
             groups = list(groups) + [{"peer": d["peer"], "title": d["title"], "kind": d["kind"], "seen": d["last"]}
                                      for d in dlg if d["peer"] < 0 and d["peer"] not in known]
-            extra = [{"chat_id": d["peer"], "name": d["title"], "un": d["username"], "last": d["last"]}
+            extra = [{"chat_id": d["peer"], "name": d["title"], "un": d["username"], "last": d["last"], "kind": d["kind"]}
                      for d in dlg if d["peer"] > 0 and d["peer"] not in known]
+            bots = {d["peer"] for d in dlg if d["kind"] == "bot"}
             rows = sorted(list(rows) + extra, key=lambda x: x["last"] or "", reverse=True)
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
     hidden = hidden_peers()
@@ -1324,7 +1326,8 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
         who = assigned.get(g["peer"])
         out.append({"peer": g["peer"], "name": ("📢 " if g["kind"] == "channel" else "👥 ") + (g["title"] or str(g["peer"])),
                     "username": "", "last": "", "staff_uid": who or 0, "staff": core.name(who) if who else "", "group": True,
-                    "hidden": g["peer"] in hidden, "fs": nf.get(g["peer"], [1, 1])})
+                    "hidden": g["peer"] in hidden, "fs": nf.get(g["peer"], [1, 1]),
+                    "kind": "channel" if g["kind"] == "channel" else "group"})
     for r in rows:
         name = r["name"] or str(r["chat_id"])
         if q and q not in f"{name} {r['un'] or ''}".lower():
@@ -1332,7 +1335,7 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
         who = assigned.get(r["chat_id"])
         out.append({"peer": r["chat_id"], "name": name, "username": r["un"] or "", "last": (r["last"] or "")[:16],
                     "staff_uid": who or 0, "staff": core.name(who) if who else "", "hidden": r["chat_id"] in hidden,
-                    "fs": nf.get(r["chat_id"], [1, 1])})
+                    "fs": nf.get(r["chat_id"], [1, 1]), "kind": "bot" if r["chat_id"] in bots else "user"})
         if len(out) >= limit:
             break
     return out

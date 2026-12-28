@@ -13082,20 +13082,25 @@ function msDrawChats(r, n) {
   // воронки номера — для групп и каналов (в приложении группы показываются в своей воронке, без этапов)
   const FN = c.funnels || r.funnels || [];
   const fsOpts = FN.map((f, i) => `<option value="${i + 1}:1">🗂 ${esc(f)}</option>`).join("");
-  const list = all.filter(ch => flt === "hidden" ? ch.hidden : flt === "free" ? (!ch.staff_uid && !ch.hidden) : true);
-  const nh = all.filter(ch => ch.hidden).length;
+  const kindOf = ch => ch.kind || (ch.group ? "group" : "user");
+  const FLT = {all: () => true, user: ch => kindOf(ch) === "user", bot: ch => kindOf(ch) === "bot",
+    channel: ch => kindOf(ch) === "channel", group: ch => kindOf(ch) === "group",
+    free: ch => !ch.staff_uid && !ch.hidden, hidden: ch => ch.hidden};
+  const list = all.filter(FLT[flt] || FLT.all);
+  const cnt = k => all.filter(FLT[k]).length;
   const SHOW = window._msShow || 300, shown = list.slice(0, SHOW);  // длинный список — частями, чтобы телефон не тормозил
   const sel = window._msSel instanceof Set ? window._msSel : (window._msSel = new Set());  // выбор не теряется при «Показать ещё»
-  const tab = (k, t) => `<button class="btn ${flt === k ? "btn-main" : "btn-soft"}" data-msf="${k}" style="flex:1;padding:7px 4px;font-size:13px">${t}</button>`;
+  const tab = (k, t) => `<button class="btn ${flt === k ? "btn-main" : "btn-soft"}" data-msf="${k}" style="flex:none;padding:7px 10px;font-size:13px;white-space:nowrap">${t}</button>`;
   $("ms-root").innerHTML = `<div class="card">
       <div style="display:flex;gap:8px;margin:0 0 8px"><input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0;flex:1">
         <button class="btn btn-soft" id="ms-dlg-ref" title="Обновить список сейчас" style="padding:8px 12px;flex:none">🔄</button></div>
-      <div style="display:flex;gap:6px;margin-bottom:8px">${tab("all", "Все")}${tab("free", "Свободные")}${tab("hidden", "🙈 Скрытые" + (nh ? " " + nh : ""))}</div>
+      <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">${[["all", "Все"], ["user", "👤 Личные"], ["bot", "🤖 Боты"],
+        ["channel", "📢 Каналы"], ["group", "👥 Группы"], ["free", "Свободные"], ["hidden", "🙈 Скрытые"]].map(([k, t]) => tab(k, `${t} ${cnt(k)}`)).join("")}</div>
       <div class="hint" style="font-size:12px;margin-bottom:6px">Отметьте чаты галочками — и назначьте их менеджеру или скройте разом. Скрытые чаты не видит ни один менеджер; вы видите их здесь и можете вернуть.</div>
       <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px"><input type="checkbox" id="ms-all" style="width:auto;margin:0"> выбрать все (${list.length})</label>
       <div id="ms-chats">${list.length ? shown.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);${ch.hidden ? "opacity:.55" : ""}">
         <input type="checkbox" data-ms-pick="${ch.peer}" ${sel.has(ch.peer) ? "checked" : ""} style="width:auto;margin:0;flex:none">
-        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ch.hidden ? "🙈 " : ""}${esc(ch.name)}</b>
+        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ch.hidden ? "🙈 " : ""}${ch.kind === "bot" ? "🤖 " : ""}${esc(ch.name)}</b>
           <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span>
           ${ch.group ? `<select data-fs-peer="${ch.peer}" title="Воронка" style="width:100%;margin:4px 0 0;padding:5px 8px;font-size:12px">${fsOpts}</select>` : ""}</span>
         <select data-as-peer="${ch.peer}" style="width:38%;margin:0">${opts}</select>
