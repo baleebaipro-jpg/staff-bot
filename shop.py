@@ -42,6 +42,7 @@ FREEZE_DAYS = 210  # замороженный бонус за рассрочку
 NASIYA_RE = r"nasiya|насия|насийя|рассроч|imanum|iman|иман|muddatli|installment|variant|вариант|anor|анор|uzum(?!\s*(bank|card|karta|pay))|узум"
 DEFAULT_SETTINGS = {
     "loyalty_pct": 2.0,          # % баллов лояльности по умолчанию
+    "plus_pct": 30.0,            # XUPING: кэшбэк уровня Plus (бывший Gold) в баллы; личный % клиента — главнее
     "loyalty_expire_days": 0,    # сгорание баллов после N дней без покупок (0 — не сгорают)
     "spend_limit_pct": 100.0,    # сколько % покупки можно оплатить баллами
     "client_live": False,        # ERP — основной для клиентов: уведомления и баллы в кабинете (выкл. на тестовый месяц)
@@ -235,6 +236,14 @@ def save_settings(data: dict):
             st["loyalty_expire_days"] = v
     except (TypeError, ValueError):
         return False, "Проверьте числа."
+    if "plus_pct" in data:  # XUPING: кэшбэк уровня Plus
+        try:
+            v = float(str(data["plus_pct"] or 0).replace(" ", "").replace(",", "."))
+        except ValueError:
+            return False, "Проверьте % для Plus."
+        if not 0 <= v <= 100:
+            return False, "% для Plus — от 0 до 100."
+        st["plus_pct"] = v
     if "silver_min" in data:  # XUPING: «Минимум покупок для Silver» (0 — выключено), erp_clients.silver_auto
         try:
             v = float(str(data["silver_min"] or 0).replace(" ", "").replace(",", "."))
@@ -606,6 +615,23 @@ def _tail(p) -> str:
     return re.sub(r"\D", "", str(p or ""))[-9:]
 
 
+def plus_pct() -> float:
+    """XUPING: кэшбэк уровня Plus, % (настройки → plus_pct, по умолчанию 30)."""
+    try:
+        return float(settings().get("plus_pct", 30))
+    except (TypeError, ValueError):
+        return 30.0
+
+
+def client_pct(c, cid, co=None):
+    """% кэшбэка клиента: свой (shop_client_co.loyalty_pct) → Plus → None (общий из настроек)."""
+    m = member(c, cid, co) if cid else None
+    if m and m["loyalty_pct"] is not None:
+        return m["loyalty_pct"]
+    import erp_clients
+    return plus_pct() if erp_clients.is_plus(c, cid, co) else None
+
+
 def by_phone(c, phone, cols: str = "*"):
     """Клиент R-Kassa по номеру: сначала основной номер, потом второй (у клиента бывает два номера —
     по второму не заводить нового). None — нет."""
@@ -696,6 +722,10 @@ def find_client(phone: str) -> dict:
            "note": (r and r["note"]) or "", "birth": (r and r["birth"]) or "",
            "gender": (r and r["gender"]) or "", "phone2": (r and r["phone2"]) or "",
            "loyalty_pct": m["loyalty_pct"] if r else None}
+    if r and res["loyalty_pct"] is None:  # Plus — 30% в баллы (если нет своего %)
+        with core.db() as c:
+            res["loyalty_pct"] = client_pct(c, r["id"])
+        res["plus"] = res["loyalty_pct"] is not None
     if r:
         res["points"] = loyalty_balance(r["id"])
         fb = frozen_bonuses(r["id"])
@@ -1032,6 +1062,16 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
     birth = birth_iso(d.get("birth"))
     with core.db() as c:
         known = by_phone(c, phone, "id, birth")
+        plus = False
+        if known and company() == 1:
+            import erp_clients
+            plus = erp_clients.is_plus(c, known["id"])
+            m_ = member(c, known["id"])
+            # Plus: 30% в баллы, если у клиента нет своего % и кассир не менял % вручную (стоит общий)
+            if plus and loyalty_on and loyalty_mode == "pct" and (not m_ or m_["loyalty_pct"] is None) \
+                    and pct is not None and abs(pct - float(settings()["loyalty_pct"])) < 1e-9:
+                pct = plus_pct()
+                loyalty_amount = round(revenue * pct / 100, 2)
     with core.db() as c:
         cid = _client_id(c, phone, str(d.get("name") or "").strip()[:80])
         if birth and not (known and known["birth"]):
@@ -1055,6 +1095,13 @@ def create_sale(uid: int, d: dict, allow_backdate: bool = False):
             c.execute("UPDATE shop_sales SET contract=? WHERE id=?", (contract, sid))
         if exch_n or bonus_got:  # обмены по договору (0–4) и «Бонус получен» — exchanges.py
             c.execute("UPDATE shop_sales SET exch_total=?, bonus_got=? WHERE id=?", (exch_n, int(bonus_got), sid))
+        if company() == 1:
+            import erp_clients
+            plus = plus or erp_clients.is_plus(c, cid)
+            c.execute("UPDATE shop_sales SET tier_at=? WHERE id=?", ("plus" if plus else erp_clients.tier_one(
+                c, c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()), sid))
+            if plus and not exch_n:  # Plus: 1 обмен на каждую покупку — 30 дней, в день обмена (пятница), по QR
+                c.execute("UPDATE shop_sales SET exch_total=1, exch_used=0, exch_plus=1 WHERE id=?", (sid,))
         if promo:
             c.execute("UPDATE shop_promos SET uses=uses+1 WHERE id=?", (promo["id"],))
         for t, a in pays:
@@ -1848,6 +1895,7 @@ def daily() -> None:
         logging.exception("ERP: замороженные бонусы")
     try:
         import exchanges
+        exchanges.plus_sync_all()  # вышел из Plus — неиспользованные обмены Plus отменяются
         exchanges.reminders()  # срок обменов по договору (30 дней) — напомнить клиенту за 3 дня
     except Exception:  # noqa: BLE001
         logging.exception("ERP: напоминания об обменах")

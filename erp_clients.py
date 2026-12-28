@@ -296,6 +296,36 @@ def _bot_tails(c) -> set:
     return out
 
 
+PLUS_KEYS = ("gold", "plus")  # уровень Plus (бывший Gold)
+
+
+def tier_one(c, r) -> str:
+    """Статус одного клиента (строка shop_clients) — как _tier_of, без загрузки всех клиентов."""
+    t = shop._tail(r["phone"] or "")
+    bot, store = {}, {}
+    if t:
+        bs = [x for x in c.execute("SELECT user_id, phone, tier FROM clients WHERE phone LIKE ?", ("%" + t,)) if shop._tail(x["phone"]) == t]
+        b = bs[-1] if bs else None  # как в _tier_maps: последняя запись с этим номером
+        if b:
+            bot[t] = (b["user_id"], b["tier"] or "bronza")
+        try:
+            s = c.execute("SELECT s.tier, s.set_at FROM store_tiers s JOIN billz_clients b ON b.id=s.billz_id WHERE b.phone_tail=?",
+                          (t,)).fetchone()
+            if s:
+                store[t] = (s["tier"], s["set_at"] or "")
+        except Exception:  # noqa: BLE001 — нет таблиц (тест)
+            pass
+    return _tier_of(r, bot, store)
+
+
+def is_plus(c, cid, co=None) -> bool:
+    """Клиент XUPING со статусом Plus (бывший Gold): кэшбэк Plus и обмен на каждую покупку. Только компания XUPING."""
+    if (shop.company() if co is None else co) != 1 or not cid:
+        return False
+    r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+    return bool(r) and tier_one(c, r) in PLUS_KEYS
+
+
 def _tier_of(r, bot, store) -> str:
     """Текущий статус клиента ERP (строка shop_clients)."""
     t = shop._tail(r["phone"])
@@ -925,6 +955,19 @@ def client(uid: int, cid: int):
         bot = c.execute(f"SELECT user_id FROM clients WHERE phone LIKE ? AND {_BOT_REAL}", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) and shop.company() == 1 else None  # XUPING Bonus — клиенты XUPING
         tier = _tier_of(r, *_tier_maps(c))
+        plus = None
+        if shop.company() == 1:  # уровень Plus: кэшбэк и обмены Plus на покупки (exchanges.py)
+            import exchanges
+            exchanges.init()
+            exchanges.plus_sync(c, int(cid), 1)
+            px = c.execute("SELECT id, created_at, COALESCE(exch_total, 0) AS t, COALESCE(exch_used, 0) AS u FROM shop_sales "
+                           "WHERE client_id=? AND company_id=1 AND status='ok' AND exch_plus=1", (int(cid),)).fetchall()
+            mon = core.now().strftime("%Y-%m")
+            plus = {"on": tier in PLUS_KEYS, "pct": shop.plus_pct(),
+                    "left": sum(max(0, x["t"] - x["u"]) for x in px if not exchanges.expired(x["created_at"])),
+                    "month_given": sum(1 for x in px if x["created_at"][:7] == mon),
+                    "month_used": c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE e.client_id=? "
+                                            "AND s.exch_plus>=1 AND substr(e.day, 1, 7)=?", (int(cid), mon)).fetchone()[0]}
         bots = {"xuping": bot_check(c, 1)(r), "radi": bot_check(c, 2)(r)}  # карточка: в каком боте есть — по обеим компаниям
         bx = _billz_history(c, r)
         sids = [s["id"] for s in sales]
@@ -973,7 +1016,8 @@ def client(uid: int, cid: int):
     pct = m["loyalty_pct"]
     tags = (["XUPING Bonus"] if bot else []) + (["BILLZ"] if ("billz_id" in r.keys() and r["billz_id"] and bx_co) else []) \
         + (["Скрыт"] if m["hidden"] else [])
-    return {"top": round(top, 2), "loyalty_pct": pct, "pct_default": shop.settings()["loyalty_pct"], "tags": tags,
+    return {"top": round(top, 2), "loyalty_pct": pct, "pct_default": shop.plus_pct() if plus and plus["on"] else shop.settings()["loyalty_pct"],
+            "plus": plus, "tags": tags,
             "added": _dmy(m["created_at"] or r["created_at"]), "hidden": bool(m["hidden"]),
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
@@ -1564,10 +1608,34 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
         return {"items": out[:300], "count": len(out), "new": new, "repeat": len(out) - new}
     # сводный
     s = shop.summary(rows)
+    tiers = None
+    if shop.company() == 1 and ok:  # XUPING: кэшбэк по уровням (уровень в момент покупки) и обмены Plus
+        import exchanges
+        exchanges.init()
+        ids = [r["id"] for r in ok]
+        with core.db() as c:
+            tat = {}
+            for i in range(0, len(ids), 500):
+                q = ids[i:i + 500]
+                for x in c.execute(f"SELECT id, tier_at, COALESCE(exch_plus, 0) AS xp FROM shop_sales WHERE id IN ({','.join('?' * len(q))})", q):
+                    tat[x["id"]] = (x["tier_at"], x["xp"])
+            d0 = day_from or core.now().strftime("%Y-%m-%d")
+            d1 = day_to or day_from or core.now().strftime("%Y-%m-%d")
+            used = c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE s.exch_plus>=1 AND e.company_id=1 "
+                             "AND e.day BETWEEN ? AND ?", (d0, d1)).fetchone()[0]
+        names = {"plus": "💎 Plus", "gold": "💎 Plus", "silver": "🥈 Silver", "bronza": "🥉 Bronza"}
+        agg = {}
+        for r in ok:
+            k = names.get((tat.get(r["id"]) or (None,))[0] or "", "— без уровня (раньше)")
+            a = agg.setdefault(k, [0, 0.0])
+            a[0] += 1
+            a[1] += r.get("loyalty_amount") or 0
+        tiers = {"cash": sorted([[k, round(v[1], 2), v[0]] for k, v in agg.items()], key=lambda x: -x[1]),
+                 "plus_given": sum(1 for r in ok if (tat.get(r["id"]) or (None, 0))[1] >= 1), "plus_used": used}
     rep = repayments(uid, day_from or core.now().strftime("%Y-%m-%d"), day_to or day_from or core.now().strftime("%Y-%m-%d"))
     return {"count": s["count"], "total": s["total"], "avg": s["avg"], "discount": s["discount"], "amount": s["amount"],
             "points_spent": s["points_spent"], "loyalty": s["loyalty"], "bonus": s["bonus"],
             "debt": s["debt_new"], "repaid": rep["total"], "gross": s["gross"], "sales_n": s["sales_n"],
             "clients": len({r["client_id"] for r in ok}), "units": sum(sum(i["qty"] for i in (r.get("items") or [])) for r in ok),
             "by_pay": sorted(s["by_pay"].items(), key=lambda x: -x[1]), "by_point": s["by_point"], "by_seller": s["by_seller"],
-            "by_day": s["by_day"], "returns": s["tx"]["return"]}
+            "by_day": s["by_day"], "returns": s["tx"]["return"], "tiers": tiers}
