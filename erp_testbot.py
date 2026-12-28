@@ -992,7 +992,33 @@ html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99
 html.xp .xtp{font-size:14px;padding:4px 0;color:#ddd6fe}
 html.xp .xlock{text-align:center;padding:40px 20px;margin-top:10px}html.xp .xle{font-size:58px;margin-bottom:10px}html.xp .xlock b{font-size:20px}
 html.xp .xls{display:inline-block;margin:10px 0;padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-weight:700;font-size:14px}
-html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
+html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xcmp{position:relative;padding:10px 8px 8px;border:1px solid rgba(214,182,128,.35);background:linear-gradient(180deg,rgba(30,26,46,.9),rgba(14,12,24,.95));overflow:hidden}
+html.xp .xcmp:before,html.xp .xcmp:after{content:"";position:absolute;left:12%;right:12%;height:2px;background:linear-gradient(90deg,transparent,#e9c98f,transparent);box-shadow:0 0 12px rgba(233,201,143,.7)}
+html.xp .xcmp:before{top:0}html.xp .xcmp:after{bottom:0}
+html.xp .xcr{display:grid;grid-template-columns:1fr 44px 46px 54px;align-items:center;gap:3px;padding:6px 5px;margin-bottom:6px;font-size:12.5px;line-height:1.25;
+ border-radius:12px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07)}
+html.xp .xcr:last-child{margin-bottom:0}html.xp .xcr span{display:flex;gap:5px;align-items:center;font-size:12px;white-space:nowrap;letter-spacing:-.01em}html.xp .xcr em{font-style:normal;flex:none;font-size:15px}
+html.xp .xcr>div{display:grid;place-items:center;height:28px;border-radius:9px}
+html.xp .xcr>div:last-child{background:rgba(255,255,255,.06);border:1px solid rgba(226,232,240,.22)}
+html.xp .xcr>div.on{box-shadow:inset 0 0 0 1.5px rgba(196,181,253,.8),0 0 10px rgba(139,92,246,.35)}
+html.xp .xcr i{font-style:normal;font-weight:800}
+html.xp .xcr i.yes{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px;background:linear-gradient(180deg,#4ade80,#16a34a);color:#fff;font-size:12px;
+ box-shadow:0 0 10px rgba(74,222,128,.55),inset 0 1px 0 rgba(255,255,255,.4)}
+html.xp .xcr i.no{color:#fb5a7a;font-size:14px}html.xp .xcr i.tx{font-size:11px;white-space:nowrap;letter-spacing:-.02em}
+html.xp .xcr>div:nth-child(2) i.tx{color:#e3a27a}html.xp .xcr>div:nth-child(3) i.tx{color:#f6d08f}html.xp .xcr>div:nth-child(4) i.tx{color:#e5e7eb}
+html.xp .xchd{background:none;border:0;padding:2px 6px 4px}
+html.xp .xchd b{position:relative;overflow:hidden;display:grid;place-items:center;height:28px;border-radius:9px;font-size:12px;font-weight:800;
+ border:1px solid rgba(255,255,255,.55);box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 4px 12px rgba(0,0,0,.35)}
+html.xp .xchd b:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.75),transparent);animation:xShine 3.2s ease-in-out infinite}
+html.xp .xchd b.l0{background:linear-gradient(180deg,#f6c39b,#c07a4a 55%,#8e4f2a);color:#4a210c}
+html.xp .xchd b.l1{background:linear-gradient(180deg,#fbe3c8,#e2b48a 55%,#b9835a);color:#5a2f12}html.xp .xchd b.l1:after{animation-delay:.4s}
+html.xp .xchd b.l2{background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);color:#2a2f38}html.xp .xchd b.l2:after{animation-delay:.8s}
+html.xp .xchd b.on{box-shadow:0 0 0 2px rgba(196,181,253,.9),0 0 16px rgba(139,92,246,.6),inset 0 1px 0 rgba(255,255,255,.7)}
+html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
+html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
+html.xp .xfaq summary:after{content:"+";position:absolute;right:2px;top:10px;font-size:22px;color:#a78bfa;transition:.2s}html.xp .xfaq details[open] summary:after{transform:rotate(45deg)}
+html.xp .xfaq details div{padding:0 0 14px;color:#ddd6fe;font-size:14px;line-height:1.5}
+html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
 /* «Стать Silver» — как в XUPING Bonus */
 html.xp .su{position:relative;overflow:hidden;margin-bottom:12px;padding:16px;border-radius:22px;border:1px solid rgba(226,232,240,.55);color:#fff;
  background:radial-gradient(120% 90% at 100% 0%,rgba(226,232,240,.28),transparent 55%),linear-gradient(140deg,#2a2d3a 0%,#4b5163 45%,#1c1e28 100%);
@@ -1322,22 +1348,53 @@ function bindNav() {
   document.querySelectorAll("[data-xt]").forEach(b => b.onclick = () => { if (b.dataset.xt === xtab) return; haptic(); xtab = b.dataset.xt; render(); window.scrollTo(0, 0); });
   document.querySelectorAll("[data-goxt]").forEach(b => b.onclick = e => { e.stopPropagation(); haptic(); xtab = b.dataset.goxt; render(); window.scrollTo(0, 0); });
 }
+// Вкладка статуса — инфо-страница: статус клиента, сравнение уровней, вопросы и ответы, менеджер, кнопка
+const XT3 = [  // таблица статусов от руководителя: Bronza · Plus · Silver (1 — есть, 0 — нет, иначе текст)
+  ["🛍", "Minimal xarid 500 000", "Мин. покупка 500 000", [1, 0, 0]],
+  ["🚀", "Statusga o'tish", "Доступ к повышению", ["0", "1 mln", "15 mln"]],
+  ["🔁", "Mahsulot almashtirish", "Обмен продукции", [0, 1, 1]],
+  ["🔥", "Super chegirmalar", "Супер скидки", [0, 1, 1]],
+  ["💰", "Keshbek", "Кэшбэк", [0, "30%", "3%"]],
+  ["⚡", "Tezkor javob", "Быстрый ответ", [0, 1, 1]],
+  ["🏷", "Super past narx", "Супер низкая цена", [0, 0, 1]],
+  ["👤", "Shaxsiy menejer", "Личный менеджер", [0, 0, 1]],
+  ["🎓", "«XUPING 1000» kursi", "Курс «XUPING 1000»", [0, 0, 1]],
+  ["💳", "Nasiyaga sotish", "Продажа в рассрочку", [0, 0, 1]]];
+const XL = {
+ uz: {your: "Sizning statusingiz", what: "Statuslar nima beradi?", faq: "Ko'p beriladigan savollar", lv: ["Bronza", "Plus", "Silver"], sum: "so'm",
+  q: [["Status nima?", "Status — XUPING mijozi darajasi: Bronza, Plus yoki Silver. Daraja qancha yuqori bo'lsa, shuncha ko'p imkoniyat."],
+   ["Statusni qanday oshirish mumkin?", "Xaridlaringiz jami 1 mln so'mga yetsa — Plus, 15 mln so'mga yetsa — Silver darajasiga o'tish imkoniyati ochiladi."],
+   ["Keshbek nima?", "Har xariddan summaning bir qismi bonus ball bo'lib qaytadi. Ballarni keyingi xaridda ishlatish mumkin."],
+   ["Nega Silver'da keshbek kamroq?", "Silver mijozlari uchun narxlar eng past — chegirma narxning o'zida. Shuning uchun keshbek 3%."],
+   ["Mahsulot almashtirish qanday ishlaydi?", "Plus va Silver mijozlari xarid qilingan mahsulotni almashtirishi mumkin — shartlarni menejeringizdan so'rang."],
+   ["Nasiyaga sotish kimga mumkin?", "Nasiyaga sotish — Silver mijozlari uchun."],
+   ["«XUPING 1000» kursi nima?", "Silver mijozlari uchun maxsus kurs — batafsil menejeringiz aytib beradi."]],
+  mgrq: "Savol bormi? Menejeringizga yozing"},
+ ru: {your: "Ваш статус", what: "Что дают статусы?", faq: "Частые вопросы", lv: ["Bronza", "Plus", "Silver"], sum: "сум",
+  q: [["Что такое статус?", "Статус — уровень клиента XUPING: Bronza, Plus или Silver. Чем выше уровень, тем больше возможностей."],
+   ["Как повысить статус?", "Когда сумма ваших покупок достигнет 1 млн сум — откроется переход на Plus, 15 млн сум — на Silver."],
+   ["Что такое кэшбэк?", "С каждой покупки часть суммы возвращается бонусными баллами. Баллы можно потратить на следующую покупку."],
+   ["Почему у Silver кэшбэк меньше?", "Для Silver самые низкие цены — скидка уже в цене. Поэтому кэшбэк 3%."],
+   ["Как работает обмен продукции?", "Клиенты Plus и Silver могут обменять купленное изделие — условия уточните у менеджера."],
+   ["Кому доступна рассрочка?", "Продажа в рассрочку — для клиентов Silver."],
+   ["Что такое курс «XUPING 1000»?", "Специальный курс для клиентов Silver — подробнее расскажет менеджер."]],
+  mgrq: "Остались вопросы? Напишите менеджеру"}};
+XL.en = XL.ru;
 function xTier(t) {
-  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, s = t.su, k = tr.key;
-  const box = (key, em, name, perks, cur) => `<div class="card xtier ${cur ? "cur" : ""} t-${key}"><div class="xth"><b>${em} ${name}</b>${cur ? `<span class="xtag">${{uz: "Sizda", ru: "У вас", en: "Yours"}[lang] || "Sizda"}</span>` : ""}</div>
-    ${perks.map(p => `<div class="xtp">${p}</div>`).join("")}</div>`;
-  const silverP = ["🏷 " + s[2], "👤 " + s[3], "🔒 " + s[4], "📢 " + xt(8), "📚 " + xt(7)];
-  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${xt(3)}</div>
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, silver: 2}[k];
+  const li = lang === "uz" ? 1 : 2;
+  const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(lang === "ru" ? String(v).replace("mln", "млн") : v)}</i>`;
+  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>
      ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
    ${silverUp(t)}
-   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+   <div class="sec">${x.what}</div>
+   <div class="card xcmp"><div class="xcr xchd"><span></span>${x.lv.map((l, i) => `<b class="${i === ki ? "on" : ""} l${i}">${l}</b>`).join("")}</div>
+     ${XT3.map(r => `<div class="xcr"><span><em>${r[0]}</em>${r[li]}</span>${r[3].map((v, i) => `<div class="${i === ki ? "on" : ""}">${cell(v)}</div>`).join("")}</div>`).join("")}</div>
+   <div class="sec">${x.faq}</div>
+   <div class="card xfaq">${x.q.map(([q, a]) => `<details><summary>${q}</summary><div>${a}</div></details>`).join("")}</div>
+   ${D.manager ? `<div class="cap" style="margin:16px 4px 8px">${x.mgrq}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
-   ${D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : ""}
-   <div class="sec">${xt(4)}</div>
-   ${box("bronza", "🥉", "Bronza", ["🎁 " + xt(5), "📚 " + xt(6)], k === "bronza")}
-   ${box("silver", "🥈", "Silver", silverP, k === "silver")}
-   ${box("gold", "🥇", "Gold", ["✨ " + xt(9)], k === "gold")}
-   <div class="e" style="padding:6px 10px 20px">${xt(15)}</div>`;
+   ${D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : ""}`;
 }
 function xBuy(t) {  // «Xaridlar»: статистика сразу, ниже — раздел «Bo'lib to'lash», ещё ниже — все покупки
   const ia = D.inst.reduce((a, x) => a + x.a, 0);
