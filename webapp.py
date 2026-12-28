@@ -671,6 +671,36 @@ def api_relay(uid, data):
         elif act == "copy_del":
             relay.copy_del(data.get("chat_id"), data.get("thread_id"))
             msg = "Убрано из списка"
+        elif act == "cash_place":
+            title = relay.cash_set_place(data.get("chat_id"), data.get("thread_id"))
+            msg = f"Канал: {title} ✅"
+        elif act == "cash_on":
+            relay.cash_set_on(bool(data.get("on")))
+            msg = "Канал с кэшбэком включён ✅" if data.get("on") else "Канал с кэшбэком выключен"
+        elif act == "cash_pct":
+            relay.cash_set_pct(data.get("pct"))
+            msg = "Процент сохранён ✅"
+        elif act == "cash_footer":
+            relay.cash_set_footer(data.get("text"))
+            msg = "Шаблон канала сохранён ✅"
+        elif act == "route_dup":
+            rid, msg = relay.route_duplicate()
+            return jsonify(ok=True, msg=msg, open=f"r{rid}", **relay.panel_state())
+        elif act == "route_on":
+            relay.route_set_on(data.get("id"), bool(data.get("on")))
+            msg = "Копия включена ✅" if data.get("on") else "Копия выключена — по ней ничего не пересылается"
+        elif act == "route_source":
+            title = relay.route_set_source(data.get("id"), data.get("chat_id"), data.get("thread_id"))
+            msg = f"Откуда: {title} ✅"
+        elif act == "route_dest_add":
+            title = relay.route_add_dest(data.get("id"), data.get("chat_id"), data.get("thread_id"), data.get("delay"))
+            msg = f"Добавлено: {title} ✅"
+        elif act == "route_dest_del":
+            relay.route_del_dest(data.get("id"), data.get("chat_id"), data.get("thread_id"))
+            msg = "Убрано из списка"
+        elif act == "route_del":
+            relay.route_delete(data.get("id"))
+            msg = "Копия удалена"
         elif act == "seen":
             title = relay.seen_do(data.get("key"), data.get("do"))
             msg = f"Готово: {title} ✅"
@@ -1993,11 +2023,9 @@ def api_add_task(uid, data):
         pa = str((data.get("pen") or {}).get("amount") or "").strip()
         if pk == "peni" and not core._digits(pa):
             return jsonify(ok=False, msg="Для штрафа «с пеней» укажите сумму.")
-        if repeat in ("daily", "weekly"):
-            return jsonify(ok=False, msg="Штраф пока можно привязать только к разовой задаче.")
         pen = (pk, pa)
     if repeat in ("daily", "weekly"):  # повторяющаяся: каждый рабочий день / каждую неделю
-        results = [core.add_recurring(t, title, repeat, data.get("weekday")) for t in targets]
+        results = [core.add_recurring(t, title, repeat, data.get("weekday"), pen=pen) for t in targets]
         if not all(ok for ok, _ in results):
             return jsonify(ok=False, msg=next(m for ok, m in results if not ok))
         if len(targets) == 1:
@@ -2285,6 +2313,14 @@ def api_earning(uid, data):
 @need_user(admin=True)
 def api_stop_recurring(uid, data):
     ok, msg = core.stop_recurring(int(data.get("id") or 0))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/late_fine")
+@need_user(admin=True)
+def api_late_fine(uid, data):
+    """Руководитель: штраф за опоздание задним числом (день и время прихода)."""
+    ok, msg = core.add_late_fine(int(data.get("user_id") or 0), str(data.get("day") or ""), str(data.get("time") or ""))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -3333,8 +3369,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .rec-ring { position: relative; width: min(72vw, 300px); aspect-ratio: 1; }
   .rec-ring svg { position: absolute; inset: -8px; width: calc(100% + 16px); height: calc(100% + 16px); transform: rotate(-90deg); }
   .rec-ring circle { fill: none; stroke: var(--ea, #a78bfa); stroke-width: 2.4; stroke-dasharray: 301.6; stroke-dashoffset: 301.6; stroke-linecap: round; }
-  .rec-ring video { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; transform: scaleX(-1); background: var(--es, #120f22);
-    border: 1px solid var(--line); }
+  .rec-ring video { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--es, #120f22); }
+  /* зеркало — на обёртке, а не на <video>: на части Android transform у самого видео даёт чёрный кадр */
+  .rec-m { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; transform: scaleX(-1); border: 1px solid var(--line); }
   .rec-ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 54px; pointer-events: none; }
   .rec-hint { color: var(--muted); font-size: 14px; text-align: center; min-height: 20px; }
   .rec-btn { width: min(80vw, 320px); }
@@ -4736,7 +4773,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 <div id="rec" class="hidden">
   <div class="rec-code"><span id="rec-say">Скажите вслух число</span><b id="rec-code">—</b></div>
   <div class="rec-ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" id="rec-prog"/></svg>
-    <video id="rec-v" playsinline muted autoplay></video><div class="rec-ph" id="rec-ph">📹</div></div>
+    <div class="rec-m" id="rec-m"><video id="rec-v" autoplay muted playsinline webkit-playsinline></video></div><div class="rec-ph" id="rec-ph">📹</div></div>
   <div class="rec-hint" id="rec-hint">Включаю камеру…</div>
   <button class="btn btn-main rec-btn" id="rec-btn" disabled>● Записать</button>
   <label class="btn btn-soft rec-btn hidden" id="rec-file"><span id="rec-file-t">📹 Открыть камеру</span><input type="file" accept="video/*" capture="user" hidden id="rec-input"></label>
@@ -6249,6 +6286,19 @@ function renderRelay(r, msg) {
       ${t.chats.map(c => chatBlock(c, t.name)).join("")}
       ${pf("add-" + t.name, "Добавить группу по ID (бот должен быть админом)", "Добавить", `data-xadd="${t.name}"`)}
     </div>`;
+  const cash = r.cash || {};
+  const cashBlock = `<div style="border-top:1px solid #8883;margin-top:14px;padding-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <b style="font-size:14px">💎 Канал с кэшбэком (весь ассортимент)</b>
+        <button class="btn ${cash.on ? "btn-main" : "btn-soft"}" data-con="${cash.on ? 0 : 1}">${cash.on ? "✅ Вкл" : "⏸ Выкл"}</button></div>
+      <div class="hint" style="font-size:12px;margin-top:6px">Канал: <b>${esc(cash.label || "не выбран")}</b></div>
+      ${pf("cash-place", "Канал по ID (бот — админ). Тема необязательна", "Сохранить канал", `data-cplace="1"`)}
+      <div class="hint" style="font-size:12px;margin:10px 0 4px">Foyda, % от цены Bronza (по умолчанию 30)</div>
+      <div style="display:flex;gap:8px"><input type="number" min="0" max="100" value="${cash.pct ?? 30}" id="cash-pct" style="flex:1">
+        <button class="btn btn-soft" data-cpct="1">Сохранить</button></div>
+      <div class="hint" style="font-size:12px;margin:10px 0 4px">Шаблон внизу поста канала</div>
+      <textarea rows="4" style="width:100%" id="cash-ft" maxlength="500">${esc(cash.footer || "")}</textarea>
+      <button class="btn btn-main" style="width:100%;margin-top:6px" data-cft="1">Сохранить шаблон</button></div>`;
   const copyRows = (r.copy_dests || []).map(d => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
       <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(d.label)} · ${d.delay || 0} сек</span>
       <button class="btn btn-soft" data-cdel="${esc(d.chat_id)}|${esc(d.thread_id || "")}">✕</button></div>`).join("")
@@ -6267,20 +6317,33 @@ function renderRelay(r, msg) {
     {k: "catalog", t: "4. Каталог", on: S.catalog?.on, sum: "Ценовые альбомы → мини-приложение клиентов"},
   ];
   let body;
+  // карточка раздела с «⋮»: в меню — «Дублировать» (пока только для раздела 2)
+  const secCard = c => `<div class="card" style="margin:10px 0 0;padding:14px 16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <b data-open="${c.k}" style="font-size:15px;flex:1;min-width:0;cursor:pointer">${c.t}</b>
+        <span class="hint" style="font-size:12px">${c.on ? "✅ Вкл" : "⏸ Выкл"}</span>
+        <button class="btn btn-soft" data-more="${c.k}" style="padding:2px 10px" aria-label="Меню">⋮</button></div>
+      <div class="hint" data-open="${c.k}" style="font-size:12px;margin-top:6px;cursor:pointer">${esc(c.sum)}</div>
+      <div id="rlm-${c.k}" class="hidden" style="margin-top:10px">${c.menu}</div></div>`;
+  const dupMenu = `<button class="btn btn-main" data-dup="1">Дублировать</button>`;
+  const noDup = `<div class="hint" style="font-size:12px">Дублировать пока можно только раздел 2 «Пересылка без записи».</div>`;
+  const cards = secs.map(c => { c.menu = c.k === "copy" ? dupMenu : noDup; return c; });
+  const routeCards = (r.copy_routes || []).map((x, i) => secCard({k: "r" + x.id, t: `2.${i + 1} · ${esc(x.title)}`, on: x.on,
+    sum: "Откуда: " + x.source + " · групп: " + x.dests.length,
+    menu: `<button class="btn btn-soft" data-rdelete="${x.id}">Удалить копию</button>`})).join("");
   if (!rlSec) {
-    body = secs.map(c => `<button class="card" data-open="${c.k}" style="display:block;width:100%;text-align:left;margin:10px 0 0;padding:14px 16px;cursor:pointer">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px">${c.t}</b><span class="hint" style="font-size:12px">${c.on ? "✅ Вкл" : "⏸ Выкл"}</span></div>
-        <div class="hint" style="font-size:12px;margin-top:6px">${esc(c.sum)}</div></button>`).join("") +
+    body = secCard(cards[0]) + secCard(cards[1]) + routeCards + secCard(cards[2]) + secCard(cards[3]) +
       `<div class="card" style="margin:10px 0 0"><b style="font-size:15px">Места, где бот уже видел сообщения</b><div style="margin-top:6px">${seenRows}</div></div>`;
   } else {
     const back = `<button class="btn btn-soft" data-back="1" style="margin:6px 0 2px">‹ Все разделы</button>`;
-    const cur = secs.find(c => c.k === rlSec) || secs[0];
+    const cur = secs.find(c => c.k === rlSec) || secs[0];  // для копий ниже свой заголовок
     let inner = "";
     if (rlSec === "priced") {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "priced", cur.on)}
         <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.priced?.source || "")}</b></div>
         ${pf("src-priced", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="priced"`)}
-        ${(r.targets || []).map(targetBlock).join("")}</div>`;
+        ${(r.targets || []).map(targetBlock).join("")}
+        ${cashBlock}</div>`;
     } else if (rlSec === "copy") {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "copy", cur.on)}
         <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.copy?.source || "")}</b></div>
@@ -6296,6 +6359,20 @@ function renderRelay(r, msg) {
         <div style="display:flex;gap:6px;margin-top:6px"><button class="btn ${S.sales?.date_mode === "confirm" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="confirm">День подтверждения</button><button class="btn ${S.sales?.date_mode === "command" ? "btn-main" : "btn-soft"}" style="flex:1" data-sdm="command">День команды</button></div>
         <div class="hint" style="font-size:12px;margin-top:10px">Тема RADI ERP: <b>${esc(S.sales?.erp || "")}</b></div>
         ${pf("src-erp", "Изменить тему RADI ERP", "Сохранить", `data-src="erp"`)}</div>`;
+    } else if (rlSec[0] === "r" && (r.copy_routes || []).some(q => "r" + q.id === rlSec)) {
+      const x = (r.copy_routes || []).find(q => "r" + q.id === rlSec);
+      const n = (r.copy_routes || []).indexOf(x) + 1;
+      inner = `<div class="card" style="margin:6px 0 0">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px;min-width:0">2.${n} · ${esc(x.title)}</b>
+          <button class="btn ${x.on ? "btn-main" : "btn-soft"}" data-ron="${x.id}" data-on="${x.on ? 0 : 1}">${x.on ? "✅ Вкл" : "⏸ Выкл"}</button></div>
+        <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(x.source)}</b></div>
+        ${pf("src-r" + x.id, "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-rsrc="${x.id}"`)}
+        <div style="margin-top:12px">${x.dests.map(d => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
+          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(d.label)} · ${d.delay || 0} сек</span>
+          <button class="btn btn-soft" data-rdest="${x.id}|${esc(d.chat_id)}|${esc(d.thread_id || "")}">✕</button></div>`).join("") || `<div class="hint">Групп пока нет</div>`}</div>
+        ${pf("add-r" + x.id, "Добавить группу или тему (ID, тема, задержка сек)", "Добавить", `data-radd="${x.id}"`,
+          `<input id="radd-delay-${x.id}" type="number" min="0" max="3600" value="0" style="width:90px">`)}
+        <div style="margin-top:14px"><button class="btn btn-soft" data-rdelete="${x.id}">Удалить копию</button></div></div>`;
     } else {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "catalog", cur.on)}
         <div class="hint" style="font-size:12px;margin-top:8px">Ценовые альбомы из раздела 1 попадают в каталог Silver и Bronza. Альбом со словом Test — только руководителю.</div></div>`;
@@ -6313,6 +6390,17 @@ function renderRelay(r, msg) {
   const cadd = document.getElementById("copy-add-btn");
   if (cadd) cadd.onclick = () => relayAct({action: "copy_add", ...rlPlaceVal("copy-add"), delay: document.getElementById("copy-add-delay").value});
   box.querySelectorAll("[data-cdel]").forEach(b => b.onclick = () => { const [c, t] = b.dataset.cdel.split("|"); relayAct({action: "copy_del", chat_id: c, thread_id: t}); });
+  box.querySelectorAll("[data-con]").forEach(b => b.onclick = () => relayAct({action: "cash_on", on: b.dataset.con === "1"}));
+  box.querySelectorAll("[data-cplace]").forEach(b => b.onclick = () => relayAct({action: "cash_place", ...rlPlaceVal("cash-place")}));
+  box.querySelectorAll("[data-cpct]").forEach(b => b.onclick = () => relayAct({action: "cash_pct", pct: document.getElementById("cash-pct").value}));
+  box.querySelectorAll("[data-cft]").forEach(b => b.onclick = () => relayAct({action: "cash_footer", text: document.getElementById("cash-ft").value}));
+  box.querySelectorAll("[data-more]").forEach(b => b.onclick = () => { const m = document.getElementById("rlm-" + b.dataset.more); if (m) m.classList.toggle("hidden"); });
+  box.querySelectorAll("[data-dup]").forEach(b => b.onclick = () => relayAct({action: "route_dup"}));
+  box.querySelectorAll("[data-ron]").forEach(b => b.onclick = () => relayAct({action: "route_on", id: b.dataset.ron, on: b.dataset.on === "1"}));
+  box.querySelectorAll("[data-rsrc]").forEach(b => b.onclick = () => relayAct({action: "route_source", id: b.dataset.rsrc, ...rlPlaceVal("src-r" + b.dataset.rsrc)}));
+  box.querySelectorAll("[data-radd]").forEach(b => b.onclick = () => relayAct({action: "route_dest_add", id: b.dataset.radd, ...rlPlaceVal("add-r" + b.dataset.radd), delay: document.getElementById("radd-delay-" + b.dataset.radd).value}));
+  box.querySelectorAll("[data-rdest]").forEach(b => b.onclick = () => { const [i, c, t] = b.dataset.rdest.split("|"); relayAct({action: "route_dest_del", id: i, chat_id: c, thread_id: t}); });
+  box.querySelectorAll("[data-rdelete]").forEach(b => b.onclick = () => tg.showConfirm("Удалить копию?", ok => { if (ok) { rlSec = null; relayAct({action: "route_del", id: b.dataset.rdelete}); } }));
   box.querySelectorAll("[data-seen]").forEach(s => s.onchange = () => { if (s.value) relayAct({action: "seen", key: s.dataset.seen, do: s.value}); });
   box.querySelectorAll("[data-chat]").forEach(b => b.onclick = () => relayAct({action: "chat", chat_id: b.dataset.chat, on: b.dataset.on === "1"}));
   box.querySelectorAll("[data-save-delay]").forEach(b => b.onclick = () => {
@@ -6327,7 +6415,7 @@ function renderRelay(r, msg) {
   if (msg) toast(msg);
 }
 async function relayAct(body) {
-  try { const r = await api("/api/relay", body); renderRelay(r, r.msg); }
+  try { const r = await api("/api/relay", body); if (r.open) rlSec = r.open; renderRelay(r, r.msg); }
   catch (e) { toast(e.message); loadRelay(); }
 }
 
@@ -7106,6 +7194,7 @@ function renderEmp() {
       <button class="card" id="ec-week"><span>🗓</span>График</button>
       <button class="card" id="ec-fine"><span>🔴</span>Штраф</button>
       <button class="card" id="ec-earn"><span>💵</span>Foyda${earn ? `<div class="hint" style="font-size:12px;font-weight:600">${money0(earn.total, "сум")}</div>` : ""}</button>
+      <button class="card" id="ec-late" style="grid-column:1/-1"><span>⏰</span>Опоздание · штраф за опоздание задним числом</button>
       <button class="card" id="ec-rest" style="grid-column:1/-1"><span>🌴</span>Отдых<div class="hint" style="font-size:12px;font-weight:600">${(e.rest_stats || {}).month_days || 0} в этом месяце · штрафов отменено: ${(e.rest_stats || {}).month_fines || 0}</div></button></div>
     ${data.invest_cfg && data.invest_people ? invPersonCard(data.invest_people[e.id], e.id, "staff") : ""}
     ${secBox("🗓 График на неделю", `<div class="card"><div class="head"><h3>🗓 График на неделю</h3><button class="link" id="ec-week2">Изменить</button></div>${weekChips(e.week, data.today_wd)}</div>`)}
@@ -7185,6 +7274,21 @@ function renderEmp() {
     $("is-ok").onclick = () => { const title = $("ek-t").value.trim(); if (!title) return toast("Введите задачу");
       const body = {user_ids: [e.id], title, repeat: rep, pen: pb()}; if (rep === "weekly") body.weekday = +$("ek-wd").value;
       invSheetClose(); action("/api/add_task", body); };
+  };
+  $("ec-late").onclick = () => {
+    const p2 = n => String(n).padStart(2, "0"), n0 = new Date();
+    const today = `${n0.getFullYear()}-${p2(n0.getMonth() + 1)}-${p2(n0.getDate())}`;
+    invSheet(`<h3>⏰ Штраф за опоздание — ${esc(e.name)}</h3>
+      <div class="hint" style="font-size:13px;margin:-6px 0 10px">Укажите день и время прихода. Штраф считается по правилу: 50 000 за каждый час сверх окна, по графику сотрудника. Сотрудник получит уведомление.</div>
+      <div class="f-lbl">День</div><input type="date" id="lf-day" value="${today}" max="${today}">
+      <div class="f-lbl">Пришёл в</div><input type="time" id="lf-time">
+      ${sheetBtns("Выписать")}`);
+    $("is-cancel").onclick = invSheetClose;
+    $("is-ok").onclick = () => {
+      const day = $("lf-day").value, time = $("lf-time").value;
+      if (!day || !time) return toast("Укажите день и время прихода");
+      invSheetClose(); action("/api/late_fine", {user_id: e.id, day, time});
+    };
   };
   $("ec-fine").onclick = () => {
     invSheet(`<h3>🔴 Штраф — ${esc(e.name)}</h3>
@@ -10457,7 +10561,7 @@ function sellClient() {
     $("cs-cap").textContent = q ? (items.length ? "Найдено" : "") : "Недавние клиенты";
     $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
         <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
-        <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
+        <span class="cs-t"><b>${esc(x.name || "Без имени")}${x.tier ? ` <span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : ""}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
         <span class="cs-r">${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<small class="cs-bot ${x.in_bot ? "on" : ""}">${x.in_bot ? "в боте" : "не в боте"}</small></span><span class="cs-chev">›</span></button>`).join("")
       : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
     document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
@@ -12739,13 +12843,19 @@ const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainCon
 /* Видео-подтверждение прихода прямо в кабинете: камера на экране, человек говорит вслух число */
 const REC_MAX = 8;
 let recStream = null, recRec = null, recTimer = null, recMax = REC_MAX, recOnSend = null;
+/* Камера не выключается между записями и закрытием окна: иначе Telegram заново спрашивает разрешение.
+   Поток гасим только при уходе со страницы или если кадров нет. */
 function recStop() {
   clearInterval(recTimer);
   if (recRec && recRec.state !== "inactive") { recRec.onstop = null; recRec.stop(); }
-  if (recStream) recStream.getTracks().forEach(t => t.stop());
-  recStream = recRec = null;
+  recRec = null;
 }
-function recClose() { recStop(); $("rec").classList.add("hidden"); $("rec-v").srcObject = null; }
+function recCamGone() {
+  if (recStream) recStream.getTracks().forEach(t => t.stop());
+  recStream = null;
+}
+function recClose() { recStop(); $("rec").classList.add("hidden"); }
+window.addEventListener("pagehide", recCamGone);
 async function recSend(blob, dur) {
   $("rec-hint").textContent = sx("rec_send"); $("rec-btn").disabled = true;
   const url = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(blob); });
@@ -12759,13 +12869,24 @@ async function recSend(blob, dur) {
   } catch (e) { $("rec-hint").textContent = e.message; $("rec-btn").disabled = false; }
 }
 async function recCamera() {
-  if (recStream) return true;
-  try {
-    recStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user", width: {ideal: 480}, height: {ideal: 480}},
-                                                           audio: RAW_AUDIO});
-  } catch (e) { return false; }
-  $("rec-v").srcObject = recStream; $("rec-ph").classList.add("hidden");
-  return true;
+  if (!(recStream && recStream.getVideoTracks().some(t => t.readyState === "live"))) {
+    try {
+      recStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user", width: {ideal: 480}, height: {ideal: 480}},
+                                                             audio: RAW_AUDIO});
+    } catch (e) { recStream = null; return false; }
+  }
+  const v = $("rec-v");
+  v.muted = true; v.setAttribute("playsinline", ""); v.srcObject = recStream;
+  try { await v.play(); } catch (e) {}  // без play() на Android превью чёрное
+  // проверяем, что кадры реально идут: 2,5 с, каждые 200 мс
+  const t0 = Date.now();
+  while (Date.now() - t0 < 2500) {
+    if (v.videoWidth > 0 && v.readyState >= 2) { $("rec-ph").classList.add("hidden"); return true; }
+    await new Promise(ok => setTimeout(ok, 200));
+    try { await v.play(); } catch (e) {}
+  }
+  recCamGone();  // кадров нет — системная камера телефона
+  return false;
 }
 async function openRecorder(r) {
   const minSec = r.min_sec || 3;
@@ -12797,14 +12918,13 @@ async function openRecorder(r) {
       if ((Date.now() - recRec.t0) / 1000 < minSec) return toast(sx("rec_short", {s: minSec}));
       return recRec.stop();
     }
-    const type = ["video/mp4", "video/webm;codecs=vp8,opus", "video/webm"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    const type = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
     const chunks = [];
     recRec = new MediaRecorder(recStream, Object.assign({videoBitsPerSecond: 700000, audioBitsPerSecond: 128000}, type ? {mimeType: type} : {}));
     recRec.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
     recRec.onstop = () => {
       clearInterval(recTimer);
       const dur = (Date.now() - recRec.t0) / 1000, mime = (recRec.mimeType || type || "video/webm").split(";")[0];
-      if (recStream) recStream.getTracks().forEach(t => t.stop()); recStream = null;
       recSend(new Blob(chunks, {type: mime}), dur);
     };
     recRec.t0 = Date.now(); recRec.start(250);
