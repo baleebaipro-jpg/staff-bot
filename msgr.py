@@ -61,6 +61,7 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_links(tg_id INTEGER PRIMARY KEY, billz_id TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_kv(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS msgr_hidden(peer INTEGER PRIMARY KEY, at TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_deleted(number_id INTEGER, peer INTEGER, at TEXT, PRIMARY KEY(number_id, peer));
             CREATE TABLE IF NOT EXISTS msgr_dialogs(number_id INTEGER, peer INTEGER, title TEXT, username TEXT, kind TEXT,
                 last TEXT, PRIMARY KEY(number_id, peer));
             CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
@@ -1088,21 +1089,74 @@ def assign_many(peers, staff_uid: int) -> int:
     return n
 
 
+def _deleted(nid) -> dict:
+    """Чаты, удалённые руководителем из номера (peer → когда). Чат возвращается, если после этого была переписка."""
+    with core.db() as c:
+        return {r["peer"]: r["at"] for r in c.execute("SELECT peer, at FROM msgr_deleted WHERE number_id=?", (int(nid or 0),))}
+
+
 def number_peers(nid) -> list:
     """Все чаты рабочего номера: личные (с кем переписывался, по бизнес-боту) и его группы / каналы.
-    Без номера — все чаты всех рабочих аккаунтов."""
+    Без номера — все чаты всех рабочих аккаунтов. Удалённые руководителем — без них (пока не было новой переписки)."""
     nid = int(nid or 0)
     with core.db() as c:
         if nid:
             conns = [k for k, v in _conn_numbers().items() if v == nid]
             ph = ",".join("?" * len(conns))
-            rows = c.execute(f"SELECT DISTINCT chat_id AS p FROM biz_messages WHERE conn_id IN ({ph})", conns).fetchall() if conns else []
-            groups = c.execute("SELECT peer AS p FROM msgr_groups WHERE number_id=? UNION "
-                               "SELECT peer AS p FROM msgr_dialogs WHERE number_id=? AND kind!='bot'", (nid, nid)).fetchall()
+            rows = c.execute(f"SELECT chat_id AS p, MAX(sent_at) AS t FROM biz_messages WHERE conn_id IN ({ph}) GROUP BY chat_id",
+                             conns).fetchall() if conns else []
+            groups = c.execute("SELECT peer AS p, seen AS t FROM msgr_groups WHERE number_id=? UNION ALL "
+                               "SELECT peer AS p, last AS t FROM msgr_dialogs WHERE number_id=? AND kind!='bot'", (nid, nid)).fetchall()
         else:
-            rows = c.execute("SELECT DISTINCT chat_id AS p FROM biz_messages").fetchall()
-            groups = c.execute("SELECT peer AS p FROM msgr_groups UNION SELECT peer AS p FROM msgr_dialogs WHERE kind!='bot'").fetchall()
-    return list(dict.fromkeys([r["p"] for r in rows if r["p"]] + [r["p"] for r in groups if r["p"]]))
+            rows = c.execute("SELECT DISTINCT chat_id AS p, '' AS t FROM biz_messages").fetchall()
+            groups = c.execute("SELECT peer AS p, '' AS t FROM msgr_groups UNION SELECT peer AS p, '' AS t FROM msgr_dialogs WHERE kind!='bot'").fetchall()
+    gone = _deleted(nid) if nid else {}
+    alive = {}
+    for r in list(rows) + list(groups):
+        p = r["p"]
+        if not p:
+            continue
+        if p in gone and (r["t"] or "") <= gone[p]:
+            alive.setdefault(p, False)
+        else:
+            alive[p] = True
+    return [p for p, ok in alive.items() if ok]
+
+
+def delete_chats(nid: int, peers) -> int:
+    """Руководитель удаляет чаты номера (кабинет → номер → Чаты → 🗑): сразу пропадают из кабинета и у менеджеров,
+    в Telegram рабочего аккаунта удаляются в фоне. История в CRM / «Bot control» остаётся."""
+    nid = int(nid or 0)
+    ps = []
+    for p in (peers or [])[:20000]:
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if p:
+            ps.append(p)
+    if not nid or not ps:
+        return 0
+    mgrs = num_managers(nid)
+    now = _now()
+    with core.db() as c:
+        for p in ps:
+            c.execute("INSERT OR REPLACE INTO msgr_deleted(number_id, peer, at) VALUES(?, ?, ?)", (nid, p, now))
+            c.execute("DELETE FROM msgr_dialogs WHERE number_id=? AND peer=?", (nid, p))
+            c.execute("DELETE FROM msgr_groups WHERE number_id=? AND peer=?", (nid, p))
+            c.execute("DELETE FROM msgr_num_chat_funnel WHERE number_id=? AND peer=?", (nid, p))
+            c.execute("DELETE FROM msgr_assign WHERE peer=?", (p,))
+            c.execute("DELETE FROM msgr_hidden WHERE peer=?", (p,))
+            if mgrs:
+                c.execute(f"DELETE FROM msgr_chat_funnel WHERE peer=? AND staff_uid IN ({','.join('?' * len(mgrs))})", (p, *mgrs))
+
+    def tg():
+        import tgnumbers
+        r = tgnumbers.delete_dialogs(nid, ps)
+        _kv_set(f"delete_res:{nid}", json.dumps(dict(r, at=_now()), ensure_ascii=False)[:2000])
+        print("msgr.delete_chats", nid, r, flush=True)
+    threading.Thread(target=tg, daemon=True).start()
+    return len(ps)
 
 
 _dlg_busy = set()
@@ -1318,6 +1372,10 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
     hidden = hidden_peers()
     nf = num_chat_funnels(number_id) if number_id else {}
+    gone = _deleted(number_id) if number_id else {}
+    if gone:  # удалённые руководителем — пока не было новой переписки
+        groups = [g for g in groups if not (g["peer"] in gone and (g["seen"] or "") <= gone[g["peer"]])]
+        rows = [r for r in rows if not (r["chat_id"] in gone and (r["last"] or "") <= gone[r["chat_id"]])]
     out = []
     groups = sorted(groups, key=lambda g: g["seen"] or "", reverse=True)  # новые группы — сверху
     for g in groups:  # группы и каналы — сверху: по умолчанию их не видит никто
