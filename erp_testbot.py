@@ -1050,7 +1050,7 @@ html.xp .xup{position:relative;overflow:hidden;display:block;width:100%;margin:1
  color:#2a2f38;background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);box-shadow:0 0 0 1px rgba(255,255,255,.6),0 8px 24px rgba(196,181,253,.35);animation:xUpP 2.2s ease-in-out infinite}
 @keyframes xUpP{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
 html.xp .xup:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.85),transparent);animation:xShine 3.2s ease-in-out infinite}
-html.xp .xupc{position:relative;overflow:hidden;display:flex;align-items:center;gap:14px;margin:0 0 12px;padding:16px;border-radius:22px;cursor:pointer;
+html.xp .xupc{position:relative;overflow:hidden;display:flex;align-items:center;gap:14px;margin:2px 0 14px;padding:16px;border-radius:22px;cursor:pointer;
  background:linear-gradient(135deg,rgba(139,92,246,.32),rgba(30,22,58,.92) 55%,rgba(226,232,240,.14));border:1px solid rgba(196,181,253,.45);
  box-shadow:0 0 28px rgba(139,92,246,.25),var(--shadow)}
 html.xp .xupc .xsh{position:absolute;top:0;bottom:0;left:0;width:40%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.16),transparent);animation:xShine 4s ease-in-out infinite;pointer-events:none}
@@ -1337,7 +1337,7 @@ function xpUp() {  // главная XUPING: «🚀 Statusingizni oshiring» —
     <div class="xu-p">${["Bronza", "Plus", "Silver"].map((l, i) => `<b class="q${i}${i === ki ? " on" : ""}">${l}</b>`).join("<i></i>")}</div></div><div class="xu-a">›</div></div>`;
 }
 function xpExtra(t) {
-  return xpUp() + (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
+  return (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
     // RADI Invest: раздел «Инвестиции» — только клиентам, кому руководитель включил (экран инвестиций в основном кабинете)
     + (D.invest && !XP ? `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>` : "")
     + `<div class="card lnk" data-v="rc"><div class="fi">🧾</div><div style="min-width:0"><b>${t.rc}</b><span>${D.receipts ? D.receipts + " " + t.rc_n : t.rc_s}</span></div><div class="ar">›</div></div>`;
@@ -1640,12 +1640,12 @@ function render() {
   if (XP && xtab !== "home") { A.innerHTML = `<div class="fade">${xtab === "tier" ? xTier(t) : xtab === "buy" ? xBuy(t) : xProf(t)}</div>${xNav(t)}`; bindNav(); bindTab(t); return; }
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
-   <div class="hdr"><div class="ava ${XP && D.tier ? D.tier.key : ""}">${XP ? xpAva() : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
+   <div class="hdr"${XP ? ' style="display:none"' : ""}><div class="ava ${XP && D.tier ? D.tier.key : ""}">${XP ? xpAva() : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
     <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}" ${XP ? 'data-goxt="tier"' : ""}>${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
    ${XP ? "" : slider(t)}
-   ${XP ? xCard(t) : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
+   ${XP ? xCard(t) + xpUp() : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="more">${t.more}<span>›</span></div></div>`}
    <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
