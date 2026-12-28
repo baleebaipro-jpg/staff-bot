@@ -612,6 +612,18 @@ def api_relay(uid, data):
         elif act == "copy_del":
             relay.copy_del(data.get("chat_id"), data.get("thread_id"))
             msg = "Убрано из списка"
+        elif act == "cash_place":
+            title = relay.cash_set_place(data.get("chat_id"), data.get("thread_id"))
+            msg = f"Канал: {title} ✅"
+        elif act == "cash_on":
+            relay.cash_set_on(bool(data.get("on")))
+            msg = "Канал с кэшбэком включён ✅" if data.get("on") else "Канал с кэшбэком выключен"
+        elif act == "cash_pct":
+            relay.cash_set_pct(data.get("pct"))
+            msg = "Процент сохранён ✅"
+        elif act == "cash_footer":
+            relay.cash_set_footer(data.get("text"))
+            msg = "Шаблон канала сохранён ✅"
         elif act == "route_dup":
             rid, msg = relay.route_duplicate()
             return jsonify(ok=True, msg=msg, open=f"r{rid}", **relay.panel_state())
@@ -5812,6 +5824,19 @@ function renderRelay(r, msg) {
       ${t.chats.map(c => chatBlock(c, t.name)).join("")}
       ${pf("add-" + t.name, "Добавить группу по ID (бот должен быть админом)", "Добавить", `data-xadd="${t.name}"`)}
     </div>`;
+  const cash = r.cash || {};
+  const cashBlock = `<div style="border-top:1px solid #8883;margin-top:14px;padding-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <b style="font-size:14px">💎 Канал с кэшбэком (весь ассортимент)</b>
+        <button class="btn ${cash.on ? "btn-main" : "btn-soft"}" data-con="${cash.on ? 0 : 1}">${cash.on ? "✅ Вкл" : "⏸ Выкл"}</button></div>
+      <div class="hint" style="font-size:12px;margin-top:6px">Канал: <b>${esc(cash.label || "не выбран")}</b></div>
+      ${pf("cash-place", "Канал по ID (бот — админ). Тема необязательна", "Сохранить канал", `data-cplace="1"`)}
+      <div class="hint" style="font-size:12px;margin:10px 0 4px">Foyda, % от цены Bronza (по умолчанию 30)</div>
+      <div style="display:flex;gap:8px"><input type="number" min="0" max="100" value="${cash.pct ?? 30}" id="cash-pct" style="flex:1">
+        <button class="btn btn-soft" data-cpct="1">Сохранить</button></div>
+      <div class="hint" style="font-size:12px;margin:10px 0 4px">Шаблон внизу поста канала</div>
+      <textarea rows="4" style="width:100%" id="cash-ft" maxlength="500">${esc(cash.footer || "")}</textarea>
+      <button class="btn btn-main" style="width:100%;margin-top:6px" data-cft="1">Сохранить шаблон</button></div>`;
   const copyRows = (r.copy_dests || []).map(d => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
       <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(d.label)} · ${d.delay || 0} сек</span>
       <button class="btn btn-soft" data-cdel="${esc(d.chat_id)}|${esc(d.thread_id || "")}">✕</button></div>`).join("")
@@ -5855,7 +5880,8 @@ function renderRelay(r, msg) {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "priced", cur.on)}
         <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.priced?.source || "")}</b></div>
         ${pf("src-priced", "Изменить откуда (ID группы и тема)", "Сохранить откуда", `data-src="priced"`)}
-        ${(r.targets || []).map(targetBlock).join("")}</div>`;
+        ${(r.targets || []).map(targetBlock).join("")}
+        ${cashBlock}</div>`;
     } else if (rlSec === "copy") {
       inner = `<div class="card" style="margin:6px 0 0">${head(cur.t, "copy", cur.on)}
         <div class="hint" style="font-size:12px;margin-top:6px">Откуда: <b>${esc(S.copy?.source || "")}</b></div>
@@ -5902,6 +5928,10 @@ function renderRelay(r, msg) {
   const cadd = document.getElementById("copy-add-btn");
   if (cadd) cadd.onclick = () => relayAct({action: "copy_add", ...rlPlaceVal("copy-add"), delay: document.getElementById("copy-add-delay").value});
   box.querySelectorAll("[data-cdel]").forEach(b => b.onclick = () => { const [c, t] = b.dataset.cdel.split("|"); relayAct({action: "copy_del", chat_id: c, thread_id: t}); });
+  box.querySelectorAll("[data-con]").forEach(b => b.onclick = () => relayAct({action: "cash_on", on: b.dataset.con === "1"}));
+  box.querySelectorAll("[data-cplace]").forEach(b => b.onclick = () => relayAct({action: "cash_place", ...rlPlaceVal("cash-place")}));
+  box.querySelectorAll("[data-cpct]").forEach(b => b.onclick = () => relayAct({action: "cash_pct", pct: document.getElementById("cash-pct").value}));
+  box.querySelectorAll("[data-cft]").forEach(b => b.onclick = () => relayAct({action: "cash_footer", text: document.getElementById("cash-ft").value}));
   box.querySelectorAll("[data-more]").forEach(b => b.onclick = () => { const m = document.getElementById("rlm-" + b.dataset.more); if (m) m.classList.toggle("hidden"); });
   box.querySelectorAll("[data-dup]").forEach(b => b.onclick = () => relayAct({action: "route_dup"}));
   box.querySelectorAll("[data-ron]").forEach(b => b.onclick = () => relayAct({action: "route_on", id: b.dataset.ron, on: b.dataset.on === "1"}));

@@ -127,7 +127,28 @@ def cfg() -> dict:
         "on": {str(k): bool(v) for k, v in (c.get("on") or {}).items() if k in SECTIONS},
         "sale_date": c.get("sale_date") if c.get("sale_date") in SALE_DATE_MODES else "confirm",
         "copy_routes": [dict(r) for r in (c.get("copy_routes") or []) if isinstance(r, dict) and r.get("id")],
+        "cash": _cash_clean(c.get("cash")),
     }
+
+
+CASH_PCT_DEFAULT = 30  # «Foyda» по умолчанию: 30% от цены
+
+
+def _cash_clean(v) -> dict:
+    """Канал «весь ассортимент с кэшбэк-баллами»: группа, тема, вкл/выкл, процент, шаблон."""
+    v = v if isinstance(v, dict) else {}
+    try:
+        pct = int(v.get("pct", CASH_PCT_DEFAULT))
+    except (TypeError, ValueError):
+        pct = CASH_PCT_DEFAULT
+    return {"on": bool(v.get("on")), "chat_id": v.get("chat_id"), "thread_id": v.get("thread_id"),
+            "title": v.get("title") or "", "pct": min(max(pct, 0), 100), "footer": str(v.get("footer") or "")[:MAX_FOOTER]}
+
+
+def cash_channel():
+    """Канал с кэшбэком, если он включён и выбран; иначе None."""
+    c = cfg()["cash"]
+    return dict(c) if c["on"] and c.get("chat_id") else None
 
 
 def _save(c: dict) -> None:
@@ -361,6 +382,54 @@ def sales_on() -> bool:
 
 # ---------- копии раздела «Пересылка без записи» (дубликаты со своими «откуда» и группами) ----------
 # Каждая копия: {id, title, on, source: {chat_id, thread_id, title}, dests: [как у раздела 2]}.
+
+def cash_set_place(chat_id, thread_id) -> str:
+    chat, thread = parse_place(chat_id, thread_id)
+    title = check_place(chat, thread)
+    c = cfg()
+    c["cash"] = dict(c["cash"], chat_id=chat, thread_id=thread, title=title)
+    _save(c)
+    return title
+
+
+def cash_set_on(on: bool) -> None:
+    c = cfg()
+    if on and not c["cash"].get("chat_id"):
+        raise ValueError("Сначала выберите канал.")
+    c["cash"] = dict(c["cash"], on=bool(on))
+    _save(c)
+
+
+def cash_set_pct(pct) -> None:
+    try:
+        v = int(str(pct).strip())
+    except (TypeError, ValueError):
+        raise ValueError("Процент — целое число от 0 до 100.")
+    if not 0 <= v <= 100:
+        raise ValueError("Процент от 0 до 100.")
+    c = cfg()
+    c["cash"] = dict(c["cash"], pct=v)
+    _save(c)
+
+
+def cash_set_footer(text) -> None:
+    text = (text or "").strip()
+    if len(text) > MAX_FOOTER:
+        raise ValueError(f"Шаблон не длиннее {MAX_FOOTER} знаков.")
+    c = cfg()
+    c["cash"] = dict(c["cash"], footer=text)
+    _save(c)
+
+
+def build_cash_caption(prices: dict, title: str, pct: int, footer: str = "") -> str:
+    """Подпись для канала: цена Bronza (или Silver, если Bronza нет) и «+ Foyda» от процента."""
+    base = prices.get("bronza") or prices.get("silver")
+    if not base:
+        return ""
+    foyda = base * pct // 100
+    price_line = f"{money(base)}✅ (+{money(foyda)} Foyda)"
+    return "\n\n".join(p.strip() for p in [title, price_line, footer] if p and p.strip())[:1024]
+
 
 def copy_routes() -> list:
     return [dict(r, dests=[dict(d) for d in (r.get("dests") or [])]) for r in cfg()["copy_routes"]]
@@ -694,6 +763,8 @@ def panel_state() -> dict:
         "targets": targets,
         "copy_dests": copies,
         "copy_routes": routes,
+        "cash": dict(cfg()["cash"], label=_place_label(cfg()["cash"].get("chat_id"), cfg()["cash"].get("thread_id"),
+                                                      cfg()["cash"].get("title")) if cfg()["cash"].get("chat_id") else "не выбран"),
         "seen": seen_list(),
     }
 
@@ -844,6 +915,14 @@ async def _send(album, context):
                 _later(delay, _deliver_album(dest, label, items, caption, context, on_sent))
                 scheduled.append(label)
             elif await _deliver_album(dest, label, items, caption, context, on_sent):
+                sent.append(label)
+    cash = cash_channel() if section_on("priced") else None
+    if cash:  # канал с кэшбэком: весь ассортимент с ценой и Foyda
+        caption = build_cash_caption(prices, title, cash["pct"], cash.get("footer") or "")
+        if caption:
+            dest = {"chat_id": cash["chat_id"], "thread_id": cash.get("thread_id")}
+            label = cash.get("title") or "канал с кэшбэком"
+            if await _deliver_album(dest, label, items, caption, context):
                 sent.append(label)
     if sent or scheduled:
         if scheduled:
