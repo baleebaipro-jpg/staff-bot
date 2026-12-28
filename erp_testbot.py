@@ -726,6 +726,13 @@ def me_data(uid: int, main: bool = False) -> dict:
         return {"linked": False, "lang": "uz", "slides": _slides()}
     cid = u["client_id"]
     month = core.now().strftime("%Y-%m")
+    try:  # вышел из Plus — неиспользованные обмены Plus отменяются (до того, как читать покупки)
+        import exchanges
+        exchanges.init()
+        with core.db() as c:
+            exchanges.plus_sync(c, cid, co)
+    except Exception:  # noqa: BLE001
+        logging.exception("обмен Plus: проверка статуса")
     with core.db() as c:
         cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()
         rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p ON p.id=s.point_id "
@@ -762,7 +769,12 @@ def me_data(uid: int, main: bool = False) -> dict:
            "month_count": sum(1 for r in rows if r["status"] == "ok" and r["created_at"][:7] == month),
            "sales": [{"id": r["id"], "date": _date(r["created_at"]), "time": r["created_at"][11:16], "sum": net(r),
                       "ret": r["status"] == "return", "point": r.get("point") or "", "loyalty": r["loyalty_amount"] or 0,
-                      "items": items.get(r["id"], []), "url": _url(r["rtoken"])} for r in rows[:50]],
+                      "items": items.get(r["id"], []), "url": _url(r["rtoken"]),
+                      # обмен Plus на эту покупку (1 раз, 30 дней, в день обмена по QR)
+                      "x": {"s": r["id"], "xt": r.get("exch_total") or 0,
+                            "xl": 0 if exchanges.expired(r["created_at"]) else max(0, (r.get("exch_total") or 0) - (r.get("exch_used") or 0)),
+                            "xe": bool((r.get("exch_total") or 0) > (r.get("exch_used") or 0) and exchanges.expired(r["created_at"])),
+                            "xu": _date(str(exchanges.till(r["created_at"]) or ""))} if r.get("exch_plus") == 1 else None} for r in rows[:50]],
            "debts": [{"sale_id": d["sale_id"], "left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due"],
                       "date": d["date"], "overdue": d["state"] == "overdue"} for d in debts],
            "debt": round(sum(d["left"] for d in debts), 2),
@@ -799,8 +811,7 @@ def me_data(uid: int, main: bool = False) -> dict:
         try:
             import shop
             with core.db() as c:
-                m = shop.member(c, cid, co) or {}
-            pct = m.get("loyalty_pct")
+                pct = shop.client_pct(c, cid, co)  # свой % → Plus 30% → общий
             if pct is None:
                 pct = shop.settings().get("loyalty_pct")
             res["cashback"] = round(float(pct), 1) if pct is not None and float(pct) > 0 else 0
@@ -1558,7 +1569,8 @@ async function exClick(t, sid, xl) {
   const ok = await new Promise(res => { try { tg.showConfirm(t.ex_warn, res); } catch (e) { res(confirm(t.ex_warn)); } });
   if (!ok) return;
   try { const r = await (await post("/api/erptest/exch", {sale_id: sid})).json(); if (r.state) D.exch = r.state;
-    if (r.ok && D.exch && (D.exch.by || {})[sid]) { D.inst.forEach(i => { if (i.s === sid) i.xl = Math.max(0, i.xl - 1); }); go("ex"); } else toast(r.key === "friday" ? t.ex_fri.replace("{d}", exDays(t)) : t.ex_no); } catch (e) { toast("⚠️"); }
+    if (r.ok && D.exch && (D.exch.by || {})[sid]) { D.inst.forEach(i => { if (i.s === sid) i.xl = Math.max(0, i.xl - 1); });
+      (D.sales || []).forEach(i => { if (i.x && i.x.s === sid) i.x.xl = Math.max(0, i.x.xl - 1); }); go("ex"); } else toast(r.key === "friday" ? t.ex_fri.replace("{d}", exDays(t)) : t.ex_no); } catch (e) { toast("⚠️"); }
 }
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
@@ -1611,7 +1623,7 @@ function buyList(t) {
   return `<div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${XP ? (x.ret ? t.ret : t.xr) : x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
-      <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
+      <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div>${x.x && (x.x.xl || x.x.xe || (D.exch && (D.exch.by || {})[x.s])) ? exTag(t, x.x) : ""}</div>
      <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
 `;
 }
@@ -1625,6 +1637,7 @@ function bindMain(t) {
   if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
   if (document.getElementById("trk")) bindSlider();
+  A.querySelectorAll("[data-xs]").forEach(b => b.onclick = e => { e.stopPropagation(); exClick(t, +b.dataset.xs, +b.dataset.xl); });
 }
 async function boot() {
   try {

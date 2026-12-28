@@ -11506,7 +11506,8 @@ async function shopClient() {
     <div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length ? c.frozen_list.length + " шт · ближайший до " + c.frozen_list[0].until : "нет", click: "cc-frz", pen: canB || canUnf ? pen("cc-frz-p") : ""})}
-      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
+      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : c.plus && c.plus.on ? "уровень Plus" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
+      ${c.plus && (c.plus.on || c.plus.left || c.plus.month_given) ? tile("🔁 Обмен Plus", c.plus.left ? c.plus.left + " доступно" : "нет", {sub: `этот месяц: выдано ${c.plus.month_given} · обменяли ${c.plus.month_used}` + (c.plus.on ? "" : " · клиент уже не Plus")}) : ""}
       ${tile("Сумма покупок", sm(c.total) + " UZS")}
       ${tile("Самая крупная покупка", sm(c.top) + " UZS")}
       ${tile("Средний чек", sm(c.avg) + " UZS")}
@@ -11567,7 +11568,8 @@ async function shopClient() {
   if (cliTab === "bonus") body = `<div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length + " шт"})}
-      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}</div>
+      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : c.plus && c.plus.on ? "уровень Plus" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
+      ${c.plus && (c.plus.on || c.plus.left || c.plus.month_given) ? tile("🔁 Обмен Plus", c.plus.left ? c.plus.left + " доступно" : "нет", {sub: `этот месяц: выдано ${c.plus.month_given} · обменяли ${c.plus.month_used}` + (c.plus.on ? "" : " · клиент уже не Plus")}) : ""}</div>
     ${canB ? `<button class="btn btn-main" style="width:100%;margin:0 0 12px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}
     ${(c.frozen_list || []).length ? `<div class="tx-date"><span>❄︎ Замороженные бонусы</span><span class="hint" style="font-size:13px">${sm(c.frozen)}</span></div>
       <div class="card" style="padding:4px 16px">${frozenRows()}</div>` : ""}
@@ -12289,7 +12291,9 @@ async function shopReport(kind) {
       ${kv("Бонусы", sm(r.bonus))}${kv("Продано товаров, шт.", r.units)}${kv("Выдано в долг (не в выручке)", `<span style="color:var(--red)">${sm(r.debt)}</span>`)}${kv("Погашено долгов", `<span style="color:var(--green)">${sm(r.repaid)}</span>`)}${kv("Возвратов", r.returns)}</div>
     ${r.by_pay.length ? `<div class="card"><b>💳 По оплатам</b>${bars(r.by_pay)}</div>` : ""}
     ${r.by_point.length ? `<div class="card"><b>🏪 По магазинам</b>${bars(r.by_point)}</div>` : ""}
-    ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}`;
+    ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}
+    ${r.tiers ? `<div class="card"><b>💎 Уровни клиентов</b>${kv("Обменов Plus выдано (покупок Plus)", r.tiers.plus_given)}${kv("Обменов Plus сделано", r.tiers.plus_used)}
+      <div class="hint" style="margin:10px 0 2px">Начислено кэшбэка (баллов) по уровням</div>${r.tiers.cash.map(([k, v, n]) => kv(esc(k) + ` <small class="hint">${n} покуп.</small>`, sm(v))).join("")}</div>` : ""}`;
   if (kind === "sellers") h = r.items.length ? r.items.map((x, i) => `<div class="card"><div class="inv-top"><b style="font-size:16px">${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.total)}</b></div>
       <div class="pmeta" style="margin-top:6px"><span>${x.count} продаж · ср. чек ${sm(x.avg)}</span><span>${x.clients} клиентов</span></div>
       ${x.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">💳 в том числе погашения долгов ${sm(x.repaid)}</div>` : ""}
@@ -12622,6 +12626,7 @@ function shopSettings() {
       <div class="two"><div><div class="f-lbl" style="margin-top:0">% по умолчанию</div><input id="ss-pct" inputmode="decimal" value="${st.loyalty_pct}"></div>
         <div><div class="f-lbl" style="margin-top:0">Оплата баллами до, %</div><input id="ss-lim" inputmode="decimal" value="${st.spend_limit_pct}"></div></div>
       <div class="f-lbl">Сгорание: через сколько дней без покупок (0 — не сгорают)</div><input id="ss-exp" inputmode="numeric" value="${st.loyalty_expire_days}">
+      ${S.company === 1 ? `<div class="f-lbl">💎 Кэшбэк уровня Plus, % (личный % клиента — главнее)</div><input id="ss-plus" inputmode="decimal" value="${st.plus_pct ?? 30}">` : ""}
       ${S.company === 1 ? `<div class="f-lbl">🥈 Минимум покупок для Silver, UZS (0 — выключено)</div><input id="ss-silver" inputmode="numeric" value="${st.silver_min ? sm(st.silver_min) : ""}" placeholder="например 10 000 000">
       <div class="hint" style="font-size:12px;margin:4px 2px 0">Клиент Bronza набрал эту сумму покупок за всё время — у него само включается «🥈 Повышение до Silver» и приходит сообщение в боте. Выключить можно вручную в карточке.</div>` : ""}
       <div class="sw-row" style="border-top:1px solid var(--line)"><div><b>ERP — основной для клиентов</b><div class="hint" style="font-size:12px">«Спасибо за покупку» и баллы в кабинете клиента — из ERP. На тестовый месяц оставьте выключенным.</div></div>
@@ -12645,7 +12650,7 @@ function shopSettings() {
   if ($("sp-edit")) $("sp-edit").onclick = () => { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); };
   if ($("fx-save")) $("fx-save").onclick = () => post({action: "fx", USD: $("fx-usd").value, CNY: $("fx-cny").value});
   if ($("ss-save")) $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
-    loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked, ...($("ss-silver") ? {silver_min: snum($("ss-silver").value)} : {})});
+    loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked, ...($("ss-silver") ? {silver_min: snum($("ss-silver").value)} : {}), ...($("ss-plus") ? {plus_pct: $("ss-plus").value} : {})});
   if ($("pt-list")) {  // «💳 Типы оплаты»: одна таблица, «＋ Добавить», одна кнопка «Сохранить»
     const KIND = {normal: "Обычная", nasiya: "❄︎ Рассрочка (замороженный бонус)", debt: "📝 В долг"};
     const pt = S.pay_types.map(t => ({id: t.id, icon: t.icon || "💳", title: t.title, kind: t.kind, active: !!t.active}));
