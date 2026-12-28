@@ -244,11 +244,12 @@ def dialogs(nid: int, limit=None) -> list:
             async for d in cl.iter_dialogs(limit=limit):
                 e = d.entity
                 if d.is_user:
-                    if getattr(e, "bot", False) or getattr(e, "is_self", False) or getattr(e, "deleted", False) or e.id == 777000:
+                    if getattr(e, "is_self", False) or getattr(e, "deleted", False) or e.id == 777000:
                         continue
                     name = " ".join(x for x in (getattr(e, "first_name", "") or "", getattr(e, "last_name", "") or "") if x).strip()
                     out.append({"peer": e.id, "title": name or getattr(e, "phone", "") or str(e.id),
-                                "username": getattr(e, "username", "") or "", "kind": "user"})
+                                "username": getattr(e, "username", "") or "",
+                                "kind": "bot" if getattr(e, "bot", False) else "user"})  # боты — только для вкладки «🤖 Боты» в кабинете
                 else:
                     out.append({"peer": -e.id, "title": getattr(e, "title", "") or str(e.id), "username": "",
                                 "kind": "channel" if d.is_channel and not d.is_group else "group"})
@@ -258,6 +259,46 @@ def dialogs(nid: int, limit=None) -> list:
         return out
 
     return _run(go(), timeout=600 if limit is None else 120)
+
+
+def delete_dialogs(nid: int, peers) -> dict:
+    """Удалить чаты из рабочего аккаунта (кабинет → номер → Чаты → 🗑): личные — история только у нас
+    (у клиента переписка остаётся), группы и каналы — аккаунт выходит (сами группы не удаляются)."""
+    session, _pw = _session(nid)
+    if not session:
+        return {"ok": False, "error": "номер не подключён на сервере", "done": 0}
+    want = {int(p) for p in (peers or []) if str(p).lstrip("-").isdigit() and int(p)}
+
+    async def go():
+        cl = _client(session)
+        cl.flood_sleep_threshold = 300  # много чатов подряд — Telegram просит подождать, ждём сами
+        await cl.connect()
+        done, fail = 0, []
+        try:
+            if not await cl.is_user_authorized():
+                raise RuntimeError("вход сервера в аккаунт завершён — переподключите номер")
+            left = set(want)
+            async for d in cl.iter_dialogs():
+                key = d.entity.id if d.is_user else -d.entity.id
+                if key not in left:
+                    continue
+                left.discard(key)
+                try:
+                    await cl.delete_dialog(d.entity, revoke=False)
+                    done += 1
+                except Exception as e:  # noqa: BLE001
+                    fail.append(f"{key}: {e}")
+                await asyncio.sleep(0.4)
+                if not left:
+                    break
+        finally:
+            await cl.disconnect()
+        return {"ok": True, "done": done, "failed": fail, "not_found": len(left)}
+
+    try:
+        return _run(go(), timeout=1800)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "done": 0}
 
 
 # ---------- вход телефона по ключу ----------
