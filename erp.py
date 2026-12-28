@@ -48,8 +48,13 @@ def _secret() -> str:
     return os.getenv("BILLZ_SECRET_TOKEN", "").strip()
 
 
+def off() -> bool:
+    """Связь с BILLZ отключена полностью (config.BILLZ_OFF) — ни одного запроса в BILLZ."""
+    return bool(getattr(config, "BILLZ_OFF", False))
+
+
 def enabled() -> bool:
-    return bool(_secret())
+    return bool(_secret()) and not off()
 
 
 def sync_on() -> bool:
@@ -58,6 +63,8 @@ def sync_on() -> bool:
 
 
 def _http(method: str, path: str, params: dict = None, body: dict = None, token: str = None, timeout: int = TIMEOUT):
+    if off():
+        raise BillzError("Связь с BILLZ отключена — работаем только с R-Kassa")
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     headers = {"platform-id": PLATFORM_ID, "Accept": "application/json",
                # без нормального User-Agent защита сайта (Cloudflare) может отклонять запросы программы

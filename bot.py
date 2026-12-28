@@ -154,6 +154,18 @@ async def client_invite_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await update.callback_query.answer()
             except TelegramError:
                 pass
+        if access == "erp" and config.WEBAPP_URL:
+            lang = "uz"  # без выбора языка — узбекский по умолчанию (как в кабинете)
+        if m and m.contact and m.contact.user_id == u.id and access == "erp" and config.WEBAPP_URL:
+            if not await hamyon_contact(update, m):  # номер из «👛 Hamyon»: есть в RADI ERP — регистрация, нет — отказ
+                await m.reply_text(i18n.t(lang, "access_denied"), reply_markup=hamyon_only_kb(lang))
+            raise ApplicationHandlerStop
+        if m and access == "erp" and config.WEBAPP_URL:  # новый человек — сразу «👛 Hamyon» (без языка и кнопки номера)
+            try:
+                await hamyon_start(m, lang)
+            except TelegramError:
+                pass
+            raise ApplicationHandlerStop
         if m and m.contact and m.contact.user_id == u.id:
             ok = (core.erp_client(m.contact.phone_number) if access == "erp"  # RADI ERP — мгновенно, без BILLZ
                   else (await asyncio.to_thread(core.in_billz, m.contact.phone_number)
@@ -277,19 +289,50 @@ async def silver_offer(update: Update, lang: str, cl: dict) -> None:
         [[InlineKeyboardButton(i18n.t(lang, "silver_btn"), url=config.SILVER_UPGRADE_URL)]]))
 
 
+def hamyon_only_kb(lang):
+    """Нижнее меню нового человека: только «👛 Hamyon» (номер и проверку в RADI ERP делает мини-приложение)."""
+    return ReplyKeyboardMarkup([[KeyboardButton(i18n.t(lang, "btn_hamyon"), web_app=WebAppInfo(url=config.WEBAPP_URL))]],
+                               resize_keyboard=True)
+
+
+async def hamyon_start(m, lang) -> None:
+    """Старт без шагов в чате: приветствие + «👛 Hamyon» (в меню и кнопкой в сообщении). Язык — узбекский по умолчанию."""
+    await m.reply_text(i18n.t(lang, "hamyon_start"), reply_markup=hamyon_only_kb(lang))
+    await m.reply_text(i18n.t(lang, "hamyon_msg"), reply_markup=cabinet_button(i18n.t(lang, "hamyon_btn")))
+
+
+async def hamyon_contact(update: Update, m) -> bool:
+    """Номер пришёл в чат (из мини-приложения «Hamyon»): зарегистрировать по RADI ERP, карточку убрать.
+    True — клиент зарегистрирован (показано меню), False — номера в RADI ERP нет."""
+    import clientauth
+    u = update.effective_user
+    was = (core.get_client(u.id) or {}).get("step") == "done"
+    clientauth.contact_seen(u.id, m.contact.phone_number)
+    ok = await asyncio.to_thread(clientauth.register, u.id, m.contact.phone_number, u.first_name or "", u.username or "")
+    try:
+        await m.delete()
+    except TelegramError:
+        pass
+    if ok and not was:
+        await client_menu(update, greet=True)
+    return ok
+
+
 def client_keyboard(uid: int):
     cl = core.get_client(uid) or {}
     lang = cl.get("lang")
     step = cl.get("step")
-    if not cl.get("phone"):
-        return ReplyKeyboardMarkup([[KeyboardButton(i18n.t(lang, "btn_phone"), request_contact=True)]],
-                                   resize_keyboard=True, one_time_keyboard=True)
+    if not cl.get("phone"):  # номер — через «👛 Hamyon» (мини-приложение), кнопки «Raqamni yuborish» больше нет
+        return hamyon_only_kb(lang) if config.WEBAPP_URL else ReplyKeyboardMarkup(
+            [[KeyboardButton(i18n.t(lang, "btn_phone"), request_contact=True)]], resize_keyboard=True, one_time_keyboard=True)
     if step in ("name", "birth"):
         return ReplyKeyboardRemove()
     # В меню — только «Мой менеджер», «Язык», «Выход». Кабинет (бонусы, покупки, долг, каталог) — синяя кнопка «Kabinet»
     # слева от поля ввода: кнопки нижнего меню не передают кабинету, кто нажал (кабинет и KATALOG оттуда не открывались).
     # Старые кнопки (Бонусы, Канал, Долг…) у кого остались — по-прежнему отвечают и обновляют меню.
-    return ReplyKeyboardMarkup([
+    # «👛 Hamyon» — кабинет из нижнего меню: подписи Telegram нет, кабинет один раз просит номер (clientauth.py)
+    rows = [[KeyboardButton(i18n.t(lang, "btn_hamyon"), web_app=WebAppInfo(url=config.WEBAPP_URL))]] if config.WEBAPP_URL else []
+    return ReplyKeyboardMarkup(rows + [
         [i18n.t(lang, "btn_manager")],
         [i18n.t(lang, "btn_lang"), i18n.t(lang, "btn_logout")],
     ], resize_keyboard=True)
@@ -319,8 +362,13 @@ async def client_menu(update: Update, greet: bool = False) -> None:
     subs.apply_pending(u.id)  # статус из канала подписки, полученный до регистрации
     cl = core.get_client(u.id)
     lang = cl.get("lang")
+    if not lang and config.WEBAPP_URL:  # выбора языка в начале нет — узбекский (сменить: «🌐 Til» / кабинет)
+        core.update_client(u.id, lang="uz")
+        cl, lang = core.get_client(u.id), "uz"
     if not lang:  # шаг 1 — язык
         return await reply(update, i18n.t(None, "choose_lang"), reply_markup=lang_buttons())
+    if not cl.get("phone") and config.WEBAPP_URL and update.effective_message:  # номер — в «👛 Hamyon»
+        return await hamyon_start(update.effective_message, lang)
     if not cl.get("phone"):  # шаг 2 — номер
         return await reply(update, i18n.t(lang, "greet", name=u.first_name) + "\n\n" + i18n.t(lang, "ask_phone"),
                            reply_markup=client_keyboard(u.id))
@@ -339,6 +387,8 @@ async def client_menu(update: Update, greet: bool = False) -> None:
         except Exception:  # noqa: BLE001
             logging.exception("BILLZ: обновление при показе меню")
     await reply(update, text, reply_markup=client_keyboard(u.id))
+    if config.WEBAPP_URL:  # кнопка прямо в сообщении — многие не находят кнопки бота (открывает сразу, без номера)
+        await reply(update, i18n.t(lang, "hamyon_msg"), reply_markup=cabinet_button(i18n.t(lang, "hamyon_btn")))
 
 
 async def choose_lang(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -384,6 +434,12 @@ async def got_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     lang = cl.get("lang")
     if contact.user_id != u.id:
         return await reply(update, i18n.t(lang, "wrong_contact"), reply_markup=client_keyboard(u.id))
+    if in_client_bot(context) and config.WEBAPP_URL and (cl.get("step") == "done" or cl.get("step") in (None, "")):
+        # номер из «👛 Hamyon»: регистрация по RADI ERP (имя, дата рождения), карточку из чата убрать
+        if await hamyon_contact(update, update.message):
+            return
+    if in_client_bot(context) and cl.get("step") == "done":
+        return
     core.save_client(u.id, phone=contact.phone_number, first_name=u.first_name or "", username=u.username or "")
     if known(u.id) and not in_client_bot(context):
         return await reply(update, st.s(core.staff_lang(u.id), "phone_saved"), reply_markup=keyboard(u.id))
@@ -1146,6 +1202,19 @@ async def invest_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             pass
 
 
+async def invest_received_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Инвестор (сотрудник в RADI TEAM, клиент в XUPING Bonus): «✅ Получил» под сообщением о выплате."""
+    q = update.callback_query
+    _, inv_id, n = q.data.split(":")
+    ok, msg = await asyncio.to_thread(invest_mod.received, q.from_user.id, int(inv_id), int(n))
+    await q.answer(msg[:190], show_alert=not ok)
+    if ok:
+        try:
+            await q.edit_message_text((q.message.text or "") + "\n\n" + msg)
+        except TelegramError:
+            pass
+
+
 async def other(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     if not known(uid):
@@ -1192,6 +1261,10 @@ def _periodic_sync() -> list:
         import followup
         followup.tick()  # обратная связь с клиентом на следующий день после покупки
         shop.daily()  # ERP: напоминания о разморозке бонусов, сгорание баллов
+        import bonus_week
+        bonus_week.tick()  # XUPING Bonus: каждую субботу в 11:00 — напоминание о баллах и бонусах
+        import status_week
+        status_week.tick()  # XUPING Bonus: каждый понедельник с 14:00 — «статус можно повысить в Hamyon»
         erp.start_purchase_watch()  # «спасибо за покупку» — проверка продаж каждые 30 с (запускается один раз)
     except Exception:
         logging.exception("Ошибка запланированных постов")
@@ -1223,6 +1296,7 @@ def _periodic_sync() -> list:
         if invest_mod.ON:
             invest_mod.check_rating_day()
             invest_mod.check_matured()
+            invest_mod.check_receipts()
     except Exception:
         logging.exception("Ошибка при проверке сроков инвестиций")
     return expired
@@ -1334,7 +1408,9 @@ async def outbox_loop(app: Application, client_app: Application = None) -> None:
                         markup = cabinet_button(i18n.t(cl.get("lang"), "open_cabinet_btn"))
                     elif m.get("markup"):
                         markup = InlineKeyboardMarkup([[
-                            InlineKeyboardButton(t, url=d[4:]) if d.startswith("url:") else InlineKeyboardButton(t, callback_data=d)
+                            InlineKeyboardButton(t, url=d[4:]) if d.startswith("url:")
+                            else InlineKeyboardButton(t, web_app=WebAppInfo(url=config.WEBAPP_URL)) if d == "webapp"  # кабинет (initData)
+                            else InlineKeyboardButton(t, callback_data=d)
                             for t, d in row] for row in json.loads(m["markup"])])
                     sender = _bot_for(m, app, client_app)
                     if (m.get("photo") or "").startswith("doc:"):  # файл (выгрузка): путь на диске
@@ -1779,7 +1855,8 @@ def _s3_buttons(sid: int):
     if not e.get("date_set") and not any(v[0] == "ok" for v in st.values()):
         return _date_buttons(sid, e)
     rows = []
-    if st["billz"][0] == "wait" and savdo.can_run(savdo.get(sid).get("plan") or {}):
+    import erp
+    if st["billz"][0] == "wait" and not erp.off() and savdo.can_run(savdo.get(sid).get("plan") or {}):
         rows.append([InlineKeyboardButton("1️⃣ ✅ BILLZ", callback_data=f"s3:b:{sid}")])
     if st["erp"][0] in ("wait", "fail"):
         rows.append([InlineKeyboardButton("2️⃣ ✅ RADI ERP", callback_data=f"s3:e:{sid}")])
@@ -2172,6 +2249,7 @@ def build_client_app() -> Application:
     capp.add_handler(TypeHandler(Update, gate), group=-1)
     capp.add_handler(CommandHandler("start", client_start))
     capp.add_handler(CallbackQueryHandler(choose_lang, pattern=r"^lang:"))
+    capp.add_handler(CallbackQueryHandler(invest_received_button, pattern=r"^inv_rcv:\d+:\d+$"))
     capp.add_handler(ChatJoinRequestHandler(channel_join_request))
     capp.add_handler(CallbackQueryHandler(client_logout, pattern=r"^clogout:(yes|no)$"))
     capp.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.CONTACT, got_contact))
@@ -2199,7 +2277,7 @@ async def _run_both(app: Application, capp: Application) -> None:
         await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         await set_menu_button(app)
         if capp:
-            await set_menu_button(capp)
+            await set_menu_button(capp, "Hamyon")  # XUPING Bonus: синяя кнопка слева — «Hamyon» (кабинет)
             await capp.start()
             await capp.updater.start_polling(allowed_updates=Update.ALL_TYPES)
             asyncio.create_task(subs.sync_loop(capp.bot))  # подписка: подогнать тех, кто уже в каналах
@@ -2270,6 +2348,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(choose_lang, pattern=r"^lang:"))
     app.add_handler(CallbackQueryHandler(client_logout, pattern=r"^clogout:(yes|no)$"))
     app.add_handler(CallbackQueryHandler(choose_staff_lang, pattern=r"^slang:(uz|ru)$"))
+    app.add_handler(CallbackQueryHandler(invest_received_button, pattern=r"^inv_rcv:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(invest_button, pattern=r"^(inv(_early)?:(ok|no):\d+|inv_lvl:\d{4}-\d{2}:\w+|inv_pay:\d+:(online|offline)|inv_acc:(ok|no):\d+)$"))
     # кнопки сотрудника — на любом из языков (uz / ru)
     app.add_handler(MessageHandler(filters.Text(st.variants("btn_in")), came))

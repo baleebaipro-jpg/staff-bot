@@ -11,6 +11,7 @@
 import hashlib
 import json
 import secrets
+import threading
 import time
 from datetime import timedelta
 
@@ -59,6 +60,10 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_codes(code TEXT PRIMARY KEY, name TEXT, created_by INTEGER, expires REAL);
             CREATE TABLE IF NOT EXISTS msgr_links(tg_id INTEGER PRIMARY KEY, billz_id TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_kv(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_hidden(peer INTEGER PRIMARY KEY, at TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_deleted(number_id INTEGER, peer INTEGER, at TEXT, PRIMARY KEY(number_id, peer));
+            CREATE TABLE IF NOT EXISTS msgr_dialogs(number_id INTEGER, peer INTEGER, title TEXT, username TEXT, kind TEXT,
+                last TEXT, PRIMARY KEY(number_id, peer));
             CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_assign(peer INTEGER PRIMARY KEY, staff_uid INTEGER, at TEXT, how TEXT);
             CREATE TABLE IF NOT EXISTS msgr_groups(peer INTEGER PRIMARY KEY, title TEXT, kind TEXT, seen TEXT);
@@ -71,6 +76,9 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_chat_funnel(
                 staff_uid INTEGER, peer INTEGER, idx INTEGER, stage INTEGER DEFAULT 1, at TEXT,
                 PRIMARY KEY(staff_uid, peer));
+            CREATE TABLE IF NOT EXISTS msgr_num_chat_funnel(
+                number_id INTEGER, peer INTEGER, idx INTEGER, stage INTEGER DEFAULT 1, at TEXT,
+                PRIMARY KEY(number_id, peer));
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
                            ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode"),
@@ -328,9 +336,31 @@ def mgr_login(login: str, password: str, login_token: str, device_name: str = ""
     return out
 
 
-def funnels() -> list:
-    """Воронки (категории клиента) — фиксированные."""
+def funnels(nid=0) -> list:
+    """Названия трёх воронок (категорий клиента). У номера — свои, если руководитель переименовал
+    (кабинет → номер → Воронки и этапы → «✏️ Названия воронок»); иначе — стандартные."""
+    names = _num_raw(nid).get("funnels") if nid else None
+    if isinstance(names, list) and len(names) == FUNNEL_COUNT:
+        return [str(x).strip()[:20] or FUNNELS[i] for i, x in enumerate(names)]
     return list(FUNNELS)
+
+
+def set_num_funnels(nid: int, names) -> dict:
+    nid = int(nid or 0)
+    if not nid:
+        return {"ok": False, "error": "Нет номера."}
+    names = [str(x or "").strip()[:20] for x in (names or [])][:FUNNEL_COUNT]
+    if len(names) != FUNNEL_COUNT or not all(names):
+        return {"ok": False, "error": "Заполните названия всех трёх воронок."}
+    if len({x.lower() for x in names}) != FUNNEL_COUNT:
+        return {"ok": False, "error": "Названия воронок не должны повторяться."}
+    d = _num_raw(nid)
+    if names == FUNNELS:
+        d.pop("funnels", None)
+    else:
+        d["funnels"] = names
+    _num_write(nid, d)
+    return {"ok": True, "funnels": funnels(nid)}
 
 
 def _clamp_funnel(f) -> int:
@@ -466,6 +496,11 @@ def copy_num_stages(from_nid: int, to_nid: int) -> dict:
         return {"ok": False, "error": "Нет номера."}
     d = _num_raw(to_nid)
     d["stages"] = num_settings(int(from_nid or 0))["stages"]
+    src = _num_raw(int(from_nid or 0)).get("funnels")  # и названия воронок
+    if src:
+        d["funnels"] = src
+    else:
+        d.pop("funnels", None)
     _num_write(to_nid, d)
     return {"ok": True}
 
@@ -513,38 +548,77 @@ def num_managers(nid: int) -> list:
 
 def num_stats() -> dict:
     """Для списка номеров: сколько менеджеров и чатов у каждого."""
-    conns = _conn_numbers()
-    chats = {}
     with core.db() as c:
-        for r in c.execute("SELECT conn_id, COUNT(DISTINCT chat_id) AS n FROM biz_messages GROUP BY conn_id"):
-            nid = conns.get(r["conn_id"])
-            if nid:
-                chats[nid] = chats.get(nid, 0) + r["n"]
         ids = [r["id"] for r in c.execute("SELECT id FROM msgr_numbers")]
-    return {str(n): {"managers": len(num_managers(n)), "chats": chats.get(n, 0)} for n in ids}
+    return {str(n): {"managers": len(num_managers(n)), "chats": len(number_peers(n)), "err": dialogs_error(n)} for n in ids}
 
 
-def chat_funnels(staff_uid: int) -> dict:
+def _num_chat_rows(nid) -> list:
+    """Воронка / этап чатов, выставленные руководителем в кабинете для всего номера."""
+    if not nid:
+        return []
+    with core.db() as c:
+        return c.execute("SELECT peer, idx, stage FROM msgr_num_chat_funnel WHERE number_id=?", (int(nid),)).fetchall()
+
+
+def chat_funnels(staff_uid: int, nid=0) -> dict:
+    """peer → воронка у менеджера: что выставил руководитель для номера, поверх — что менеджер переносил сам."""
+    out = {str(r["peer"]): int(r["idx"] or 1) for r in _num_chat_rows(nid)}
     with core.db() as c:
         rows = c.execute("SELECT peer, idx FROM msgr_chat_funnel WHERE staff_uid=?", (int(staff_uid or 0),)).fetchall()
-    return {str(r["peer"]): int(r["idx"] or 1) for r in rows}
+    out.update({str(r["peer"]): int(r["idx"] or 1) for r in rows})
+    return out
 
 
-def chat_stages(staff_uid: int) -> dict:
+def chat_stages(staff_uid: int, nid=0) -> dict:
+    out = {str(r["peer"]): int(r["stage"] or 1) for r in _num_chat_rows(nid)}
     with core.db() as c:
         rows = c.execute("SELECT peer, stage FROM msgr_chat_funnel WHERE staff_uid=?", (int(staff_uid or 0),)).fetchall()
-    return {str(r["peer"]): int(r["stage"] or 1) for r in rows}
+    out.update({str(r["peer"]): int(r["stage"] or 1) for r in rows})
+    return out
 
 
 def _set_chat(me: int, peer: int, funnel: int, stage: int) -> None:
     funnel = _clamp_funnel(funnel)
     stage = max(1, min(STAGE_MAX, int(stage or 1)))
+    with core.db() as c:  # строка хранится и для 1 / 1 — иначе сработала бы воронка, выставленная руководителем
+        c.execute("INSERT OR REPLACE INTO msgr_chat_funnel(staff_uid, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
+                  (me, peer, funnel, stage, _now()))
+
+
+def set_num_chat_funnel(nid: int, peers, funnel: int, stage: int = 1) -> int:
+    """Руководитель (кабинет → номер → Чаты) ставит чаты в воронку / этап — у всех менеджеров этого номера.
+    Личные переносы менеджеров для этих чатов сбрасываются, чтобы сразу было видно выбранное."""
+    nid = int(nid or 0)
+    if not nid:
+        return 0
+    funnel = _clamp_funnel(funnel)
+    stage = max(1, min(STAGE_MAX, int(stage or 1)))
+    mgrs = num_managers(nid)
+    n = 0
     with core.db() as c:
-        if funnel <= 1 and stage <= 1:
-            c.execute("DELETE FROM msgr_chat_funnel WHERE staff_uid=? AND peer=?", (me, peer))
-        else:
-            c.execute("INSERT OR REPLACE INTO msgr_chat_funnel(staff_uid, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
-                      (me, peer, funnel, stage, _now()))
+        for p in (peers or [])[:20000]:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                continue
+            if not p:
+                continue
+            if funnel <= 1 and stage <= 1:
+                c.execute("DELETE FROM msgr_num_chat_funnel WHERE number_id=? AND peer=?", (nid, p))
+            else:
+                c.execute("INSERT OR REPLACE INTO msgr_num_chat_funnel(number_id, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
+                          (nid, p, funnel, stage, _now()))
+            if mgrs:
+                c.execute(f"DELETE FROM msgr_chat_funnel WHERE peer=? AND staff_uid IN ({','.join('?' * len(mgrs))})",
+                          (p, *mgrs))
+            n += 1
+    return n
+
+
+def num_chat_funnels(nid) -> dict:
+    """Для кабинета: peer → [воронка, этап], выставленные руководителем для номера."""
+    return {r["peer"]: [int(r["idx"] or 1), int(r["stage"] or 1)] for r in _num_chat_rows(nid)}
 
 
 def set_chat_funnel(dev: dict, peer: int, funnel: int) -> dict:
@@ -567,7 +641,7 @@ def set_chat_stage(dev: dict, peer: int, stage: int) -> dict:
     if not staff_perms(me)["perms"].get("move_stage"):
         return {"ok": False, "error": "Переносить клиентов запрещено руководителем."}
     peer = int(peer or 0)
-    cur = chat_funnels(me).get(str(peer), 1)
+    cur = chat_funnels(me, (dev or {}).get("number_id")).get(str(peer), 1)
     _set_chat(me, peer, cur, stage)
     return {"ok": True, "stage": max(1, min(STAGE_MAX, int(stage or 1)))}
 
@@ -884,7 +958,8 @@ def deleted(chat_id: int, limit: int = 100) -> list:
 # Группы и каналы — только назначенным.
 
 def staff_perms(staff_uid: int) -> dict:
-    """Доступы сотрудника: свои (если заданы) поверх общих «по умолчанию»; see_others: 0 — не видит чужие, 1 — только чтение."""
+    """Доступы сотрудника: свои (если заданы) поверх общих «по умолчанию»; see_others: 0 — не видит чужие,
+    1 — только чтение, 2 — «новый менеджер»: видит все чаты своего номера (старые и новые) и пишет во все."""
     s = settings()
     base = s["perms"]
     with core.db() as c:
@@ -905,7 +980,7 @@ def save_staff(staff_uid: int, perms=None, see_others=None, reset: bool = False,
                                  else (contacts_mode if contacts_mode in CONTACTS_MODES else ""))
     own = None if reset else ({k: bool(v) for k, v in (perms or {}).items() if k in PERMS} if perms is not None
                               else (cur["perms"] if cur["custom"] else None))
-    see = int(see_others) if see_others is not None else cur["see_others"]
+    see = max(0, min(2, int(see_others))) if see_others is not None else cur["see_others"]
     with core.db() as c:
         c.execute("INSERT INTO msgr_staff(staff_uid, perms, see_others, contacts_mode) VALUES(?, ?, ?, ?) "
                   "ON CONFLICT(staff_uid) DO UPDATE SET perms=excluded.perms, see_others=excluded.see_others, "
@@ -934,6 +1009,8 @@ def claim(dev: dict, peer: int) -> dict:
     who = owner_of(peer)
     if who == me and me:
         return {"ok": True, "mine": True}
+    if me and staff_perms(me)["see_others"] == 2:  # «новый менеджер» — пишет во все чаты, ничего не закрепляя
+        return {"ok": True, "mine": True}
     if who:
         return {"ok": False, "taken": True, "by": core.name(who)}
     if num_settings((dev or {}).get("number_id"))["assign_mode"] == "first" and me and peer > 0:
@@ -949,15 +1026,271 @@ def assignments_for(dev: dict) -> dict:
     with core.db() as c:
         rows = c.execute("SELECT peer, staff_uid FROM msgr_assign").fetchall()
     sp = staff_perms(me)
-    return {"enabled": bool(me), "mode": s["assign_mode"], "unassigned_visible": s["unassigned_visible"],
-            "see_others": sp["see_others"],
-            "contacts": sp["contacts_mode"],         # контакты и поиск: mine / none / all
-            "mine": [r["peer"] for r in rows if r["staff_uid"] == me],
-            "others": [r["peer"] for r in rows if r["staff_uid"] != me],
-            "funnels": funnels(),                   # 3 воронки (категории клиента)
+    hidden = hidden_peers()
+    mine = [r["peer"] for r in rows if r["staff_uid"] == me and r["peer"] not in hidden]
+    others = [r["peer"] for r in rows if r["staff_uid"] != me and r["peer"] not in hidden]
+    mode, unassigned, see, contacts = s["assign_mode"], s["unassigned_visible"], sp["see_others"], sp["contacts_mode"]
+    if see == 2 and me:
+        refresh_dialogs((dev or {}).get("number_id"), first_wait=True)
+        # «Новый менеджер»: все чаты номера — его (и те, что были до него), писать можно везде; скрытые — не видны.
+        # Для приложения это обычный режим «мои чаты», поэтому работает и в уже установленных версиях.
+        own = set(number_peers((dev or {}).get("number_id")))
+        mine = sorted((own | set(mine)) - hidden)
+        others = [p for p in others if p not in own]  # чаты других рабочих номеров — не его
+        mode, unassigned, see = "first", True, 0
+        if contacts == "mine":
+            contacts = "all"
+    return {"enabled": bool(me), "mode": mode, "unassigned_visible": unassigned,
+            "see_others": see, "all_chats": sp["see_others"] == 2,
+            "contacts": contacts,                    # контакты и поиск: mine / none / all
+            "mine": mine,
+            "others": others + sorted(hidden),       # скрытые — как чужие (не видны), и отдельным списком
+            "hidden": sorted(hidden),
+            "funnels": funnels((dev or {}).get("number_id")),  # 3 воронки (названия — свои у номера)
             "stages": s["stages"],                  # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
-            "chat_funnels": chat_funnels(me),       # peer -> номер воронки (1..3)
-            "chat_stages": chat_stages(me)}         # peer -> номер этапа внутри воронки (1..10)
+            "chat_funnels": chat_funnels(me, (dev or {}).get("number_id")),  # peer -> номер воронки (1..3)
+            "chat_stages": chat_stages(me, (dev or {}).get("number_id"))}         # peer -> номер этапа внутри воронки (1..10)
+
+
+def hidden_peers() -> set:
+    """Чаты, скрытые руководителем вручную (кабинет → номер → Чаты): их не видит ни один менеджер."""
+    with core.db() as c:
+        return {r["peer"] for r in c.execute("SELECT peer FROM msgr_hidden")}
+
+
+def set_hidden(peers, on: bool) -> int:
+    n = 0
+    with core.db() as c:
+        for p in (peers or [])[:20000]:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                continue
+            if not p:
+                continue
+            if on:
+                c.execute("INSERT OR REPLACE INTO msgr_hidden(peer, at) VALUES(?, ?)", (p, _now()))
+            else:
+                c.execute("DELETE FROM msgr_hidden WHERE peer=?", (p,))
+            n += 1
+    return n
+
+
+def assign_many(peers, staff_uid: int) -> int:
+    n = 0
+    for p in (peers or [])[:20000]:
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if p:
+            assign(p, staff_uid)
+            n += 1
+    return n
+
+
+def _deleted(nid) -> dict:
+    """Чаты, удалённые руководителем из номера (peer → когда). Чат возвращается, если после этого была переписка."""
+    with core.db() as c:
+        return {r["peer"]: r["at"] for r in c.execute("SELECT peer, at FROM msgr_deleted WHERE number_id=?", (int(nid or 0),))}
+
+
+def number_peers(nid) -> list:
+    """Все чаты рабочего номера: личные (с кем переписывался, по бизнес-боту) и его группы / каналы.
+    Без номера — все чаты всех рабочих аккаунтов. Удалённые руководителем — без них (пока не было новой переписки)."""
+    nid = int(nid or 0)
+    with core.db() as c:
+        if nid:
+            conns = [k for k, v in _conn_numbers().items() if v == nid]
+            ph = ",".join("?" * len(conns))
+            rows = c.execute(f"SELECT chat_id AS p, MAX(sent_at) AS t FROM biz_messages WHERE conn_id IN ({ph}) GROUP BY chat_id",
+                             conns).fetchall() if conns else []
+            groups = c.execute("SELECT peer AS p, seen AS t FROM msgr_groups WHERE number_id=? UNION ALL "
+                               "SELECT peer AS p, last AS t FROM msgr_dialogs WHERE number_id=? AND kind!='bot'", (nid, nid)).fetchall()
+        else:
+            rows = c.execute("SELECT DISTINCT chat_id AS p, '' AS t FROM biz_messages").fetchall()
+            groups = c.execute("SELECT peer AS p, '' AS t FROM msgr_groups UNION SELECT peer AS p, '' AS t FROM msgr_dialogs WHERE kind!='bot'").fetchall()
+    gone = _deleted(nid) if nid else {}
+    alive = {}
+    for r in list(rows) + list(groups):
+        p = r["p"]
+        if not p:
+            continue
+        if p in gone and (r["t"] or "") <= gone[p]:
+            alive.setdefault(p, False)
+        else:
+            alive[p] = True
+    return [p for p, ok in alive.items() if ok]
+
+
+def delete_chats(nid: int, peers) -> int:
+    """Руководитель удаляет чаты номера (кабинет → номер → Чаты → 🗑): сразу пропадают из кабинета и у менеджеров,
+    в Telegram рабочего аккаунта удаляются в фоне. История в CRM / «Bot control» остаётся."""
+    nid = int(nid or 0)
+    ps = []
+    for p in (peers or [])[:20000]:
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if p:
+            ps.append(p)
+    if not nid or not ps:
+        return 0
+    mgrs = num_managers(nid)
+    now = _now()
+    with core.db() as c:
+        for p in ps:
+            c.execute("INSERT OR REPLACE INTO msgr_deleted(number_id, peer, at) VALUES(?, ?, ?)", (nid, p, now))
+            c.execute("DELETE FROM msgr_dialogs WHERE number_id=? AND peer=?", (nid, p))
+            c.execute("DELETE FROM msgr_groups WHERE number_id=? AND peer=?", (nid, p))
+            c.execute("DELETE FROM msgr_num_chat_funnel WHERE number_id=? AND peer=?", (nid, p))
+            c.execute("DELETE FROM msgr_assign WHERE peer=?", (p,))
+            c.execute("DELETE FROM msgr_hidden WHERE peer=?", (p,))
+            if mgrs:
+                c.execute(f"DELETE FROM msgr_chat_funnel WHERE peer=? AND staff_uid IN ({','.join('?' * len(mgrs))})", (p, *mgrs))
+
+    def tg():
+        import tgnumbers
+        r = tgnumbers.delete_dialogs(nid, ps)
+        _kv_set(f"delete_res:{nid}", json.dumps(dict(r, at=_now()), ensure_ascii=False)[:2000])
+        print("msgr.delete_chats", nid, r, flush=True)
+    threading.Thread(target=tg, daemon=True).start()
+    return len(ps)
+
+
+_dlg_busy = set()
+DLG_QUICK_SEC, DLG_FULL_SEC, DLG_QUICK_N = 600, 3600, 300
+
+
+def _kv_get(key):
+    with core.db() as c:
+        r = c.execute("SELECT value FROM msgr_kv WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else None
+
+
+def _kv_set(key, value):
+    with core.db() as c:
+        c.execute("INSERT OR REPLACE INTO msgr_kv(key, value) VALUES(?, ?)", (key, str(value)))
+
+
+def refresh_dialogs(nid, force: bool = False, wait: bool = False, first_wait: bool = False) -> None:
+    """Список чатов рабочего аккаунта (с сервера, через сессию номера), в фоне, без ограничения по количеству:
+    раз в час — полностью (все чаты, включая архив; ушедшие из аккаунта убираются),
+    раз в 10 мин — быстро последние 300 (новые чаты и группы появляются сразу).
+    force — «🔄 Обновить сейчас»: полная загрузка. Первый раз (ещё ничего нет) — быстрая с ожиданием, полная — в фоне.
+    Ошибка запоминается (dialogs_err:<nid>) и видна в кабинете у номера."""
+    nid = int(nid or 0)
+    if not nid or nid in _dlg_busy:
+        return
+    now = time.time()
+    full_at = float(_kv_get(f"dialogs_full:{nid}") or 0)
+    quick_at = float(_kv_get(f"dialogs_at:{nid}") or 0)
+    full = force or now - full_at >= DLG_FULL_SEC
+    if not full and now - quick_at < DLG_QUICK_SEC:
+        return
+    first = not quick_at and not full_at
+    # что загружать: «🔄» — всё; первый раз — сначала последние (быстро), потом всё; иначе — что пора
+    modes = [True] if force else [False, True] if first else [True] if full else [False]
+    now_n = bool(wait or (first_wait and first and not force))  # первый шаг — с ожиданием
+    _dlg_busy.add(nid)
+
+    def go(full_load: bool):
+        import tgnumbers
+        # отметки — до запроса: при ошибке не повторять на каждом открытии кабинета
+        _kv_set(f"dialogs_at:{nid}", time.time())
+        if full_load:
+            _kv_set(f"dialogs_full:{nid}", time.time())
+        try:
+            items = tgnumbers.dialogs(nid, None if full_load else DLG_QUICK_N)
+        except Exception as e:  # noqa: BLE001
+            _kv_set(f"dialogs_err:{nid}", str(e)[:200] or type(e).__name__)
+            print("msgr.refresh_dialogs", nid, repr(e), flush=True)
+            return False
+        _kv_set(f"dialogs_err:{nid}", "")
+        rows = [(nid, d["peer"], d["title"][:120], d["username"][:64], d["kind"], d["last"]) for d in items]
+        with core.db() as c:
+            if full_load and items:  # полная загрузка — список целиком (ушедшие из аккаунта чаты убираются)
+                c.execute("DELETE FROM msgr_dialogs WHERE number_id=?", (nid,))
+            c.executemany("INSERT OR REPLACE INTO msgr_dialogs(number_id, peer, title, username, kind, last) "
+                          "VALUES(?, ?, ?, ?, ?, ?)", rows)
+        return True
+
+    def run(steps):
+        try:
+            for m in steps:
+                if not go(m):
+                    break
+        except Exception as e:  # noqa: BLE001
+            print("msgr.refresh_dialogs", nid, repr(e), flush=True)
+        finally:
+            _dlg_busy.discard(nid)
+
+    if not now_n:
+        threading.Thread(target=run, args=(modes,), daemon=True).start()
+    elif len(modes) == 1:
+        run(modes)
+    else:  # первый раз: дождаться быстрой загрузки, полную — в фоне
+        try:
+            ok = go(modes[0])
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            print("msgr.refresh_dialogs", nid, repr(e), flush=True)
+        if ok:
+            threading.Thread(target=run, args=(modes[1:],), daemon=True).start()
+        else:
+            _dlg_busy.discard(nid)
+
+
+def dialogs_error(nid) -> str:
+    """Почему сервер не может загрузить чаты номера (пусто — всё в порядке)."""
+    return _kv_get(f"dialogs_err:{int(nid or 0)}") or ""
+
+
+def num_sessions(nid: int) -> dict:
+    """Все входы в рабочий аккаунт номера: сервер, телефоны менеджеров (RADI Chat), другие."""
+    import tgnumbers
+    try:
+        items = tgnumbers.authorizations(int(nid))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Telegram не ответил: {e}", "items": []}
+    with core.db() as c:
+        devs = {str(r["auth_hash"]): r["staff_uid"] for r in c.execute(
+            "SELECT auth_hash, staff_uid FROM msgr_devices WHERE auth_hash IS NOT NULL AND number_id=?", (int(nid),))}
+    day_ago = (core.now() - timedelta(days=1)).strftime(core.FMT)
+    for a in items:
+        uid = devs.get(a["hash"])
+        if a["current"]:
+            a["kind"] = "server"
+        elif uid is not None or "radi" in (a["app"] or "").lower():
+            a["kind"] = "manager"
+            a["staff"] = core.name(uid) if uid else ""
+        else:
+            a["kind"] = "other"
+        a["new"] = bool(a["created"] and a["created"] >= day_ago and not a["current"])
+    order = {"server": 0, "manager": 1, "other": 2}
+    items.sort(key=lambda a: a["active"] or "", reverse=True)  # свежие сверху
+    items.sort(key=lambda a: order[a["kind"]])
+    return {"ok": True, "items": items}
+
+
+def kick_session(nid: int, auth_hash: str) -> bool:
+    import tgnumbers
+    ok = tgnumbers.reset_authorization(int(nid), str(auth_hash))
+    if ok:
+        with core.db() as c:
+            c.execute("UPDATE msgr_devices SET auth_hash=NULL WHERE auth_hash=?", (str(auth_hash),))
+    return ok
+
+
+def kick_others(nid: int) -> int:
+    """Завершить все «другие входы» (не сервер и не телефоны менеджеров в RADI Chat)."""
+    r = num_sessions(nid)
+    n = 0
+    for a in r.get("items", []):
+        if a["kind"] == "other" and kick_session(nid, a["hash"]):
+            n += 1
+    return n
 
 
 def _on_shift(uid: int) -> bool:
@@ -1010,11 +1343,12 @@ def report_groups(items: list, number_id=None) -> None:
                        int(number_id) if number_id else None))
 
 
-def chats_admin(q: str = "", limit: int = 100, number_id: int = 0) -> list:
+def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
     """Для кабинета: последние чаты рабочих аккаунтов и кому назначены (number_id — только этого номера)."""
     q = (q or "").strip().lower()
     number_id = int(number_id or 0)
     conns = [k for k, v in _conn_numbers().items() if v == number_id] if number_id else None
+    bots = set()  # чаты с ботами (вкладка «🤖 Боты»)
     with core.db() as c:
         if conns is None:
             rows = c.execute("SELECT chat_id, MAX(chat_name) AS name, MAX(chat_username) AS un, MAX(sent_at) AS last "
@@ -1027,21 +1361,39 @@ def chats_admin(q: str = "", limit: int = 100, number_id: int = 0) -> list:
                              conns).fetchall()
             groups = c.execute("SELECT peer, title, kind, seen FROM msgr_groups WHERE number_id=? ORDER BY title",
                                (number_id,)).fetchall()
+            dlg = c.execute("SELECT peer, title, username, kind, last FROM msgr_dialogs WHERE number_id=?", (number_id,)).fetchall()
+            known = {r["chat_id"] for r in rows} | {g["peer"] for g in groups}
+            groups = list(groups) + [{"peer": d["peer"], "title": d["title"], "kind": d["kind"], "seen": d["last"]}
+                                     for d in dlg if d["peer"] < 0 and d["peer"] not in known]
+            extra = [{"chat_id": d["peer"], "name": d["title"], "un": d["username"], "last": d["last"], "kind": d["kind"]}
+                     for d in dlg if d["peer"] > 0 and d["peer"] not in known]
+            bots = {d["peer"] for d in dlg if d["kind"] == "bot"}
+            rows = sorted(list(rows) + extra, key=lambda x: x["last"] or "", reverse=True)
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
+    hidden = hidden_peers()
+    nf = num_chat_funnels(number_id) if number_id else {}
+    gone = _deleted(number_id) if number_id else {}
+    if gone:  # удалённые руководителем — пока не было новой переписки
+        groups = [g for g in groups if not (g["peer"] in gone and (g["seen"] or "") <= gone[g["peer"]])]
+        rows = [r for r in rows if not (r["chat_id"] in gone and (r["last"] or "") <= gone[r["chat_id"]])]
     out = []
+    groups = sorted(groups, key=lambda g: g["seen"] or "", reverse=True)  # новые группы — сверху
     for g in groups:  # группы и каналы — сверху: по умолчанию их не видит никто
         if q and q not in (g["title"] or "").lower():
             continue
         who = assigned.get(g["peer"])
         out.append({"peer": g["peer"], "name": ("📢 " if g["kind"] == "channel" else "👥 ") + (g["title"] or str(g["peer"])),
-                    "username": "", "last": "", "staff_uid": who or 0, "staff": core.name(who) if who else "", "group": True})
+                    "username": "", "last": "", "staff_uid": who or 0, "staff": core.name(who) if who else "", "group": True,
+                    "hidden": g["peer"] in hidden, "fs": nf.get(g["peer"], [1, 1]),
+                    "kind": "channel" if g["kind"] == "channel" else "group"})
     for r in rows:
         name = r["name"] or str(r["chat_id"])
         if q and q not in f"{name} {r['un'] or ''}".lower():
             continue
         who = assigned.get(r["chat_id"])
         out.append({"peer": r["chat_id"], "name": name, "username": r["un"] or "", "last": (r["last"] or "")[:16],
-                    "staff_uid": who or 0, "staff": core.name(who) if who else ""})
+                    "staff_uid": who or 0, "staff": core.name(who) if who else "", "hidden": r["chat_id"] in hidden,
+                    "fs": nf.get(r["chat_id"], [1, 1]), "kind": "bot" if r["chat_id"] in bots else "user"})
         if len(out) >= limit:
             break
     return out

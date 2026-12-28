@@ -33,6 +33,8 @@ def init() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS shop_client_notes_c ON shop_client_notes(client_id)")
         if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:  # XUPING Bonus «пробно из ERP»
             c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
+        if "silver_offer" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:  # XUPING: «🥈 Повышение до Silver»
+            c.execute("ALTER TABLE shop_clients ADD COLUMN silver_offer INTEGER DEFAULT 0")
     if core.flag_once("client_notes_v1"):
         _migrate_notes()
 
@@ -83,7 +85,7 @@ def card_extra(bot_id=None, phone: str = "") -> dict:
         sales = [dict(r) for r in c.execute(
             "SELECT id, created_at, amount, status, debt_amount FROM shop_sales WHERE client_id=? AND company_id=? "
             "ORDER BY id DESC LIMIT 200", (cid, shop.company()))]
-    return {"rk_client": {"id": cid, "name": sc["name"] or ""}, "rk_notes": notes(cid),
+    return {"rk_client": {"id": cid, "name": sc["name"] or "", "silver_offer": silver_offer(cid)}, "rk_notes": notes(cid),
             "rk_sales": [{"id": x["id"], "date": _dmy(x["created_at"]), "time": (x["created_at"] or "")[11:16],
                           "amount": round(x["amount"] or 0), "status": x["status"] or "ok",
                           "debt": round(x["debt_amount"] or 0)} for x in sales]}
@@ -259,6 +261,31 @@ def _tier_maps(c):
 _BOT_REAL = "NOT (COALESCE(source,'')='import' AND lang IS NULL)"  # импорт из файла без входа в бот — не считается
 
 
+def _radi_bot(c) -> tuple:
+    """Клиенты в боте RADI (Hamyon, erp_test_users): (id клиентов, хвосты номеров)."""
+    ids, tails = set(), set()
+    for cid_, ph in c.execute("SELECT client_id, phone FROM erp_test_users"):
+        if cid_:
+            ids.add(cid_)
+        t = shop._tail(ph or "")
+        if t:
+            tails.add(t)
+    return ids, tails
+
+
+def bot_check(c, co: int = None):
+    """Функция r -> «в боте своей компании»: XUPING (1) — XUPING Bonus, другие (RADI) — бот RADI."""
+    co = shop.company() if co is None else co
+    if co == 1:
+        xt = _bot_tails(c)
+        return lambda r: shop._tail(r["phone"] or "") in xt or shop._tail((r["phone2"] if "phone2" in r.keys() else "") or "") in xt
+    try:
+        ids, rt = _radi_bot(c)
+    except Exception:  # noqa: BLE001 — таблицы бота RADI ещё нет
+        ids, rt = set(), set()
+    return lambda r: r["id"] in ids or shop._tail(r["phone"] or "") in rt or shop._tail((r["phone2"] if "phone2" in r.keys() else "") or "") in rt
+
+
 def _bot_tails(c) -> set:
     """Номера (хвосты) клиентов, которые сами зарегистрировались в боте XUPING Bonus."""
     out = set()
@@ -267,6 +294,39 @@ def _bot_tails(c) -> set:
         if t:
             out.add(t)
     return out
+
+
+def plus_keys() -> tuple:
+    """Статус Plus — только "plus". Gold — отдельный будущий статус выше Silver (не Plus).
+    Переходное: пока в config.CLIENT_TIERS нет "plus" (сессия XUPING Bonus ещё не перевела gold → plus) — Plus = "gold"."""
+    return ("plus",) if "plus" in config.CLIENT_TIERS else ("gold",)
+
+
+def tier_one(c, r) -> str:
+    """Статус одного клиента (строка shop_clients) — как _tier_of, без загрузки всех клиентов."""
+    t = shop._tail(r["phone"] or "")
+    bot, store = {}, {}
+    if t:
+        bs = [x for x in c.execute("SELECT user_id, phone, tier FROM clients WHERE phone LIKE ?", ("%" + t,)) if shop._tail(x["phone"]) == t]
+        b = bs[-1] if bs else None  # как в _tier_maps: последняя запись с этим номером
+        if b:
+            bot[t] = (b["user_id"], b["tier"] or "bronza")
+        try:
+            s = c.execute("SELECT s.tier, s.set_at FROM store_tiers s JOIN billz_clients b ON b.id=s.billz_id WHERE b.phone_tail=?",
+                          (t,)).fetchone()
+            if s:
+                store[t] = (s["tier"], s["set_at"] or "")
+        except Exception:  # noqa: BLE001 — нет таблиц (тест)
+            pass
+    return _tier_of(r, bot, store)
+
+
+def is_plus(c, cid, co=None) -> bool:
+    """Клиент XUPING со статусом Plus (бывший Gold): кэшбэк Plus и обмен на каждую покупку. Только компания XUPING."""
+    if (shop.company() if co is None else co) != 1 or not cid:
+        return False
+    r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+    return bool(r) and tier_one(c, r) in plus_keys()
 
 
 def _tier_of(r, bot, store) -> str:
@@ -297,6 +357,82 @@ def set_trial(uid: int, cid: int, on: bool):
         if not c.execute("UPDATE shop_clients SET erp_trial=? WHERE id=?", (1 if on else 0, int(cid))).rowcount:
             return False, "Клиент не найден."
     return True, ("Пробно включено: в XUPING Bonus клиент видит данные из RADI ERP" if on else "Пробно выключено: снова данные BILLZ")
+
+
+def silver_offer(cid) -> bool:
+    """XUPING: клиенту открыт переход на Silver (выключатель в карточке R-Kassa и в кабинете → Клиенты)."""
+    if not cid:
+        return False
+    with core.db() as c:
+        r = c.execute("SELECT silver_offer FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+    return bool(r and r["silver_offer"])
+
+
+def silver_total(c, cid: int) -> float:
+    """Покупки клиента в XUPING за всё время (продажи − возвраты, со скидкой; перенесённые из BILLZ — тоже)."""
+    r = c.execute("SELECT COALESCE(SUM(CASE WHEN status='ok' THEN amount - COALESCE(discount, 0) "
+                  "WHEN status='return' THEN -(amount - COALESCE(discount, 0)) ELSE 0 END), 0) "
+                  "FROM shop_sales WHERE client_id=? AND COALESCE(company_id, 1)=1", (int(cid),)).fetchone()
+    return float(r[0] or 0)
+
+
+def silver_auto(cid: int = None) -> int:
+    """«🥈 Повышение до Silver» само: покупки в XUPING за всё время ≥ «Минимум покупок для Silver» (R-Kassa → Настройки →
+    Баллы) — у клиента Bronza включается выключатель (и сообщение в XUPING Hamyon, как при ручном включении). Только
+    включает; выключает человек. cid — один клиент (после продажи), None — все. Возвращает, скольким включено."""
+    need = float(shop.settings().get("silver_min") or 0)
+    if need <= 0:
+        return 0
+    with core.db() as c:
+        q = ("SELECT sc.* FROM shop_clients sc JOIN shop_client_co m ON m.client_id=sc.id AND m.company_id=1 "
+             "WHERE COALESCE(sc.silver_offer, 0)=0" + (" AND sc.id=?" if cid else ""))
+        rows = c.execute(q, (int(cid),) if cid else ()).fetchall()
+        if not rows:
+            return 0
+        tbot, tstore = _tier_maps(c)
+        hit = [r["id"] for r in rows if _tier_of(r, tbot, tstore) == "bronza" and silver_total(c, r["id"]) >= need - 0.5]
+    for i in hit:
+        try:
+            set_silver(None, i, True, auto=f"(сам: покупки от {need:,.0f})".replace(",", " "))
+        except Exception:  # noqa: BLE001
+            logging.exception("XUPING: авто «Повышение до Silver» %s", i)
+    if hit:
+        logging.info("XUPING: «Повышение до Silver» само — %s клиентов (покупки от %s)", len(hit), need)
+    return len(hit)
+
+
+def set_silver(uid: int, cid: int, on: bool, auto: str = ""):
+    """«🥈 Повышение до Silver» вкл / выкл (владелец или руководитель). Включили — в кабинете клиента вместо «Tez orada ⏳»
+    кнопка в бот подписки и сообщение в XUPING Hamyon (один раз на включение); выключили — тихо снова «Tez orada»."""
+    if not auto and shop.staff_row(uid).get("role") != "owner" and not core.is_admin(uid):
+        return False, "Только владелец."
+    with core.db() as c:
+        r = c.execute("SELECT silver_offer FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
+        if not r:
+            return False, "Клиент не найден."
+        c.execute("UPDATE shop_clients SET silver_offer=? WHERE id=?", (1 if on else 0, int(cid)))
+        _blog(c, int(cid), "silver", "🥈 Повышение до Silver: " + ("включено" if on else "выключено") + (" " + auto if auto else ""), None, uid)
+    if not on:
+        return True, "🥈 Повышение до Silver выключено — у клиента снова «Tez orada ⏳»"
+    if r["silver_offer"]:
+        return True, "🥈 Повышение до Silver уже включено"
+    sent = False
+    try:
+        import erp_testbot
+        import i18n
+        import json
+        buid = erp_testbot.xp_bot_uid(int(cid))
+        url = getattr(config, "SILVER_UPGRADE_URL", "") or ""
+        cl = core.get_client(buid) if buid else None
+        if cl and cl.get("step") == "done" and url:  # только зарегистрированным в XUPING Hamyon
+            lang = cl.get("lang")
+            with core.db() as c:
+                c.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, ?, 'client')",
+                          (buid, i18n.t(lang, "silver_open"), json.dumps([[[i18n.t(lang, "silver_open_btn"), "url:" + url]]])))
+            sent = True
+    except Exception:  # noqa: BLE001 — выключатель уже сохранён
+        logging.exception("XUPING: сообщение «Повышение до Silver»")
+    return True, "🥈 Повышение до Silver включено" + (" — клиенту отправлено сообщение" if sent else " (клиента нет в боте — увидит в кабинете)")
 
 
 def set_tier(uid: int, cid: int, tier: str):
@@ -608,6 +744,9 @@ def _flt_ok(f: dict, x: dict, a: dict, r: dict, cos: set) -> bool:
     return True
 
 
+WEEK_DAYS, LOST_DAYS, BDAY_DAYS = 7, 90, 7  # плитки «Все клиенты»: новые за неделю, не возвращаются (1 покупка, 90+ дней), ДР
+
+
 def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool = False, flt: dict = None) -> dict:
     q = str(q or "").strip().lower()
     flt = flt if isinstance(flt, dict) else {}
@@ -646,7 +785,7 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
         for cid_, co_ in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE status='ok' AND company_id=?", (shop.company(),)):
             cos_of.setdefault(cid_, set()).add(co_ or 1)
         co_title = {r_[0]: r_[1] for r_ in c.execute("SELECT id, title FROM shop_companies")}
-        in_bot = _bot_tails(c)
+        in_bot = bot_check(c)  # «В боте» — бот своей компании (XUPING Bonus / бот RADI)
         hay_extra, con_hit = {}, {}
         if q:  # заметки и номера чеков / договоров — тоже ищутся
             for n in c.execute("SELECT client_id, text FROM shop_client_notes WHERE COALESCE(company_id, 1)=?", (shop.company(),)):
@@ -667,6 +806,13 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                     hay_extra[cid_] = hay_extra.get(cid_, "") + " " + str(ct_)
     owner = _owner_view(uid)
     out, mgr_ids, shops = [], set(), set()
+    # плитки над списком (как в BILLZ): всего · новые за 7 дней · не возвращаются · дни рождения в ближайшие 7 дней
+    today = core.now().date()
+    week_cut = (today - timedelta(days=WEEK_DAYS)).strftime("%Y-%m-%d")
+    lost_cut = (core.now() - timedelta(days=LOST_DAYS)).strftime(core.FMT)
+    bdays = {(today + timedelta(days=i)).strftime("%m-%d"): i for i in range(BDAY_DAYS + 1)}  # «ММ-ДД» → через сколько дней
+    stats = {"total": 0, "week": 0, "lost": 0, "bday": 0}
+    quick = str(flt.get("quick") or "")
     for r in rows:
         a = agg.get(r["id"])
         if mine and r["id"] not in my:
@@ -677,17 +823,24 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
             continue
         if r.get("manager_id"):
             mgr_ids.add(r["manager_id"])
-        if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
-            continue
         a = a or {"n": 0, "sum": 0, "last": "", "debt": 0}
-        tier = _tier_of(r, tbot, tstore)
-        cos = cos_of.get(r["id"]) or set()
         b = bx.get(r.get("billz_id") or "") or {}
         reg = b.get("reg") or r["created_at"] or ""  # дата регистрации — как в BILLZ (у перенесённых — из BILLZ)
+        qk = {"week": reg[:10] >= week_cut, "lost": a["n"] == 1 and a["last"] < lost_cut,
+              "bday": len(str(r.get("birth") or "")) >= 10 and str(r["birth"])[5:10] in bdays}
+        stats["total"] += 1
+        for k_, v_ in qk.items():
+            stats[k_] += 1 if v_ else 0
+        if quick in qk and not qk[quick]:
+            continue
+        if q and not _hit(q, r, hay_extra.get(r["id"], ""), tbot, tstore):
+            continue
+        tier = _tier_of(r, tbot, tstore)
+        cos = cos_of.get(r["id"]) or set()
         shop_n = b.get("shop") or pt_title.get(first_pt.get(r["id"])) or ""
         if shop_n:
             shops.add(shop_n)
-        ib = shop._tail(r["phone"]) in in_bot or shop._tail(r.get("phone2")) in in_bot
+        ib = in_bot(r)
         if flt and not _flt_ok(flt, {"tier": tier, "in_bot": ib, "shop": shop_n, "reg": reg}, a, r, cos):
             continue
         out.append({"id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "count": a["n"], "total": round(a["sum"], 2),
@@ -697,13 +850,15 @@ def clients(uid: int, q: str = "", offset: int = 0, limit: int = 50, mine: bool 
                     "gender": {"f": "Женский", "m": "Мужской"}.get(r.get("gender") or "", ""), "birth": _dmy(r.get("birth") or ""),
                     "reg": _dmy(reg), "groups": b.get("groups") or [], "tags": b.get("tags") or [], "shop": shop_n,
                     "cf": {k: r.get("cf_" + k) or "" for k, _t, _i in CF_KEYS}, "contracts": con_hit.get(r["id"]) or [],
-                    "_reg": reg, "_id": r["id"]})
+                    "_reg": reg, "_id": r["id"], "_bd": bdays.get(str(r.get("birth") or "")[5:10], 99)})
     out.sort(key=lambda x: (x["_reg"], x["_id"]), reverse=True)  # как в BILLZ: новые по дате регистрации сверху
     out.sort(key=lambda x: not x["contracts"])  # найден по № договора рассрочки — первым
+    if quick == "bday":  # дни рождения — ближайшие сверху
+        out.sort(key=lambda x: x["_bd"])
     for o in out:
-        o.pop("_reg"); o.pop("_id")
+        o.pop("_reg"); o.pop("_id"); o.pop("_bd")
     mgrs = sorted(({"id": m, "name": manager_name(m)} for m in mgr_ids if manager_name(m)), key=lambda x: x["name"])
-    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my),
+    return {"items": out[offset:offset + limit], "total": len(out), "more": len(out) > offset + limit, "mine_n": len(my), "stats": stats,
             "managers": mgrs, "shops": sorted(shops), "companies": [{"id": k, "title": v} for k, v in sorted(co_title.items())]}
 
 
@@ -803,6 +958,20 @@ def client(uid: int, cid: int):
         bot = c.execute(f"SELECT user_id FROM clients WHERE phone LIKE ? AND {_BOT_REAL}", ("%" + shop._tail(r["phone"]),)).fetchone() \
             if shop._tail(r["phone"]) and shop.company() == 1 else None  # XUPING Bonus — клиенты XUPING
         tier = _tier_of(r, *_tier_maps(c))
+        plus = None
+        if shop.company() == 1:  # уровень Plus: кэшбэк и обмены Plus на покупки (exchanges.py)
+            import exchanges
+            exchanges.init()
+            exchanges.plus_sync(c, int(cid), 1)
+            px = c.execute("SELECT id, created_at, COALESCE(exch_total, 0) AS t, COALESCE(exch_used, 0) AS u FROM shop_sales "
+                           "WHERE client_id=? AND company_id=1 AND status='ok' AND exch_plus=1", (int(cid),)).fetchall()
+            mon = core.now().strftime("%Y-%m")
+            plus = {"on": tier in plus_keys(), "pct": shop.plus_pct(),
+                    "left": sum(max(0, x["t"] - x["u"]) for x in px if not exchanges.expired(x["created_at"])),
+                    "month_given": sum(1 for x in px if x["created_at"][:7] == mon),
+                    "month_used": c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE e.client_id=? "
+                                            "AND s.exch_plus>=1 AND substr(e.day, 1, 7)=?", (int(cid), mon)).fetchone()[0]}
+        bots = {"xuping": bot_check(c, 1)(r), "radi": bot_check(c, 2)(r)}  # карточка: в каком боте есть — по обеим компаниям
         bx = _billz_history(c, r)
         sids = [s["id"] for s in sales]
         items, spay = {}, {}
@@ -816,10 +985,12 @@ def client(uid: int, cid: int):
         sset = set(sids)
         inst = [dict(x) for x in c.execute(
             "SELECT s.id, s.created_at, s.contract, s.seller_id, s.status, sp.amount, t.title, b.id AS bid, b.amount AS bonus, "
-            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot, "
+            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot, s.nav_mode, "
             "b.unfreeze_at, b.status AS bst FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t "
             "ON t.id=sp.pay_type_id LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' "
             "ORDER BY s.created_at DESC, s.id DESC", (int(cid),)) if x["id"] in sset]
+        import agreements
+        agr = agreements.accepted(c, [x["id"] for x in inst])
     bx_co = shop.company() == shop.billz_company()
     ok = [s for s in sales if s["status"] == "ok"]
     total = sum(s["amount"] - (s["discount"] or 0) for s in ok)
@@ -848,12 +1019,14 @@ def client(uid: int, cid: int):
     pct = m["loyalty_pct"]
     tags = (["XUPING Bonus"] if bot else []) + (["BILLZ"] if ("billz_id" in r.keys() and r["billz_id"] and bx_co) else []) \
         + (["Скрыт"] if m["hidden"] else [])
-    return {"top": round(top, 2), "loyalty_pct": pct, "pct_default": shop.settings()["loyalty_pct"], "tags": tags,
+    return {"top": round(top, 2), "loyalty_pct": pct, "pct_default": shop.plus_pct() if plus and plus["on"] else shop.settings()["loyalty_pct"],
+            "plus": plus, "tags": tags,
             "added": _dmy(m["created_at"] or r["created_at"]), "hidden": bool(m["hidden"]),
             "bonus_hist": bonus_history(int(cid)),
             "id": r["id"], "name": r["name"] or "", "phone": r["phone"] or "", "note": nl[0]["text"] if nl else "", "notes": nl,
             "all_notes": _merge_notes(nl, sale_notes),
-            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]), "birth": r["birth"] or "",
+            "since": _dmy(r["created_at"]), "in_bot": bool(bot), "bots": bots, "erp_trial": bool("erp_trial" in r.keys() and r["erp_trial"]),
+            "silver_offer": bool("silver_offer" in r.keys() and r["silver_offer"]), "birth": r["birth"] or "",
             "gender": r["gender"] or "", "phone2": r["phone2"] or "",
             "cf": {k: (r["cf_" + k] if "cf_" + k in r.keys() else "") or "" for k, _t, _i in CF_KEYS},
             "points": shop.loyalty_balance(int(cid)), "frozen": sum(b["amount"] for b in fb),
@@ -862,7 +1035,9 @@ def client(uid: int, cid: int):
                       "pay": x["title"] or "", "seller": core.name(x["seller_id"]) if x["seller_id"] else "",
                       "bonus": x["bonus"] or 0, "until": _dmy(x["unfreeze_at"]) if x["unfreeze_at"] else "",
                       "bst": x["bst"] or "", "ext": x["ext"], "exu": x["exu"],
-                      "bgot": bool(x["bgot"] or x["bst"] in ("released", "given"))} for x in inst],
+                      "bgot": bool(x["bgot"] or x["bst"] in ("released", "given")),
+                      "nv": __import__("exchanges").nav_on(x["nav_mode"]), "nvm": x["nav_mode"],
+                      "ag": (_dmy(agr[x["id"]]["accepted_at"]) + " " + agr[x["id"]]["accepted_at"][11:16]) if x["id"] in agr else ""} for x in inst],
             "bonus_pct_default": getattr(config, "SALE_BONUS_PCT", 29),
             "manager_id": r["manager_id"], "manager": manager_name(r["manager_id"]),
             "tier": tier_info(tier), "tiers": [tier_info(k) for k in config.CLIENT_TIERS],
@@ -1436,10 +1611,35 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
         return {"items": out[:300], "count": len(out), "new": new, "repeat": len(out) - new}
     # сводный
     s = shop.summary(rows)
+    tiers = None
+    if shop.company() == 1 and ok:  # XUPING: кэшбэк по уровням (уровень в момент покупки) и обмены Plus
+        import exchanges
+        exchanges.init()
+        ids = [r["id"] for r in ok]
+        with core.db() as c:
+            tat = {}
+            for i in range(0, len(ids), 500):
+                q = ids[i:i + 500]
+                for x in c.execute(f"SELECT id, tier_at, COALESCE(exch_plus, 0) AS xp FROM shop_sales WHERE id IN ({','.join('?' * len(q))})", q):
+                    tat[x["id"]] = (x["tier_at"], x["xp"])
+            d0 = day_from or core.now().strftime("%Y-%m-%d")
+            d1 = day_to or day_from or core.now().strftime("%Y-%m-%d")
+            used = c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE s.exch_plus>=1 AND e.company_id=1 "
+                             "AND e.day BETWEEN ? AND ?", (d0, d1)).fetchone()[0]
+        names = {"plus": "💎 Plus", "gold": "🥇 Gold" if "plus" in config.CLIENT_TIERS else "💎 Plus", "silver": "🥈 Silver",
+                 "bronza": "🥉 Bronza"}
+        agg = {}
+        for r in ok:
+            k = names.get((tat.get(r["id"]) or (None,))[0] or "", "— без уровня (раньше)")
+            a = agg.setdefault(k, [0, 0.0])
+            a[0] += 1
+            a[1] += r.get("loyalty_amount") or 0
+        tiers = {"cash": sorted([[k, round(v[1], 2), v[0]] for k, v in agg.items()], key=lambda x: -x[1]),
+                 "plus_given": sum(1 for r in ok if (tat.get(r["id"]) or (None, 0))[1] >= 1), "plus_used": used}
     rep = repayments(uid, day_from or core.now().strftime("%Y-%m-%d"), day_to or day_from or core.now().strftime("%Y-%m-%d"))
     return {"count": s["count"], "total": s["total"], "avg": s["avg"], "discount": s["discount"], "amount": s["amount"],
             "points_spent": s["points_spent"], "loyalty": s["loyalty"], "bonus": s["bonus"],
             "debt": s["debt_new"], "repaid": rep["total"], "gross": s["gross"], "sales_n": s["sales_n"],
             "clients": len({r["client_id"] for r in ok}), "units": sum(sum(i["qty"] for i in (r.get("items") or [])) for r in ok),
             "by_pay": sorted(s["by_pay"].items(), key=lambda x: -x[1]), "by_point": s["by_point"], "by_seller": s["by_seller"],
-            "by_day": s["by_day"], "returns": s["tx"]["return"]}
+            "by_day": s["by_day"], "returns": s["tx"]["return"], "tiers": tiers}

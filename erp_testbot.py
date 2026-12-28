@@ -20,19 +20,16 @@ import core
 
 TOKEN = os.getenv("ERP_TEST_BOT_TOKEN", "").strip()
 RETRY_SECONDS = 60
-BOT_NAME = "XUPING Bonus TEST"
 _st = {"app": None, "loop": None, "started": False}
 
 T = {
     "uz": {
-        "hello": "👋 Assalomu alaykum! Bu <b>XUPING Bonus TEST</b> — ma'lumotlar RADI ERP dan.\n\n"
-                 "Raqamingizni yuboring 👇",
-        "share": "📱 Raqamni yuborish",
-        "own": "Iltimos, o'z raqamingizni tugma orqali yuboring 👇",
-        "notfound": "😔 Bu raqam RADI ERP da topilmadi.\nAvval RADI ERP orqali xarid qiling — keyin /start bosing.",
-        "ok": "✅ Topildi: <b>{name}</b>\nEndi bonuslar va xaridlarni ko'rishingiz mumkin 👇",
+        "hello": "👋 Assalomu alaykum! RADI Hamyon'ga xush kelibsiz 💗\nBonuslaringiz, xaridlaringiz va qarzingiz — hamyonda.\n"
+                 "Ochish uchun «👛 Hamyon» tugmasini bosing 👇",
+        "wallet": "👛 Hamyoningiz: bonuslar, xaridlar va qarz — bir joyda 👇", "open": "👛 Hamyonni ochish",
+        "notfound": "🔒 Bu raqam mijozlar bazamizda topilmadi.\nHamyon faqat RADI mijozlari uchun. Xarid qilganingizdan so'ng qayta urinib ko'ring 💗",
+        "ok": "✅ <b>{name}</b>, hamyoningiz tayyor!",
         "bonus": "💰 Bonuslar", "buys": "🧾 Xaridlar", "debt": "📝 Qarz", "lang": "🌐 Til / Язык",
-        "need": "Avval /start bosing va raqamingizni yuboring.",
         "bal": "💰 <b>Bonuslar</b>\n\nBallar: <b>{bal}</b>\n{frozen}Jami xaridlar: <b>{total}</b> ({n} ta)",
         "frozen": "❄️ Muzlatilgan: <b>{sum}</b> ({date} gacha)\n",
         "nobuys": "Hali xarid yo'q.",
@@ -52,16 +49,15 @@ T = {
         "frz": "❄️ Bonus {sum} — {date} gacha muzlatilgan\n",
         "rel": "🎉 <b>Bonusingiz muzdan chiqdi: {sum}</b>\nEndi xaridda ishlatishingiz mumkin. Ballar: <b>{bal}</b>",
         "speed": "⚡ {ms} ms", "speed_sale": "⚡ Xariddan {sec} s o'tib keldi",
-        "cur": "so'm", "client": "Hurmatli mijoz", "app": "📱 Kabinet",
+        "cur": "so'm", "client": "Hurmatli mijoz", "app": "👛 Hamyon",
     },
     "ru": {
-        "hello": "👋 Здравствуйте! Это <b>XUPING Bonus TEST</b> — данные из RADI ERP.\n\nОтправьте свой номер 👇",
-        "share": "📱 Отправить номер",
-        "own": "Пожалуйста, отправьте свой номер кнопкой 👇",
-        "notfound": "😔 Номер не найден в RADI ERP.\nСначала сделайте покупку через RADI ERP — потом нажмите /start.",
-        "ok": "✅ Нашли: <b>{name}</b>\nТеперь можно смотреть бонусы и покупки 👇",
+        "hello": "👋 Здравствуйте! Добро пожаловать в RADI Hamyon 💗\nВаши бонусы, покупки и долг — в кошельке.\n"
+                 "Нажмите «👛 Hamyon», чтобы открыть 👇",
+        "wallet": "👛 Ваш кошелёк: бонусы, покупки и долг — в одном месте 👇", "open": "👛 Открыть Hamyon",
+        "notfound": "🔒 Этот номер не найден в базе наших клиентов.\nHamyon — только для клиентов RADI. Попробуйте снова после покупки 💗",
+        "ok": "✅ <b>{name}</b>, ваш кошелёк готов!",
         "bonus": "💰 Бонусы", "buys": "🧾 Покупки", "debt": "📝 Долг", "lang": "🌐 Til / Язык",
-        "need": "Сначала нажмите /start и отправьте номер.",
         "bal": "💰 <b>Бонусы</b>\n\nБаллы: <b>{bal}</b>\n{frozen}Всего покупок: <b>{total}</b> ({n} шт.)",
         "frozen": "❄️ Заморожено: <b>{sum}</b> (до {date})\n",
         "nobuys": "Покупок пока нет.",
@@ -81,7 +77,7 @@ T = {
         "frz": "❄️ Бонус {sum} заморожен до {date}\n",
         "rel": "🎉 <b>Бонус разморожен: {sum}</b>\nТеперь его можно потратить на покупку. Баллы: <b>{bal}</b>",
         "speed": "⚡ {ms} мс", "speed_sale": "⚡ Пришло через {sec} с после продажи",
-        "cur": "сум", "client": "Дорогой клиент", "app": "📱 Кабинет",
+        "cur": "сум", "client": "Дорогой клиент", "app": "👛 Hamyon",
     },
 }
 
@@ -92,6 +88,8 @@ def init() -> None:
                   "lang TEXT DEFAULT 'uz', created_at TEXT)")
         if "erp_trial" not in {r[1] for r in c.execute("PRAGMA table_info(shop_clients)")}:
             c.execute("ALTER TABLE shop_clients ADD COLUMN erp_trial INTEGER DEFAULT 0")
+        if "menu_at" not in {r[1] for r in c.execute("PRAGMA table_info(erp_test_users)")}:  # когда показано меню с «👛 Hamyon»
+            c.execute("ALTER TABLE erp_test_users ADD COLUMN menu_at TEXT")
 
 
 # ---------- компании: тестовый бот — только RADI; XUPING Bonus «пробно из ERP» — только XUPING ----------
@@ -124,16 +122,8 @@ def notify_cashback_up(c, cid: int, old, new) -> int:
     n = d if new is None else float(new)
     if n <= o:
         return 0
-    r = c.execute("SELECT phone, phone2, bot_uid FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
-    if not r:
-        return 0
-    uids = set()
-    if r["bot_uid"]:
-        uids.add(int(r["bot_uid"]))
-    for p in (r["phone"], r["phone2"]):
-        t = shop._tail(p) if p else ""
-        if len(t) >= 9:
-            uids.update(int(x[0]) for x in c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + t,)))
+    uid = xp_bot_uid(int(cid))  # как «Спасибо за покупку» — всем клиентам XUPING в боте
+    uids = {uid} if uid else set()
     fmt = lambda x: f"{x:g}".replace(".", ",")
     sent = 0
     for uid in uids:
@@ -312,7 +302,8 @@ def bind(uid: int, phone: str, lang: str = "uz"):
         r = shop.by_phone(c, tail)
         if not r or not c.execute("SELECT 1 FROM shop_client_co WHERE client_id=? AND company_id=? AND hidden=0", (r["id"], radi_co())).fetchone():
             return None  # тестовый бот — только клиенты компании RADI
-        c.execute("INSERT OR REPLACE INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?)",
+        c.execute("INSERT INTO erp_test_users(user_id, client_id, phone, lang, created_at) VALUES(?, ?, ?, ?, ?) "
+                  "ON CONFLICT(user_id) DO UPDATE SET client_id=excluded.client_id, phone=excluded.phone, lang=excluded.lang",
                   (uid, r["id"], shop._phone(phone), lang, core.now().strftime(core.FMT)))
     return r["name"] or ""
 
@@ -418,40 +409,75 @@ def _kb(lang):
                                 [KeyboardButton(t["debt"]), KeyboardButton(t["lang"])]], resize_keyboard=True)
 
 
+def _hamyon_kb(lang):
+    """Меню нового человека: только «👛 Hamyon» (номер спросит и проверит мини-приложение)."""
+    from telegram import KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
+    return ReplyKeyboardMarkup([[KeyboardButton(T[lang]["app"], web_app=WebAppInfo(url=app_url()))]], resize_keyboard=True)
+
+
+def _open_btn(lang):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    return InlineKeyboardMarkup([[InlineKeyboardButton(T[lang]["open"], web_app=WebAppInfo(url=app_url()))]])
+
+
+def _menu_once(uid: int) -> bool:
+    """Меню после привязки — один раз (вход мог сделать и кабинет, раньше, чем бот получил карточку с номером)."""
+    with core.db() as c:
+        return c.execute("UPDATE erp_test_users SET menu_at=? WHERE user_id=? AND menu_at IS NULL",
+                         (core.now().strftime(core.FMT), uid)).rowcount > 0
+
+
 async def _start(update, context):
+    """/start — сразу «👛 Hamyon» (в меню и кнопкой в сообщении): без выбора языка и кнопки номера."""
+    m = update.effective_message
+    uid = update.effective_user.id
+    lang = _lang(uid)
+    linked = await asyncio.to_thread(_user, uid)
+    await m.reply_text(T[lang]["hello"], reply_markup=_kb(lang) if linked else _hamyon_kb(lang))
+    await m.reply_text(T[lang]["wallet"], reply_markup=_open_btn(lang))
+    if linked:
+        await asyncio.to_thread(_menu_once, uid)
+
+
+async def _ask_lang(update, context):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     await update.message.reply_text("Tilni tanlang / Выберите язык", reply_markup=InlineKeyboardMarkup(
         [[InlineKeyboardButton("🇺🇿 O'zbekcha", callback_data="tl:uz"), InlineKeyboardButton("🇷🇺 Русский", callback_data="tl:ru")]]))
 
 
 async def _lang_cb(update, context):
-    from telegram import KeyboardButton, ReplyKeyboardMarkup
     q = update.callback_query
     lang = q.data.split(":")[1] if q.data.split(":")[1] in T else "uz"
     await q.answer()
-    uid = q.from_user.id
-    u = _user(uid)
-    if u:  # уже привязан — только сменить язык
-        with core.db() as c:
-            c.execute("UPDATE erp_test_users SET lang=? WHERE user_id=?", (lang, uid))
+    if await asyncio.to_thread(set_lang, q.from_user.id, lang):
         await q.message.reply_text("✅", reply_markup=_kb(lang))
-        return
-    context.user_data["lang"] = lang
-    await q.message.reply_text(T[lang]["hello"], parse_mode="HTML", reply_markup=ReplyKeyboardMarkup(
-        [[KeyboardButton(T[lang]["share"], request_contact=True)]], resize_keyboard=True, one_time_keyboard=True))
+    else:  # старая кнопка выбора языка у непривязанного — сразу «👛 Hamyon»
+        await _start(update, context)
 
 
 async def _contact(update, context):
+    """Номер из «👛 Hamyon» (Telegram сам шлёт карточку в чат): привязать по RADI ERP, карточку убрать, показать меню."""
+    import radiauth
     m = update.message
-    lang = context.user_data.get("lang") or _lang(m.from_user.id)
-    if not m.contact or m.contact.user_id != m.from_user.id:
-        await m.reply_text(T[lang]["own"])
+    uid = m.from_user.id
+    if m.contact.user_id != uid:  # чужая карточка
+        await _start(update, context)
         return
-    name = await asyncio.to_thread(bind, m.from_user.id, m.contact.phone_number, lang)
-    if name is None:
-        await m.reply_text(T[lang]["notfound"])
-        return
-    await m.reply_text(T[lang]["ok"].format(name=html.escape(name) or "—"), parse_mode="HTML", reply_markup=_kb(lang))
+    await asyncio.to_thread(radiauth.contact_seen, uid, m.contact.phone_number)
+    ok = await asyncio.to_thread(radiauth.register, uid, m.contact.phone_number)
+    try:
+        await m.delete()
+    except Exception as e:  # noqa: BLE001
+        logging.warning("RADI Hamyon: карточка с номером не удалилась: %s", e)
+    lang = _lang(uid)
+    if not ok:
+        await context.bot.send_message(uid, T[lang]["notfound"], reply_markup=_hamyon_kb(lang))
+    elif await asyncio.to_thread(_menu_once, uid):
+        with core.db() as c:
+            r = c.execute("SELECT s.name FROM erp_test_users u JOIN shop_clients s ON s.id=u.client_id WHERE u.user_id=?", (uid,)).fetchone()
+        name = html.escape((r["name"] if r else "") or "") or T[lang]["client"]
+        await context.bot.send_message(uid, T[lang]["ok"].format(name=name), parse_mode="HTML", reply_markup=_kb(lang))
+        await context.bot.send_message(uid, T[lang]["wallet"], reply_markup=_open_btn(lang))
 
 
 async def _text(update, context):
@@ -460,7 +486,7 @@ async def _text(update, context):
     t0 = time.perf_counter()
     u = await asyncio.to_thread(_user, uid)
     if not u:
-        await m.reply_text(T["uz"]["need"] + "\n" + T["ru"]["need"])
+        await _start(update, context)
         return
     lang = u["lang"] if u["lang"] in T else "uz"
     txt = (m.text or "").strip()
@@ -469,7 +495,7 @@ async def _text(update, context):
         if txt in (T["uz"][k], T["ru"][k]):
             fn = f
     if txt in (T["uz"]["lang"], T["ru"]["lang"]):
-        await _start(update, context)
+        await _ask_lang(update, context)
         return
     if not fn:
         await m.reply_text("👇", reply_markup=_kb(lang))
@@ -575,17 +601,13 @@ def notify_sale(sid: int) -> None:
 
 
 async def _setup(app):
-    """Старую кнопку мини-приложения (от прежнего бота) — заменить на кабинет ERP; имя бота — «XUPING Bonus TEST»."""
+    """Старую кнопку мини-приложения (от прежнего бота) — заменить на «Hamyon». Имя бота (сейчас «RADI Hamyon»)
+    программа не трогает — его меняет только владелец в BotFather."""
     from telegram import MenuButtonWebApp, WebAppInfo
     try:
-        await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Kabinet", WebAppInfo(url=app_url())))
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Hamyon", WebAppInfo(url=app_url())))
     except Exception as e:  # noqa: BLE001
         logging.warning("ERP тест-бот: кнопка меню: %s", e)
-    try:
-        if (await app.bot.get_my_name()).name != BOT_NAME:
-            await app.bot.set_my_name(BOT_NAME)
-    except Exception as e:  # noqa: BLE001 — имя меняется не чаще нескольких раз в день
-        logging.warning("ERP тест-бот: имя: %s", e)
 
 
 def _run_once():
@@ -660,7 +682,16 @@ TEST_BIRTH = "1999-01-10"  # у кого в ERP нет даты рождения
 
 
 def check_any(init_data: str):
-    """(uid, main): тестовый бот → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False)."""
+    """(uid, main): тестовый бот (подпись или «rd:<токен>» — «👛 Hamyon» RADI, radiauth.py) → (uid, False); XUPING Bonus у клиента «пробно из ERP» → (uid, True); иначе (None, False).
+    «cl:<токен>» — XUPING Bonus, открыт кнопкой «👛 Hamyon» нижнего меню (вход по номеру, clientauth.py)."""
+    import clientauth
+    import radiauth
+    if str(init_data or "").startswith(radiauth.PREFIX):
+        uid = radiauth.session_user(init_data)
+        return (uid, False) if uid else (None, False)
+    if str(init_data or "").startswith(clientauth.PREFIX):
+        uid = clientauth.session_user(init_data)
+        return (uid, True) if uid and trial_client(uid) else (None, False)
     uid = check_init(init_data)
     if uid:
         return uid, False
@@ -695,6 +726,13 @@ def me_data(uid: int, main: bool = False) -> dict:
         return {"linked": False, "lang": "uz", "slides": _slides()}
     cid = u["client_id"]
     month = core.now().strftime("%Y-%m")
+    try:  # вышел из Plus — неиспользованные обмены Plus отменяются (до того, как читать покупки)
+        import exchanges
+        exchanges.init()
+        with core.db() as c:
+            exchanges.plus_sync(c, cid, co)
+    except Exception:  # noqa: BLE001
+        logging.exception("обмен Plus: проверка статуса")
     with core.db() as c:
         cl = c.execute("SELECT * FROM shop_clients WHERE id=?", (cid,)).fetchone()
         rows = [dict(r) for r in c.execute("SELECT s.*, p.title AS point FROM shop_sales s LEFT JOIN shop_points p ON p.id=s.point_id "
@@ -710,10 +748,12 @@ def me_data(uid: int, main: bool = False) -> dict:
                                            "AND s.company_id=? ORDER BY p.id DESC", (cid, co))]
         inst = [dict(r) for r in c.execute(  # рассрочки: покупки, оплаченные типом «❄︎ Рассрочка» (Uzum Nasiya, Iman, Variant, Anor Bank)
             "SELECT s.id, s.created_at, s.contract, sp.amount, t.title, b.amount AS bonus, b.unfreeze_at, b.status AS bst, "
-            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot "
+            "COALESCE(s.exch_total, 0) AS ext, COALESCE(s.exch_used, 0) AS exu, COALESCE(s.bonus_got, 0) AS bgot, s.nav_mode "
             "FROM shop_sale_pay sp JOIN shop_sales s ON s.id=sp.sale_id JOIN shop_pay_types t ON t.id=sp.pay_type_id "
             "LEFT JOIN shop_bonus b ON b.sale_id=s.id WHERE s.client_id=? AND s.status='ok' AND t.kind='nasiya' AND s.company_id=? "
             "ORDER BY s.id DESC", (cid, co))]
+        import agreements
+        agr = agreements.accepted(c, [x["id"] for x in inst])
     import exchanges
     net = lambda r: (r["amount"] - (r["discount"] or 0)) * (-1 if r["status"] == "return" else 1)
     fb = frozen(cid, co)
@@ -729,7 +769,12 @@ def me_data(uid: int, main: bool = False) -> dict:
            "month_count": sum(1 for r in rows if r["status"] == "ok" and r["created_at"][:7] == month),
            "sales": [{"id": r["id"], "date": _date(r["created_at"]), "time": r["created_at"][11:16], "sum": net(r),
                       "ret": r["status"] == "return", "point": r.get("point") or "", "loyalty": r["loyalty_amount"] or 0,
-                      "items": items.get(r["id"], []), "url": _url(r["rtoken"])} for r in rows[:50]],
+                      "items": items.get(r["id"], []), "url": _url(r["rtoken"]),
+                      # обмен Plus на эту покупку (1 раз, 30 дней, в день обмена по QR)
+                      "x": {"s": r["id"], "xt": r.get("exch_total") or 0,
+                            "xl": 0 if exchanges.expired(r["created_at"]) else max(0, (r.get("exch_total") or 0) - (r.get("exch_used") or 0)),
+                            "xe": bool((r.get("exch_total") or 0) > (r.get("exch_used") or 0) and exchanges.expired(r["created_at"])),
+                            "xu": _date(str(exchanges.till(r["created_at"]) or ""))} if r.get("exch_plus") == 1 else None} for r in rows[:50]],
            "debts": [{"sale_id": d["sale_id"], "left": d["left"], "amount": d["amount"], "paid": d["paid"], "due": d["due"],
                       "date": d["date"], "overdue": d["state"] == "overdue"} for d in debts],
            "debt": round(sum(d["left"] for d in debts), 2),
@@ -743,7 +788,8 @@ def me_data(uid: int, main: bool = False) -> dict:
                      "got": x["bst"] == "given" or (bool(x["bgot"]) and x["bst"] != "released"), "rel": x["bst"] == "released",
                      "xt": x["ext"], "xl": 0 if exchanges.expired(x["created_at"]) else max(0, x["ext"] - x["exu"]),
                      "xe": bool(x["ext"] > x["exu"] and exchanges.expired(x["created_at"])),
-                     "xu": _date(str(exchanges.till(x["created_at"]) or ""))} for x in inst if x["bst"] != "cancelled" or x["ext"]],
+                     "xu": _date(str(exchanges.till(x["created_at"]) or "")),
+                     "ag": bool(agr.get(x["id"])), "nv": exchanges.nav_on(x["nav_mode"])} for x in inst if x["bst"] != "cancelled" or x["ext"]],
            "dhist": sorted([{"k": "buy", "s": r["id"], "a": r["debt_amount"], "at": r["created_at"]} for r in rows
                             if r["status"] == "ok" and (r["debt_amount"] or 0) > 0]
                            + [{"k": "pay", "s": x["sale_id"], "a": x["amount"], "at": x["created_at"], "i": x["id"]} for x in pays],
@@ -751,19 +797,21 @@ def me_data(uid: int, main: bool = False) -> dict:
     for e in res["dhist"]:
         e.pop("i", None)
         e["d"], e["t"] = _date(e["at"]), (e.pop("at") or "")[11:16]
-    if cl and main:  # статус Bronza / Silver / Gold — только XUPING (в RADI статусов пока нет)
+    if cl and main:  # статус Bronza / Plus / Silver — только XUPING (в RADI статусов пока нет)
         with core.db() as c:
             tk = erp_clients._tier_of(cl, *erp_clients._tier_maps(c))
         res["tier"] = erp_clients.tier_info(tk)
         if tk == "bronza" and getattr(config, "SILVER_UPGRADE_URL", ""):  # «🥈 Стать Silver» — как в старом кабинете XUPING Bonus
-            res["upgrade"] = "" if getattr(config, "SILVER_UPGRADE_SOON", False) else config.SILVER_UPGRADE_URL
-            res["upgrade_soon"] = bool(getattr(config, "SILVER_UPGRADE_SOON", False))
+            soon = bool(getattr(config, "SILVER_UPGRADE_SOON", False)) and not erp_clients.silver_offer(cid)  # выключатель в карточке
+            res["upgrade"] = "" if soon else config.SILVER_UPGRADE_URL
+            res["upgrade_soon"] = soon
+        if tk in ("bronza", "plus") and getattr(config, "SILVER_UPGRADE_URL", ""):  # вкладка статуса: «🚀 Statusni oshirish» под таблицей — всегда работает
+            res["up_url"] = config.SILVER_UPGRADE_URL
     if cl and main:  # «💰 Кэшбэк N%»: личный % клиента в XUPING (shop_client_co.loyalty_pct), пусто — общий из настроек ERP
         try:
             import shop
             with core.db() as c:
-                m = shop.member(c, cid, co) or {}
-            pct = m.get("loyalty_pct")
+                pct = shop.client_pct(c, cid, co)  # свой % → Plus 30% → общий
             if pct is None:
                 pct = shop.settings().get("loyalty_pct")
             res["cashback"] = round(float(pct), 1) if pct is not None and float(pct) > 0 else 0
@@ -795,6 +843,21 @@ def exch_burn(uid: int, main: bool = False, sale_id=None):
     if not cid:
         return False, "none", None
     return exchanges.burn(cid, co, sale_id)
+
+
+def agreement(uid: int, main: bool, sale_id, lang: str = "uz", accept: bool = False):
+    """«📝 Доп. соглашение» к договору рассрочки: текст (accept=False) или согласие клиента (accept=True)."""
+    import agreements
+    if main:
+        cid = trial_client(uid)
+    else:
+        u = _user(uid)
+        cid = u["client_id"] if u else None
+    if not cid or not sale_id:
+        return None
+    if accept:
+        agreements.accept(int(cid), int(sale_id), lang, uid)
+    return agreements.get(int(cid), int(sale_id), lang)
 
 
 def _slides() -> list:
@@ -868,7 +931,7 @@ body{background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,
 .pos{color:#34c759}
 .tier{display:inline-block;margin:4px 0 2px;padding:4px 12px;border-radius:99px;font-size:13px;font-weight:700;letter-spacing:.02em}
 .tier.t-bronza{background:linear-gradient(135deg,#f3d2b3,#e0a77a);color:#6b3e1c}.tier.t-silver{background:linear-gradient(135deg,#f1f3f6,#c9ced6);color:#4a4f58}
-.tier.t-gold{background:linear-gradient(135deg,#fff1c2,#e8bf55);color:#6a4c00}
+.tier.t-gold{background:linear-gradient(135deg,#fff1c2,#e8bf55);color:#6a4c00}.tier.t-plus{background:linear-gradient(135deg,#fbe3c8,#d9a676);color:#5a2f12}
 .mgr{display:flex;align-items:center;gap:14px;margin-bottom:12px}.mgr .av{width:52px;height:52px;border-radius:50%;flex:none;display:grid;place-items:center;
  font-size:22px;font-weight:700;color:#fff;background:linear-gradient(135deg,#f7a6c8,#d6588e);box-shadow:0 8px 20px rgba(214,88,142,.3)}
 .mgr .mt{flex:1;min-width:0}.mgr .mt b{display:block;font-size:17px}.mgr .mt span{font-size:13px;color:var(--sub)}
@@ -905,6 +968,7 @@ html.xp .hdr .ava{width:112px;height:112px;padding:4px;position:relative;box-sha
 html.xp .hdr .ava.bronza{background:linear-gradient(135deg,#f0b27a,#8a4f24);box-shadow:0 0 22px rgba(205,127,50,.45)}
 html.xp .hdr .ava.silver{background:linear-gradient(135deg,#f4f6fa,#8e98a8);box-shadow:0 0 22px rgba(200,210,225,.45)}
 html.xp .hdr .ava.gold{background:linear-gradient(135deg,#ffe680,#c58a10);box-shadow:0 0 24px rgba(255,200,60,.55)}
+html.xp .hdr .ava.plus{background:linear-gradient(135deg,#fbe3c8,#b9835a);box-shadow:0 0 22px rgba(226,180,138,.5)}
 html.xp .hdr .ava img,html.xp .hdr .ava .ini{width:100%;height:100%;border-radius:50%;object-fit:cover;border:3px solid #06050c;background:#1a1530}
 html.xp .hdr .ava .ini{display:grid;place-items:center;font-size:38px;font-weight:700;color:#fff;background:transparent}
 html.xp .tb{position:absolute;right:-2px;bottom:-2px;width:36px;height:36px;border-radius:50%;border:3px solid #06050c;background:#1a1530;
@@ -919,9 +983,62 @@ html.xp .xtrow{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:6
 html.xp .tier.t-bronza{background:linear-gradient(90deg,#f0b27a,#b26a32);color:#1a1306}
 html.xp .tier.t-silver{background:linear-gradient(90deg,#fff,#a9b3c2);color:#1a1306}
 html.xp .tier.t-gold{background:linear-gradient(90deg,#fff0a8,#e0a21c);color:#1a1306}
+html.xp .tier.t-plus{background:linear-gradient(90deg,#fbe3c8,#d9a676);color:#3a1d08}
 html.xp .seg{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:3px}
 html.xp .seg button{color:#f5f3ff;font-weight:600;border-radius:10px}
 html.xp .seg button.on{background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;box-shadow:0 4px 14px rgba(124,58,237,.4)}
+html.xp .w{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+html.xp .xnav{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;padding:8px 8px calc(8px + env(safe-area-inset-bottom));
+ background:rgba(10,8,20,.92);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-top:1px solid var(--line)}
+html.xp .xnav button{flex:1;border:0;background:none;color:var(--sub);display:flex;flex-direction:column;align-items:center;gap:3px;font:inherit;font-size:11.5px;font-weight:600;padding:4px 0;cursor:pointer}
+html.xp .xnav i{height:26px;display:grid;place-items:center}html.xp .xnav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+html.xp .xnav .xe{font-size:21px;line-height:1;filter:grayscale(.5);opacity:.75}
+html.xp .xnav button.on{color:#c4b5fd}html.xp .xnav button.on svg{filter:drop-shadow(0 0 6px rgba(167,139,250,.8))}html.xp .xnav button.on .xe{filter:none;opacity:1}
+html.xp .tier[data-goxt]{cursor:pointer}
+html.xp .xhero{position:relative;text-align:center;padding:26px 16px 22px;margin:4px 0 14px;border-radius:24px;border:1px solid var(--line);background:linear-gradient(160deg,#1a1530,#0d0a1a);box-shadow:var(--shadow)}
+html.xp .xhero.t-silver{border-color:rgba(226,232,240,.55);box-shadow:0 0 34px rgba(226,232,240,.12),var(--shadow)}
+html.xp .xhero.t-gold{border-color:rgba(234,179,8,.6);box-shadow:0 0 34px rgba(234,179,8,.16),var(--shadow)}
+html.xp .xhero.t-plus{border-color:rgba(226,180,138,.6);box-shadow:0 0 34px rgba(226,180,138,.16),var(--shadow)}
+html.xp .xhero.t-bronza{border-color:rgba(240,178,122,.5)}
+html.xp .xhe{font-size:62px;line-height:1.1}html.xp .xhn{font-size:28px;font-weight:800;margin-top:4px}html.xp .xhs{color:var(--sub);font-size:14px;margin:2px 0 10px}
+html.xp .xhero .xcb{display:inline-block}
+html.xp .xtier{margin-bottom:10px}html.xp .xtier.cur{border:1.5px solid rgba(196,181,253,.7);box-shadow:0 0 26px rgba(139,92,246,.22),var(--shadow)}
+html.xp .xth{display:flex;justify-content:space-between;align-items:center;font-size:17px;margin-bottom:6px}
+html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99px;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff}
+html.xp .xtp{font-size:14px;padding:4px 0;color:#ddd6fe}
+html.xp .xlock{text-align:center;padding:40px 20px;margin-top:10px}html.xp .xle{font-size:58px;margin-bottom:10px}html.xp .xlock b{font-size:20px}
+html.xp .xls{display:inline-block;margin:10px 0;padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-weight:700;font-size:14px}
+html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xcmp{position:relative;padding:10px 8px 8px;border:1px solid rgba(214,182,128,.35);background:linear-gradient(180deg,rgba(30,26,46,.9),rgba(14,12,24,.95));overflow:hidden}
+html.xp .xcmp:before,html.xp .xcmp:after{content:"";position:absolute;left:12%;right:12%;height:2px;background:linear-gradient(90deg,transparent,#e9c98f,transparent);box-shadow:0 0 12px rgba(233,201,143,.7)}
+html.xp .xcmp:before{top:0}html.xp .xcmp:after{bottom:0}
+html.xp .xcr{display:grid;grid-template-columns:1fr 44px 46px 54px;align-items:center;gap:3px;padding:6px 5px;margin-bottom:6px;font-size:12.5px;line-height:1.25;
+ border-radius:12px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07)}
+html.xp .xcr:last-child{margin-bottom:0}html.xp .xcr span{display:flex;gap:5px;align-items:center;font-size:12px;white-space:nowrap;letter-spacing:-.01em}html.xp .xcr em{font-style:normal;flex:none;font-size:15px}
+html.xp .xcr>div{display:grid;place-items:center;height:28px;border-radius:9px}
+html.xp .xcr>div:last-child{background:rgba(255,255,255,.06);border:1px solid rgba(226,232,240,.22)}
+html.xp .xcr>div.on{box-shadow:inset 0 0 0 1.5px rgba(196,181,253,.8),0 0 10px rgba(139,92,246,.35)}
+html.xp .xcr i{font-style:normal;font-weight:800}
+html.xp .xcr i.yes{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px;background:linear-gradient(180deg,#4ade80,#16a34a);color:#fff;font-size:12px;
+ box-shadow:0 0 10px rgba(74,222,128,.55),inset 0 1px 0 rgba(255,255,255,.4)}
+html.xp .xcr i.no{color:#fb5a7a;font-size:14px}html.xp .xcr i.tx{font-size:11px;white-space:nowrap;letter-spacing:-.02em}
+html.xp .xcr>div:nth-child(2) i.tx{color:#e3a27a}html.xp .xcr>div:nth-child(3) i.tx{color:#f6d08f}html.xp .xcr>div:nth-child(4) i.tx{color:#e5e7eb}
+html.xp .xchd{background:none;border:0;padding:2px 6px 4px}
+html.xp .xchd b{position:relative;overflow:hidden;display:grid;place-items:center;height:28px;border-radius:9px;font-size:12px;font-weight:800;
+ border:1px solid rgba(255,255,255,.55);box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 4px 12px rgba(0,0,0,.35)}
+html.xp .xchd b:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.75),transparent);animation:xShine 3.2s ease-in-out infinite}
+html.xp .xchd b.l0{background:linear-gradient(180deg,#f6c39b,#c07a4a 55%,#8e4f2a);color:#4a210c}
+html.xp .xchd b.l1{background:linear-gradient(180deg,#fbe3c8,#e2b48a 55%,#b9835a);color:#5a2f12}html.xp .xchd b.l1:after{animation-delay:.4s}
+html.xp .xchd b.l2{background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);color:#2a2f38}html.xp .xchd b.l2:after{animation-delay:.8s}
+html.xp .xchd b.on{box-shadow:0 0 0 2px rgba(196,181,253,.9),0 0 16px rgba(139,92,246,.6),inset 0 1px 0 rgba(255,255,255,.7)}
+html.xp .xup{position:relative;overflow:hidden;display:block;width:100%;margin:14px 0 4px;padding:16px;border:0;border-radius:16px;font:inherit;font-size:16px;font-weight:800;
+ color:#2a2f38;background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);box-shadow:0 0 0 1px rgba(255,255,255,.6),0 8px 24px rgba(196,181,253,.35);animation:xUpP 2.2s ease-in-out infinite}
+@keyframes xUpP{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
+html.xp .xup:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.85),transparent);animation:xShine 3.2s ease-in-out infinite}
+html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
+html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
+html.xp .xfaq summary:after{content:"+";position:absolute;right:2px;top:10px;font-size:22px;color:#a78bfa;transition:.2s}html.xp .xfaq details[open] summary:after{transform:rotate(45deg)}
+html.xp .xfaq details div{padding:0 0 14px;color:#ddd6fe;font-size:14px;line-height:1.5}
+html.xp .xpl{display:flex;margin-bottom:14px}html.xp .xpl button{flex:1;white-space:nowrap;padding:10px 6px}
 /* «Стать Silver» — как в XUPING Bonus */
 html.xp .su{position:relative;overflow:hidden;margin-bottom:12px;padding:16px;border-radius:22px;border:1px solid rgba(226,232,240,.55);color:#fff;
  background:radial-gradient(120% 90% at 100% 0%,rgba(226,232,240,.28),transparent 55%),linear-gradient(140deg,#2a2d3a 0%,#4b5163 45%,#1c1e28 100%);
@@ -966,6 +1083,8 @@ html.xp .xcard .xb{position:absolute;left:8%;top:14%;bottom:10%;right:8%;z-index
 html.xp .xcard .xlogo{width:40%;aspect-ratio:1130/209;background:linear-gradient(180deg,#ead2a6,#bf9a63);
  -webkit-mask:url(/static/radi-erp-logo.png) left center/contain no-repeat;mask:url(/static/radi-erp-logo.png) left center/contain no-repeat}
 html.xp .xcard .xcap{margin-top:auto;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#cfccd6}
+html.xp .xcard .xcap{display:flex;align-items:center;gap:8px}
+html.xp .xwal{display:inline-flex;width:26px;height:26px;flex:none;filter:drop-shadow(0 0 8px rgba(255,200,110,.35))}html.xp .xwal svg{width:26px;height:26px}
 html.xp .xcard .xnum{font-weight:800;line-height:1.05;margin-top:4px;letter-spacing:-.01em;white-space:nowrap;text-shadow:0 2px 12px rgba(0,0,0,.6)}
 html.xp .xcard .xnum small{font-size:14px;font-weight:500;color:#e8e6ee;margin-left:2px}
 html.xp .xcard .xfz{margin-top:6px;font-size:12px;font-weight:500;color:#5db4e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
@@ -985,10 +1104,21 @@ html.xp .dcard .ic,html.xp .debt .ic{background:linear-gradient(150deg,#fca5a5,#
 html.xp .dcard .cap,html.xp .dcard .num,html.xp .debt .num,html.xp .da b{color:#f87171}html.xp .dcard .num small{color:var(--sub)}
 html.xp .dcard .mini,html.xp .dcard .more{color:var(--ink)}
 html.xp .icard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .icard .mini{color:var(--sub)}
+html.xp .bcard:before,html.xp .bcard:after{display:none}html.xp .bcard{background:var(--glass);border:1px solid rgba(167,139,250,.45);box-shadow:var(--shadow)}html.xp .bcard .mini{color:var(--sub)}
 html.xp .frzc{background:var(--glass);border:1px solid rgba(96,165,250,.45);box-shadow:var(--shadow)}
 html.xp .frzc .ic{background:linear-gradient(150deg,#bfdbfe,#3b82f6 55%,#1e3a8a)}html.xp .frzc .cap{color:#93c5fd}html.xp .frzc .mini{color:var(--sub)}
 html.xp .debt{border-color:rgba(248,113,113,.45)}html.xp .dt b{color:var(--ink)}html.xp .dl,html.xp .dr{border-color:var(--line)}
 html.xp .tag{background:rgba(139,92,246,.18);color:var(--acc)}
+.ctseg{display:flex;overflow-x:auto;margin:0 0 14px;scrollbar-width:none}.ctseg button{white-space:nowrap;flex:1;padding:6px 7px;font-size:12.5px}
+.agok{background:rgba(34,197,94,.14)!important;color:#16a34a!important}.agno{background:rgba(245,158,11,.16)!important;color:#d97706!important}
+.agbtn{width:100%;border:0;font-family:inherit;text-align:left;color:inherit;cursor:pointer}.agbtn.ok span{color:#16a34a}
+.agdoc{padding:18px 16px;font-size:13.5px;line-height:1.5}.agdoc h3{margin:0 0 8px;font-size:17px;line-height:1.3}.agdoc h4{margin:16px 0 6px;font-size:14.5px}
+.agdoc p{margin:0 0 7px}.aghead{font-size:13px;opacity:.75;padding-bottom:10px;border-bottom:.5px solid var(--line)}
+.agchk{padding:14px 16px}.agchk label{display:flex;gap:10px;align-items:flex-start;padding:9px 0;font-size:14px;line-height:1.35;cursor:pointer}
+.agchk input{width:22px;height:22px;flex:none;margin:0;accent-color:#7a55e0}
+.agok-btn{width:100%;margin-top:12px;border:0;border-radius:14px;padding:15px;font:700 16px inherit;font-family:inherit;background:#7a55e0;color:#fff;cursor:pointer}
+.agok-btn:disabled{opacity:.4;cursor:default}#ag-need{text-align:center;margin-top:8px}
+.agdone{padding:16px;text-align:center;font-weight:700;font-size:16px;color:#16a34a}.agdone span{display:block;font-weight:500;font-size:13px;opacity:.75;margin-top:4px;color:var(--ink)}
 .xbtn{border:0;font-family:inherit;margin-top:6px;cursor:pointer;text-align:left}.xbtn.xon{background:#7a55e0;color:#fff}.xbtn.xoff{opacity:.5}
 html.xp .xbtn.xon{background:linear-gradient(90deg,#8b5cf6,#6d28d9);color:#fff}
 html.xp .sec span,html.xp .back{color:var(--acc)}html.xp .dh{color:var(--sub)}
@@ -1017,6 +1147,16 @@ html.xp .toast{position:fixed;left:14px;right:14px;bottom:24px;z-index:30;paddin
  border:1px solid rgba(168,140,255,.3);color:#f5f3ff;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 html.xp .e{color:var(--sub)}
 html.xp .load .xl{font-size:22px;font-weight:700;letter-spacing:.32em;color:var(--acc);animation:pulse 1.4s ease-in-out infinite}
+.rh{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 24px 130px;
+ background:radial-gradient(120% 60% at 100% 0%,#ffe1ee 0%,rgba(255,225,238,0) 60%),radial-gradient(90% 50% at 0% 40%,#fff0f6 0%,rgba(255,240,246,0) 70%),#fbf6f8}
+.rh-ic{width:124px;height:124px;border-radius:38px;display:grid;place-items:center;font-size:56px;margin-bottom:28px;background:linear-gradient(160deg,#fff,#ffeaf3);
+ box-shadow:0 18px 44px rgba(226,104,156,.28),inset 0 0 0 1px rgba(239,127,176,.18)}.rh-ic svg{width:76px;height:76px}
+.rh-t{font-size:25px;font-weight:700;letter-spacing:-.02em;line-height:1.2;margin-bottom:10px}
+.rh-s{font-size:15.5px;line-height:1.45;color:#6e6e73;max-width:320px}.rh-s span{display:block;margin-top:8px;font-size:13.5px;color:var(--sub)}
+.rh-e{margin-top:18px;padding:10px 14px;border-radius:14px;background:rgba(226,60,90,.1);color:#c2264b;font-size:14px;line-height:1.4;max-width:320px}
+.rh-b{position:fixed;left:20px;right:20px;max-width:480px;margin:0 auto;bottom:calc(24px + env(safe-area-inset-bottom));height:56px;border:0;border-radius:18px;
+ background:linear-gradient(135deg,#f285b5,#e2689c);color:#fff;font-family:inherit;font-size:17px;font-weight:700;box-shadow:0 12px 28px rgba(226,104,156,.4)}
+.rh-b:disabled{opacity:.6}
 </style><script>if (/[?&]bot=main\b/.test(location.search)) { document.documentElement.classList.add("xp"); document.title = "XUPING"; }</script></head><body><div class="w" id="app"><div class="load"><img src="/static/radi-jewelry.jpg" alt=""></div></div>
 <script>
 const XP = document.documentElement.classList.contains("xp");
@@ -1034,7 +1174,7 @@ const L = {
  uz: {hi: "Salom, {n}!", bd: "Tug'ilgan kun", total: "Jami xaridlar", month: "Shu oy", n: "ta xarid", none_m: "Bu oyda xaridlar yo'q",
   pts: "Bonus ballaringiz", frz: "muzlatilgan", till: "gacha", buys: "Xaridlar", none: "Hali xarid yo'q", debt: "Faol qarz", dact: "Har bir xarid bo'yicha:", of: "{a} dan", late: "muddati o'tgan", due: "muddat",
   paid: "to'langan", ret: "Qaytarish", ms: "RADI ERP dan <b>{ms} ms</b> da yuklandi", cur: "so'm", slide: ["Yangi kolleksiya", "Tez orada — eng go'zal taqinchoqlar"],
-  xr: "Xarid", k_manual: "Qo'lda qo'shildi", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
+  xr: "Xarid", k_manual: "Qo'lda qo'shildi", inv: "Investitsiyalar", inv_s: "Kapital tovarda ishlaydi — savdo foydasidan ulush", ch: "Kanal", ch_s: "Xaridorlar uchun yopiq kanal — shaxsiy havola", rc: "Kvitansiyalar", rc_s: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya",
   rc_e: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_x: "Yopish uchun bosing", nw: "📰 Yangiliklar", nw_e: "Hozircha yangiliklar yo'q",
   su: ["Bronza → Silver", "Silver darajasiga ko'tariling", "Maxsus Silver narxlar", "Shaxsiy menejer — tanlash va buyurtmada yordam", "Yopiq takliflar va yangi kolleksiyalar birinchi bo'lib", "Silver bo'lish", "Tez orada"],
   ex_ct: "Almashtirish: {l} / {t}", b_got: "Bonus olindi", b_pts: "ballarda",
@@ -1047,7 +1187,7 @@ const L = {
  ru: {hi: "Привет, {n}!", bd: "День рождения", total: "Всего покупок", month: "Этот месяц", n: "покупок", none_m: "В этом месяце покупок нет",
   pts: "Ваши бонусные баллы", frz: "заморожено", till: "до", buys: "Покупки", none: "Покупок пока нет", debt: "Активный долг", dact: "По каждой покупке:", of: "из {a}", late: "просрочен", due: "до",
   paid: "оплачено", ret: "Возврат", ms: "Загружено из RADI ERP за <b>{ms} мс</b>", cur: "сум", slide: ["Новая коллекция", "Скоро — самые красивые украшения"],
-  xr: "Покупка", k_manual: "Начислено вручную", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
+  xr: "Покупка", k_manual: "Начислено вручную", inv: "Инвестиции", inv_s: "Капитал работает в товаре — доля прибыли от продаж", ch: "Канал", ch_s: "Закрытый канал для покупателей — личная ссылка", rc: "Квитанции", rc_s: "Квитанции о доставке", rc_n: "шт.",
   rc_e: "Квитанций пока нет — появятся здесь, когда ваш заказ отправят", rc_x: "Нажмите, чтобы закрыть", nw: "📰 Новости", nw_e: "Новостей пока нет",
   su: ["Bronza → Silver", "Повысьте уровень до Silver", "Специальные цены Silver", "Личный менеджер — поможет с выбором и заказом", "Закрытые предложения и новые коллекции первыми", "Стать Silver", "Скоро"],
   ex_ct: "Обмен: {l} из {t}", b_got: "Бонус получен", b_pts: "в баллах",
@@ -1060,7 +1200,7 @@ const L = {
  en: {hi: "Hello, {n}!", bd: "Birthday", total: "Total purchases", month: "This month", n: "purchases", none_m: "No purchases this month",
   pts: "Your bonus points", frz: "frozen", till: "until", buys: "Purchases", none: "No purchases yet", debt: "Active debt", dact: "By purchase:", of: "of {a}", late: "overdue", due: "due",
   paid: "paid", ret: "Return", ms: "Loaded from RADI ERP in <b>{ms} ms</b>", cur: "UZS", slide: ["New collection", "Coming soon — the most beautiful jewelry"],
-  xr: "Purchase", k_manual: "Added manually", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
+  xr: "Purchase", k_manual: "Added manually", inv: "Investments", inv_s: "Your capital works in goods — a share of sales profit", ch: "Channel", ch_s: "Private channel for customers — personal link", rc: "Receipts", rc_s: "Delivery receipts", rc_n: "receipts",
   rc_e: "No receipts yet — they will appear here when your order is shipped", rc_x: "Tap to close", nw: "📰 News", nw_e: "No news yet",
   su: ["Bronza → Silver", "Upgrade to Silver", "Special Silver prices", "A personal manager to help you choose and order", "Private offers and new collections first", "Become Silver", "Soon"],
   ex_ct: "Exchange: {l} of {t}", b_got: "Bonus received", b_pts: "in points",
@@ -1076,7 +1216,55 @@ const pl = (n, f) => !Array.isArray(f) ? f : f.length === 2 ? f[n === 1 ? 0 : 1]
 const m = v => Math.round(v || 0).toLocaleString("ru-RU").replace(/,/g, " ");
 const open = u => { try { if (/^https:\/\/t\.me\//.test(u)) return tg.openTelegramLink(u); tg.openLink(u); } catch (e) { location.href = u; } };
 const haptic = () => { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} };
-const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tg ? tg.initData : ""}, body))});
+// «👛 Hamyon» из нижнего меню — без подписи Telegram: вход по номеру (токен с главной страницы кабинета, clientauth.py)
+const WALLET = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs>
+<linearGradient id="xw1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe9b8"/><stop offset=".55" stop-color="#e3a94b"/><stop offset="1" stop-color="#9c6a1f"/></linearGradient>
+<linearGradient id="xw2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#5b21b6"/></linearGradient></defs>
+<rect x="10" y="12" width="36" height="16" rx="4" transform="rotate(-12 28 20)" fill="url(#xw1)" opacity=".9"/>
+<rect x="6" y="20" width="52" height="36" rx="9" fill="url(#xw2)"/><rect x="6" y="20" width="52" height="9" rx="4.5" fill="#fff" opacity=".12"/>
+<rect x="38" y="31" width="22" height="14" rx="7" fill="url(#xw1)"/><circle cx="45" cy="38" r="3" fill="#5b21b6"/></svg>`;
+const clTok = () => { try { return localStorage.getItem("xp_cl") || ""; } catch (e) { return ""; } };
+// RADI Hamyon: свой вход по номеру (radiauth.py) — свой токен «rd:…» в памяти телефона и облаке Telegram; к XUPING не относится
+const RDK = "rd_cl", RD_WALLET = WALLET.replace(/xw1/g, "rw1").replace(/xw2/g, "rw2").replace("#8b5cf6", "#f59ac2").replace(/#5b21b6/g, "#d9558d");
+let rdForce = false;  // подпись Telegram устарела — берём токен
+const rdTok = {get() { try { return localStorage.getItem(RDK) || ""; } catch (e) { return ""; } },
+  set(v) { try { localStorage.setItem(RDK, v); } catch (e) {} try { tg.CloudStorage.setItem(RDK, v); } catch (e) {} },
+  del() { try { localStorage.removeItem(RDK); } catch (e) {} try { tg.CloudStorage.removeItem(RDK); } catch (e) {} }};
+const rdCloud = () => new Promise(ok => { try { const h = setTimeout(() => ok(""), 1500);
+  tg.CloudStorage.getItem(RDK, (e, v) => { clearTimeout(h); ok(e ? "" : v || ""); }); } catch (e) { ok(""); } });
+const rdInit = () => { const s = (tg && tg.initData) || "", k = rdTok.get(); return s && !(rdForce && k) ? s : k ? "rd:" + k : ""; };
+function rdScreen(html) { let el = document.getElementById("rh"); if (!el) { el = document.createElement("div"); el.id = "rh"; document.body.appendChild(el); } el.innerHTML = `<div class="rh">${html}</div>`; return el; }
+function rdPhone(msg) {
+  rdScreen(`<div class="rh-ic">${RD_WALLET}</div><div class="rh-t">Telefon raqamingizni yuboring</div>
+    <div class="rh-s">Hamyon ochilishi uchun raqamingizni bir marta yuboring<span>Отправьте номер один раз — и кошелёк откроется</span></div>
+    ${msg ? `<div class="rh-e">${msg}</div>` : ""}<button class="rh-b" id="rh-b">Yuborish · Отправить</button>`);
+  const b = document.getElementById("rh-b");
+  b.onclick = () => {
+    const old = () => rdPhone("Telegram'ni yangilang yoki chapdagi «Hamyon» tugmasini bosing<br>Обновите Telegram или нажмите «Hamyon» слева");
+    b.disabled = true;
+    try { tg.requestContact((shared, res) => { if (!shared) { b.disabled = false; return; } const x = res && res.response; x ? rdLogin(x) : old(); }); }
+    catch (e) { old(); }
+  };
+}
+async function rdLogin(response) {
+  for (let i = 0; i < 4; i++) {
+    let j;
+    try { j = await (await fetch("/api/erptest/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({response})})).json(); }
+    catch (e) { return rdPhone("Internet yo'q · Нет интернета"); }
+    if (j.ok) { rdTok.set(j.token); rdForce = true; return boot(); }
+    if (j.why === "not_client") return rdDenied();
+    if (j.why !== "sign") break;
+    await new Promise(ok => setTimeout(ok, 1200));  // бот ещё не получил карточку с номером — подождать
+  }
+  rdPhone("Qaytadan urinib ko'ring · Попробуйте ещё раз");
+}
+function rdDenied() {  // номера нет у компании RADI — кабинет закрывается
+  rdScreen(`<div class="rh-ic">🔒</div><div class="rh-t">Hamyon faqat RADI mijozlari uchun</div>
+    <div class="rh-s">Bu raqam mijozlar bazamizda topilmadi<span>Только для клиентов RADI — этот номер не найден в базе</span></div>`);
+  setTimeout(() => { try { tg.close(); } catch (e) {} }, 4000);
+}
+const tgInit = () => !XP ? rdInit() : (tg && tg.initData) || (clTok() ? "cl:" + clTok() : "");
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({initData: tgInit()}, body))});
 let D = null, lang = "uz", timer = null, t0 = performance.now(), loadMs = 0;
 function slider(t) {
   const list = D.slides || [];
@@ -1097,7 +1285,7 @@ function bindSlider() {
 function xCard(t) {
   const n = m(D.points), fs = n.length <= 7 ? 44 : n.length <= 10 ? 36 : 30;
   return `<div class="xcard" data-v="bonus"><i class="xsh"></i><i class="xf"></i><i class="xd t"></i><i class="xd l"></i><i class="xd r"></i><div class="xart"></div>
-   <div class="xb"><div class="xlogo"></div><div class="xcap">${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
+   <div class="xb"><div class="xlogo"></div><div class="xcap"><span class="xwal">${WALLET}</span>${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
     ${D.frozen ? `<div class="xfz">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="xbot"><div class="xmore">${t.more}<span>›</span></div><div class="xname">${esc(D.name || "")}</div></div></div></div>`;
 }
@@ -1110,6 +1298,8 @@ function toast(m) { const d = document.createElement("div"); d.className = "toas
 // Канал, Квитанции, Новости — как в XUPING Bonus
 function xpExtra(t) {
   return (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
+    // RADI Invest: раздел «Инвестиции» — только клиентам, кому руководитель включил (экран инвестиций в основном кабинете)
+    + (D.invest && !XP ? `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>` : "")
     + `<div class="card lnk" data-v="rc"><div class="fi">🧾</div><div style="min-width:0"><b>${t.rc}</b><span>${D.receipts ? D.receipts + " " + t.rc_n : t.rc_s}</span></div><div class="ar">›</div></div>`;
 }
 function xpNews(t) {
@@ -1153,6 +1343,117 @@ function chNoBuy(r) {
   if (m) m.onclick = () => { close(); open(r.mgr.url); };
 }
 // XUPING Bonus: вместо слайдов — «Стать Silver» (только Bronza), как в старом кабинете
+// XUPING Hamyon: 4 вкладки внизу — Asosiy · статус (Bronza / Plus / Silver) · Investitsiya · Profil
+let xtab = "home";
+const XT = {uz: ["Asosiy", "Investitsiya", "Profil", "Sizning statusingiz", "Imkoniyatlar", "Bonus ballar har xariddan", "Katalog — Bronza bo'limi",
+  "Katalog — Silver bo'limi", "Yopiq kanal", "Barcha Silver imkoniyatlari", "Tez orada ochiladi", "Bo'lim ochilganda sizga xabar beramiz", "Ochish", "Til", "Telefon",
+  "Statusni obuna orqali olasiz", "Chiqish — botdagi «🚪 Chiqish» tugmasi"],
+  ru: ["Главная", "Инвестиции", "Профиль", "Ваш статус", "Возможности", "Бонусы с каждой покупки", "Каталог — раздел Bronza",
+  "Каталог — раздел Silver", "Закрытый канал", "Все возможности Silver", "Скоро откроется", "Когда раздел откроется, мы вам сообщим", "Открыть", "Язык", "Телефон",
+  "Статус даётся по подписке", "Выйти — кнопка «🚪 Выход» в боте"],
+  en: ["Home", "Invest", "Profile", "Your status", "Benefits", "Bonus points on every purchase", "Catalog — Bronza section",
+  "Catalog — Silver section", "Private channel", "All Silver benefits", "Opening soon", "We will let you know when it opens", "Open", "Language", "Phone",
+  "Status comes with a subscription", "Log out — the «🚪 Log out» button in the bot"]};
+const xt = i => (XT[lang] || XT.uz)[i];
+const XNI = {home: `<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>`,
+  buy: `<svg viewBox="0 0 24 24"><path d="M5 8h14l-1.2 11.2a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>`,
+  inv: `<svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>`,
+  prof: `<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>`};
+function xNav(t) {
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"};
+  const it = (k, ic, tx) => `<button data-xt="${k}" class="${xtab === k ? "on" : ""}"><i>${ic}</i><span>${esc(tx)}</span></button>`;
+  return `<nav class="xnav">${it("home", XNI.home, xt(0))}${it("tier", `<b class="xe">${tr.emoji}</b>`, tr.title)}${it("buy", XNI.buy, t.buys)}${it("prof", XNI.prof, xt(2))}</nav>`;
+}
+function bindNav() {
+  document.querySelectorAll("[data-xt]").forEach(b => b.onclick = () => { if (b.dataset.xt === xtab) return; haptic(); xtab = b.dataset.xt; render(); window.scrollTo(0, 0); });
+  document.querySelectorAll("[data-goxt]").forEach(b => b.onclick = e => { e.stopPropagation(); haptic(); xtab = b.dataset.goxt; render(); window.scrollTo(0, 0); });
+}
+// Вкладка статуса — инфо-страница: статус клиента, сравнение уровней, вопросы и ответы, менеджер, кнопка
+const XT3 = [  // таблица статусов от руководителя: Bronza · Plus · Silver (1 — есть, 0 — нет, иначе текст)
+  ["🛍", "Minimal xarid 500 000", "Мин. покупка 500 000", [1, 0, 0]],
+  ["🚀", "Statusga o'tish", "Доступ к повышению", ["0", "1 mln", "15 mln"]],
+  ["🔁", "Mahsulot almashtirish", "Обмен продукции", [0, 1, 1]],
+  ["🔥", "Super chegirmalar", "Супер скидки", [0, 1, 1]],
+  ["💰", "Keshbek", "Кэшбэк", [0, "30%", "3%"]],
+  ["⚡", "Tezkor javob", "Быстрый ответ", [0, 1, 1]],
+  ["🏷", "Super past narx", "Супер низкая цена", [0, 0, 1]],
+  ["👤", "Shaxsiy menejer", "Личный менеджер", [0, 0, 1]],
+  ["🎓", "«XUPING 1000» kursi", "Курс «XUPING 1000»", [0, 0, 1]],
+  ["💳", "Nasiyaga sotish", "Продажа в рассрочку", [0, 0, 1]]];
+const XL = {
+ uz: {your: "Sizning statusingiz", what: "Statuslar nima beradi?", faq: "Ko'p beriladigan savollar", lv: ["Bronza", "Plus", "Silver"], sum: "so'm",
+  q: [["Status nima?", "Status — XUPING mijozi darajasi: Bronza, Plus yoki Silver. Daraja qancha yuqori bo'lsa, shuncha ko'p imkoniyat."],
+   ["Statusni qanday oshirish mumkin?", "Xaridlaringiz jami 1 mln so'mga yetsa — Plus, 15 mln so'mga yetsa — Silver darajasiga o'tish imkoniyati ochiladi."],
+   ["Keshbek nima?", "Har xariddan summaning bir qismi bonus ball bo'lib qaytadi. Ballarni keyingi xaridda ishlatish mumkin."],
+   ["Nega Silver'da keshbek kamroq?", "Silver mijozlari uchun narxlar eng past — chegirma narxning o'zida. Shuning uchun keshbek 3%."],
+   ["Mahsulot almashtirish qanday ishlaydi?", "Plus va Silver mijozlari xarid qilingan mahsulotni almashtirishi mumkin — shartlarni menejeringizdan so'rang."],
+   ["Nasiyaga sotish kimga mumkin?", "Nasiyaga sotish — Silver mijozlari uchun."],
+   ["«XUPING 1000» kursi nima?", "Silver mijozlari uchun maxsus kurs — batafsil menejeringiz aytib beradi."]],
+  mgrq: "Savol bormi? Menejeringizga yozing", up: "Statusni oshirish"},
+ ru: {your: "Ваш статус", what: "Что дают статусы?", faq: "Частые вопросы", lv: ["Bronza", "Plus", "Silver"], sum: "сум",
+  q: [["Что такое статус?", "Статус — уровень клиента XUPING: Bronza, Plus или Silver. Чем выше уровень, тем больше возможностей."],
+   ["Как повысить статус?", "Когда сумма ваших покупок достигнет 1 млн сум — откроется переход на Plus, 15 млн сум — на Silver."],
+   ["Что такое кэшбэк?", "С каждой покупки часть суммы возвращается бонусными баллами. Баллы можно потратить на следующую покупку."],
+   ["Почему у Silver кэшбэк меньше?", "Для Silver самые низкие цены — скидка уже в цене. Поэтому кэшбэк 3%."],
+   ["Как работает обмен продукции?", "Клиенты Plus и Silver могут обменять купленное изделие — условия уточните у менеджера."],
+   ["Кому доступна рассрочка?", "Продажа в рассрочку — для клиентов Silver."],
+   ["Что такое курс «XUPING 1000»?", "Специальный курс для клиентов Silver — подробнее расскажет менеджер."]],
+  mgrq: "Остались вопросы? Напишите менеджеру", up: "Повысить статус"}};
+XL.en = XL.ru;
+function xTier(t) {
+  const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, plus: 1, silver: 2}[k];
+  const li = lang === "uz" ? 1 : 2;
+  const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(lang === "ru" ? String(v).replace("mln", "млн") : v)}</i>`;
+  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>
+     ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
+   <div class="sec">${x.what}</div>
+   <div class="card xcmp"><div class="xcr xchd"><span></span>${x.lv.map((l, i) => `<b class="${i === ki ? "on" : ""} l${i}">${l}</b>`).join("")}</div>
+     ${XT3.map(r => `<div class="xcr"><span><em>${r[0]}</em>${r[li]}</span>${r[3].map((v, i) => `<div class="${i === ki ? "on" : ""}">${cell(v)}</div>`).join("")}</div>`).join("")}</div>
+   ${D.up_url ? `<button class="xup" id="xup">🚀 ${x.up}</button>` : ""}
+   <div class="sec">${x.faq}</div>
+   <div class="card xfaq">${x.q.map(([q, a]) => `<details><summary>${q}</summary><div>${a}</div></details>`).join("")}</div>
+   ${D.manager ? `<div class="cap" style="margin:16px 4px 8px">${x.mgrq}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+     <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
+   ${D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : ""}`;
+}
+function xBuy(t) {  // «Xaridlar»: статистика сразу, ниже — раздел «Bo'lib to'lash», ещё ниже — все покупки
+  const ia = D.inst.reduce((a, x) => a + x.a, 0);
+  return `<div class="pg">${t.buys}</div>
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   <div class="card lnk" data-v="inst"><div class="fi xin">💳</div><div style="min-width:0"><b>${t.inst}</b>
+     <span>${D.inst.length ? m(ia) + " " + t.cur + " · " + D.inst.length + " " + pl(D.inst.length, t.contracts) : t.instH}</span></div><div class="ar">›</div></div>
+   ${buyList(t)}`;
+}
+function renderBuys(t) {
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.buys}</div>
+   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+    <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
+   ${buyList(t)}`;
+}
+function xInv(t) {
+  if (D.invest) return `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>`;
+  return `<div class="card lnk xlk"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>🔒 ${xt(10)} ⏳</span></div></div>`;
+}
+function xProf(t) {
+  return `<div class="hdr"><div class="ava ${D.tier ? D.tier.key : ""}">${xpAva()}</div>
+    <div style="min-width:0"><div class="nm">${esc(D.name || "")}</div><div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div></div></div>
+   <div class="cap" style="margin:4px 4px 8px">🌐 ${xt(13)}</div>
+   <div class="seg xpl">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${{uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k]}${k.toUpperCase()}</button>`).join("")}</div>
+   ${xInv(t)}
+   <div class="e" style="padding:10px">${xt(16)}</div>`;
+}
+function bindTab(t) {
+  const A = document.getElementById("app");
+  A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
+  A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
+  const inv = document.getElementById("xp-inv"); if (inv) inv.onclick = () => location.href = "/?inv=1" + location.hash;
+  if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
+  A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
+  if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
+  if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
+  if (document.getElementById("xup")) document.getElementById("xup").onclick = () => { haptic(); open(D.up_url); };
+}
 function silverUp(t) {
   if (!("upgrade" in D)) return "";
   const s = t.su;
@@ -1164,7 +1465,8 @@ function silverUp(t) {
 let view = null, bTab = "act", mainY = 0;
 function go(v) { haptic(); if (!view) mainY = window.scrollY; view = v; render(); window.scrollTo(0, 0);
   try { tg.BackButton.show(); } catch (e) {} }
-function back() { if (view === "ex" && D.inst && D.inst.length) { view = "inst"; render(); window.scrollTo(0, 0); return; } view = null; render(); window.scrollTo(0, mainY); try { tg.BackButton.hide(); } catch (e) {} }
+function back() { if (view === "ex" && ctSale) { view = "ct"; render(); window.scrollTo(0, 0); return; }
+  if ((view === "ex" || view === "ct") && D.inst && D.inst.length) { view = "inst"; ctSale = 0; render(); window.scrollTo(0, 0); return; } view = null; render(); window.scrollTo(0, mainY); try { tg.BackButton.hide(); } catch (e) {} }
 if (tg) try { tg.BackButton.onClick(back); } catch (e) {}
 const byDay = (list, row) => { const g = []; list.forEach(x => { const last = g[g.length - 1]; if (last && last.d === x.d) last.items.push(x); else g.push({d: x.d, items: [x]}); });
   return g.map(x => `<div class="dh">${x.d}</div><div class="card list">${x.items.map(row).join("")}</div>`).join(""); };
@@ -1193,11 +1495,57 @@ function renderInst(t) {
   return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${t.inst}</div>
    <div class="card bonus icard"><div class="ic">📄</div><div class="cap">${t.inst}</div><div class="num">${m(sum)} <small>${t.cur}</small></div>
     <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)} · ${t.instH}</div></div>
-   <div class="card list">${D.inst.map(x => `<div class="row" style="cursor:default"><div class="rt">
+   <div class="card list">${D.inst.map(x => `<div class="row" ${x.nv ? `data-ct="${x.s}"` : 'style="cursor:default"'}><div class="rt">
      <b>${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</b><div>${x.d} · ${esc(x.p)}</div>
+     ${x.nv ? `<span class="tag ${x.ag ? "agok" : "agno"}">${x.ag ? CTL().agOk : "📝 " + CTL().agNeed}</span><br>` : ""}
      ${x.b ? `<span class="tag">${x.fz ? "❄︎ " + m(x.b) + " · " + t.till + " " + x.u : x.got ? "✅ " + t.b_got + " · " + m(x.b) : "🎁 +" + m(x.b) + (x.rel ? " · " + t.b_pts : "")}</span>` : x.got ? `<span class="tag">✅ ${t.b_got}</span>` : ""}
-     ${exTag(t, x)}</div>
-     <div class="am">${m(x.a)}</div></div>`).join("")}</div>`;
+     ${x.nv ? "" : exTag(t, x)}</div>
+     <div class="am">${m(x.a)}${x.nv ? '<div class="ar" style="text-align:right;opacity:.45">›</div>' : ""}</div></div>`).join("")}</div>`;
+}
+const CT = {
+  uz: {info: "Ma'lumot", ex: "Almashtirish", bonus: "Bonus", ag: "Rozilik", agFull: "Rozilik", agOk: "✅ Rozilik berilgan", agNeed: "Rozilik bering",
+    sys: "Bo'lib to'lash tizimi", date: "Xarid sanasi", amt: "Bo'lib to'lash summasi", sale: "Xarid raqami", ctr: "Shartnoma raqami",
+    exLeft: "Qolgan almashtirishlar", exTill: "Amal qiladi", exDays: "Almashtirish kunlari", exHow: "Almashtirish kuni shu yerda QR-kod oling va sotuvchiga ko'rsating. QR-kod faqat o'sha kuni amal qiladi.",
+    bAmt: "Muzlatilgan bonus", bTill: "Muzdan chiqadi", bSt: "Holati", bFz: "❄︎ muzlatilgan", bGot: "✅ bonus olingan", bRel: "🎁 ballarga o'tdi", bNone: "Bu shartnoma bo'yicha bonus yo'q",
+    bHow: "Muddat kelganda bonus o'zi ballarga aylanadi — ularni keyingi xaridlarda ishlatish mumkin.", load: "Yuklanmoqda…", at: "Rozilik berilgan"},
+  ru: {info: "Инфо", ex: "Обмен", bonus: "Бонус", ag: "Соглашение", agFull: "Доп. соглашение", agOk: "✅ Соглашение подписано", agNeed: "Подпишите соглашение",
+    sys: "Система рассрочки", date: "Дата покупки", amt: "Сумма рассрочки", sale: "Номер покупки", ctr: "Номер договора",
+    exLeft: "Осталось обменов", exTill: "Действуют до", exDays: "Дни обмена", exHow: "В день обмена получите здесь QR-код и покажите продавцу. QR-код действует только в этот день.",
+    bAmt: "Замороженный бонус", bTill: "Разморозится", bSt: "Статус", bFz: "❄︎ заморожен", bGot: "✅ бонус получен", bRel: "🎁 перешёл в баллы", bNone: "По этому договору бонуса нет",
+    bHow: "В срок бонус сам станет баллами — их можно потратить на следующие покупки.", load: "Загрузка…", at: "Согласие дано"}};
+const CTL = () => CT[lang] || CT.ru;
+let ctSale = 0, ctTab = "info";
+const AGT = {};
+function renderCt(t) {
+  const x = (D.inst || []).find(i => i.s === ctSale), c = CTL();
+  if (!x) return `<button class="back" id="bk">‹ ${t.back}</button><div class="card e">—</div>`;
+  const kv = (k, v) => `<div class="row" style="cursor:default"><div class="rt"><div>${k}</div></div><div class="am" style="font-size:15px">${v}</div></div>`;
+  const tabs = [["info", "ℹ️ " + c.info], ["ex", "🔁 " + c.ex], ["bonus", "🎁 " + c.bonus], ["ag", "📝 " + c.ag]];
+  let body = "";
+  if (ctTab === "info") body = `<div class="card list">${kv(c.ctr, x.c ? "№" + esc(x.c) : "—")}${kv(c.sys, esc(x.p) || "—")}${kv(c.date, x.d)}${kv(c.amt, m(x.a) + " " + t.cur)}${kv(c.sale, "№" + x.s)}</div>
+    <button class="card lnk agbtn ${x.ag ? "ok" : ""}" data-ctt="ag"><div class="fi">📝</div><div style="min-width:0"><b>${c.agFull}</b><span>${x.ag ? c.agOk : c.agNeed}</span></div><div class="ar">›</div></button>`;
+  if (ctTab === "ex") body = `<div class="card list">${kv(c.exLeft, x.xt ? x.xl + " / " + x.xt : "—")}${x.xu ? kv(c.exTill, x.xu) : ""}${D.exch ? kv(c.exDays, exDays(t)) : ""}</div>
+    <div class="card" style="padding:14px 16px">${exTag(t, x).replace("<br>", "")}<div class="mini" style="margin-top:10px">${c.exHow}</div></div>`;
+  if (ctTab === "bonus") body = x.b ? `<div class="card list">${kv(c.bAmt, m(x.b) + " " + t.cur)}${x.u ? kv(c.bTill, x.u) : ""}${kv(c.bSt, x.fz ? c.bFz : x.got ? c.bGot : x.rel ? c.bRel : "—")}</div>
+    <div class="card mini" style="padding:14px 16px">${c.bHow}</div>` : `<div class="card e" style="padding:30px 10px">${x.got ? c.bGot : c.bNone}</div>`;
+  if (ctTab === "ag") { const a = AGT[x.s + ":" + lang];
+    if (!a) { loadAg(x.s); body = `<div class="card e" style="padding:30px 10px">${c.load}</div>`; }
+    else body = `<div class="card agdoc"><h3>${esc(a.title)}</h3><div class="aghead">${a.head.map(esc).join("<br>")}</div>
+      ${a.sections.map(([h, ps]) => `<h4>${esc(h)}</h4>${ps.map(p => `<p>${esc(p)}</p>`).join("")}`).join("")}</div>
+      ${a.accepted_at ? `<div class="card agdone">${esc(a.done)}<span>${c.at}: ${esc(a.accepted_at)}</span></div>`
+      : `<div class="card agchk">${a.checks.map((k, i) => `<label><input type="checkbox" data-agc="${i}"><span>${esc(k)}</span></label>`).join("")}
+         <button class="agok-btn" id="ag-ok" disabled>${esc(a.btn)}</button><div class="mini" id="ag-need">${esc(a.need)}</div></div>`}`; }
+  return `<button class="back" id="bk">‹ ${t.back}</button><div class="pg">${x.c ? t.contract + " №" + esc(x.c) : t.sale + " №" + x.s}</div>
+    <div class="seg ctseg">${tabs.map(([k, n]) => `<button data-ctt="${k}" class="${k === ctTab ? "on" : ""}">${n}</button>`).join("")}</div>${body}`;
+}
+async function loadAg(sid) {
+  try { const r = await (await post("/api/erptest/agreement", {sale_id: sid, lang})).json(); if (r.ok) { AGT[sid + ":" + lang] = r; if (view === "ct" && ctSale === sid) render(); } } catch (e) { toast("⚠️"); }
+}
+async function acceptAg(sid) {
+  const b = document.getElementById("ag-ok"); if (b) b.disabled = true; haptic();
+  try { const r = await (await post("/api/erptest/agreement", {sale_id: sid, lang, accept: true})).json();
+    if (r.ok && r.accepted_at) { AGT[sid + ":" + lang] = r; D.inst.forEach(i => { if (i.s === sid) i.ag = true; }); try { tg.HapticFeedback.notificationOccurred("success"); } catch (e) {} render(); window.scrollTo(0, document.body.scrollHeight); }
+    else { toast("⚠️"); if (b) b.disabled = false; } } catch (e) { toast("⚠️"); if (b) b.disabled = false; }
 }
 const exDays = t => ((D.exch || {}).days || [4]).map(i => t.ex_dn[i]).join(t.ex_and);
 let exSale = 0;
@@ -1224,27 +1572,36 @@ async function exClick(t, sid, xl) {
   const ok = await new Promise(res => { try { tg.showConfirm(t.ex_warn, res); } catch (e) { res(confirm(t.ex_warn)); } });
   if (!ok) return;
   try { const r = await (await post("/api/erptest/exch", {sale_id: sid})).json(); if (r.state) D.exch = r.state;
-    if (r.ok && D.exch && (D.exch.by || {})[sid]) { D.inst.forEach(i => { if (i.s === sid) i.xl = Math.max(0, i.xl - 1); }); go("ex"); } else toast(r.key === "friday" ? t.ex_fri.replace("{d}", exDays(t)) : t.ex_no); } catch (e) { toast("⚠️"); }
+    if (r.ok && D.exch && (D.exch.by || {})[sid]) { D.inst.forEach(i => { if (i.s === sid) i.xl = Math.max(0, i.xl - 1); });
+      (D.sales || []).forEach(i => { if (i.x && i.x.s === sid) i.x.xl = Math.max(0, i.x.xl - 1); }); go("ex"); } else toast(r.key === "friday" ? t.ex_fri.replace("{d}", exDays(t)) : t.ex_no); } catch (e) { toast("⚠️"); }
 }
 function render() {
   const t = L[lang] || L.uz, A = document.getElementById("app");
   if (view && D.linked) {
-    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "rc" ? renderRc(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
+    A.innerHTML = `<div class="fade">${view === "bonus" ? renderBonus(t) : view === "inst" ? renderInst(t) : view === "ct" ? renderCt(t) : view === "rc" ? renderRc(t) : view === "buys" ? renderBuys(t) : view === "ex" ? renderEx(t) : renderDebt(t)}</div>`;
     document.getElementById("bk").onclick = back;
+    A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
     A.querySelectorAll("[data-rc]").forEach(b => b.onclick = () => { const x = RC[+b.dataset.rc], v = document.createElement("div"); v.id = "rcv";
       v.innerHTML = `<img src="${esc(x.url)}" alt="">${x.note ? `<div>💬 ${esc(x.note)}</div>` : ""}<div>${t.rc_x}</div>`; v.onclick = () => v.remove(); document.body.appendChild(v); });
     A.querySelectorAll("[data-bt]").forEach(b => b.onclick = () => { haptic(); bTab = b.dataset.bt; render(); });
-    A.querySelectorAll("[data-xs]").forEach(b => b.onclick = () => exClick(t, +b.dataset.xs, +b.dataset.xl));
+    A.querySelectorAll("[data-xs]").forEach(b => b.onclick = e => { e.stopPropagation(); exClick(t, +b.dataset.xs, +b.dataset.xl); });
+    A.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { haptic(); ctSale = +b.dataset.ct; ctTab = "info"; view = "ct"; render(); window.scrollTo(0, 0); });
+    A.querySelectorAll("[data-ctt]").forEach(b => b.onclick = () => { haptic(); ctTab = b.dataset.ctt; render(); window.scrollTo(0, 0); });
+    const agc = A.querySelectorAll("[data-agc]");
+    agc.forEach(i => i.onchange = () => { const all = [...agc].every(z => z.checked); document.getElementById("ag-ok").disabled = !all;
+      document.getElementById("ag-need").style.visibility = all ? "hidden" : "visible"; });
+    if (document.getElementById("ag-ok")) document.getElementById("ag-ok").onclick = () => acceptAg(ctSale);
     return;
   }
   if (!D.linked) { A.innerHTML = `<div class="fade">${slider(t)}<div class="e">${t.nolink}</div></div>`; bindSlider(); return; }
+  if (XP && xtab !== "home") { A.innerHTML = `<div class="fade">${xtab === "tier" ? xTier(t) : xtab === "buy" ? xBuy(t) : xProf(t)}</div>${xNav(t)}`; bindNav(); bindTab(t); return; }
   const first = (D.name || "").trim().split(/\s+/)[0] || "";
   A.innerHTML = `<div class="fade">
    <div class="hdr"><div class="ava ${XP && D.tier ? D.tier.key : ""}">${XP ? xpAva() : '<img src="/static/radi-jewelry.jpg" alt="RADI jewelry">'}</div>
-    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}">${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
+    <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}" ${XP ? 'data-goxt="tier"' : ""}>${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
-   ${XP ? silverUp(t) : slider(t)}
+   ${XP ? "" : slider(t)}
    ${XP ? xCard(t) : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="more">${t.more}<span>›</span></div></div>`}
@@ -1254,29 +1611,50 @@ function render() {
      <div class="num">${m(D.debt)} <small>${t.cur}</small></div>
      <div class="mini">${D.debts.length} ${pl(D.debts.length, t.dcount)}${D.debts.length ? " · " + t.nearest + " " + D.debts.map(x => x.due).sort((a, b) => a.split(".").reverse().join("").localeCompare(b.split(".").reverse().join("")))[0] : ""}</div>
      <div class="more">${t.more}<span>›</span></div></div>` : ""}
-   ${D.inst.length ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
+   ${D.inst.length && !XP ? `<div class="card bonus icard tap" data-v="inst"><div class="ic">📄</div><div class="cap">${t.inst}</div>
      <div class="num">${m(D.inst.reduce((a, x) => a + x.a, 0))} <small>${t.cur}</small></div>
      <div class="mini">${D.inst.length} ${pl(D.inst.length, t.contracts)}</div><div class="more">${t.more}<span>›</span></div></div>` : ""}
-   ${D.manager ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
+   ${D.manager && !XP ? `<div class="cap" style="margin:4px 4px 8px">${t.mgr}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
      <div class="mt"><b>${esc(D.manager.name)}</b><span>${esc(D.manager.role)}</span></div><button id="mgr-w">✍️ ${t.write}</button></div>` : ""}
    ${XP ? xpExtra(t) : ""}
-   <div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
+   ${XP ? "" : buyList(t)}
+   ${XP ? xpNews(t) : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>${XP ? xNav(t) : ""}`;
+  bindNav();
+  bindMain(t);
+}
+function buyList(t) {
+  return `<div class="sec">${t.buys}${D.count ? `<span>${D.count}</span>` : ""}</div>
    <div class="card list">${D.sales.length ? D.sales.map(x => `<div class="row" ${x.url ? `data-u="${esc(x.url)}"` : ""}>
      <div class="ic">${I.sparkle}</div><div class="rt"><b>${XP ? (x.ret ? t.ret : t.xr) : x.items.length ? esc(x.items[0].name) + (x.items.length > 1 ? ` +${x.items.length - 1}` : "") : (x.ret ? t.ret : "RADI jewelry")}</b>
-      <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div></div>
+      <div>${x.date} · ${x.time}${x.point ? " · " + esc(x.point) : ""}</div>${x.x && (x.x.xl || x.x.xe || (D.exch && (D.exch.by || {})[x.s])) ? exTag(t, x.x) : ""}</div>
      <div class="am ${x.ret ? "neg" : ""}">${m(x.sum)}${x.loyalty ? `<div>+${m(x.loyalty)}</div>` : ""}</div>${x.url ? '<span class="chev">›</span>' : ""}</div>`).join("") : `<div class="e" style="padding:30px 10px">${t.none}</div>`}</div>
-   ${XP ? xpNews(t) : `<div class="ms">⚡ ${t.ms.replace("{ms}", D.ms)} · ${loadMs} ms</div>`}</div>`;
+`;
+}
+function bindMain(t) {
+  const A = document.getElementById("app");
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
+  const inv = document.getElementById("xp-inv"); if (inv) inv.onclick = () => location.href = "/?inv=1" + location.hash;
   if (document.getElementById("mgr-w")) document.getElementById("mgr-w").onclick = () => open(D.manager.url);
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
   if (document.getElementById("trk")) bindSlider();
+  A.querySelectorAll("[data-xs]").forEach(b => b.onclick = e => { e.stopPropagation(); exClick(t, +b.dataset.xs, +b.dataset.xl); });
 }
-(async () => {
-  try { const r = await post("/api/erptest/me", {}); D = await r.json(); if (!r.ok) throw 0; }
-  catch (e) { document.getElementById("app").innerHTML = `<div class="e">${L.uz.err}<br><br>${L.ru.err}</div>`; return; }
+async function boot() {
+  try {
+    if (!XP && !tgInit()) { const v = await rdCloud(); if (v) rdTok.set(v); else return rdPhone(); }  // «👛 Hamyon» из меню, первый раз
+    let r = await post("/api/erptest/me", {});
+    if (!XP && r.status === 403 && tg && tg.initData && !rdForce && rdTok.get()) { rdForce = true; r = await post("/api/erptest/me", {}); }
+    D = await r.json();
+    if (!XP && (r.status === 403 || (r.ok && !D.linked))) { if (r.status === 403) rdTok.del(); return rdPhone(); }  // не привязан / вход устарел
+    if (!r.ok && !(tg && tg.initData) && clTok()) { try { localStorage.removeItem("xp_cl"); } catch (e) {} location.replace("/"); return; }  // вход устарел — заново по номеру
+    if (!r.ok) throw 0; }
+  catch (e) { document.getElementById("app").innerHTML = `<div class="e">${XP ? `${L.uz.err}<br><br>${L.ru.err}` : "Internet yo'q. Qaytadan oching<br><br>Нет связи. Откройте ещё раз"}</div>`;
+    if (document.getElementById("rh")) document.getElementById("rh").remove(); return; }
+  if (document.getElementById("rh")) document.getElementById("rh").remove();
   loadMs = Math.round(performance.now() - t0); lang = D.lang in L ? D.lang : "uz"; document.documentElement.lang = lang; render();
-})();
+}
+boot();
 </script></body></html>"""

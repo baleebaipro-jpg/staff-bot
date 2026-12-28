@@ -128,7 +128,8 @@ def state(sid: int) -> dict:
 
 
 def all_ok(sid: int) -> bool:
-    return all(v[0] == "ok" for v in state(sid).values())
+    import erp
+    return all(v[0] == "ok" for k, v in state(sid).items() if not (k == "billz" and erp.off()))  # BILLZ отключён — без него
 
 
 # ---------- шаг 2: RADI ERP ----------
@@ -339,10 +340,13 @@ def preview(sid: int, poster_name: str = "") -> str:
     if e.get("problems"):
         lines.append("⚠️ ERP: " + "; ".join(e["problems"]))
     lines.append("")
+    import erp
     icon = {"wait": "⏳", "run": "🔄", "ok": "", "fail": "", "cancel": "✖️"}
     for i, (k, (st, res)) in enumerate(state(sid).items(), 1):
         short = (res.splitlines()[0] if res else "") if st in ("ok", "fail") else {"wait": "ждёт подтверждения", "run": "выполняю…",
                                                                                      "cancel": "отменено"}.get(st, "")
+        if k == "billz" and st == "wait" and erp.off():
+            short, st = "связь с BILLZ отключена", "cancel"
         lines.append(f"{i}️⃣ <b>{TITLES[k]}</b>: {icon.get(st, '')}{' ' if icon.get(st) else ''}{_h(short)}")
     return "\n".join(lines)
 

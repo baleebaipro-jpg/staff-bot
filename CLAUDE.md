@@ -70,21 +70,37 @@
   в **RADI ERP** (`config.CLIENT_ACCESS="erp"`, `core.erp_client`, `core.client_allowed`; уже пущенные с `billz_id` — входят;
   `"billz"` — старый режим через BILLZ). Секретная ссылка `/invite` (бот сотрудников)
   тоже пускает (`core.client_invite_code`, `mark_invited`). Мини-приложение без доступа — 403.
-- **Регистрация:** язык → номер → имя и дата рождения из RADI ERP (`after_phone`, `core.erp_client`; при `CLIENT_BILLZ` — `erp.find_client`) → если нет — спросить.
-- **Меню** (`client_keyboard`): только Мой менеджер, Язык, Выход (решение владельца). Кабинет — синяя кнопка «Kabinet» (Menu Button).
-  Кнопки нижнего меню с мини-приложением (web_app) **не передают initData** — кабинет / каталог оттуда не узнают человека; не ставить.
+- **Регистрация — через «👛 Hamyon»** (решение владельца, без шагов в чате): /start нового человека (`client_invite_gate` → `hamyon_start`)
+  — приветствие + «👛 Hamyon» (меню и inline). Языка в начале нет (узбекский; «🌐 Til» / кабинет), кнопки «Raqamni yuborish» нет.
+  Мини-приложение: `/api/me` → `need_phone` → номер (`requestContact`) → `clientauth.register`: номер есть в RADI ERP — имя, дата
+  рождения оттуда, step=done, кабинет; нет — экран «🔒 Hamyon faqat XUPING mijozlari uchun» (`clDenied`) и закрытие. Номер, пришедший
+  в чат, — `hamyon_contact` (регистрация, карточка удаляется, меню). Старые шаги имя / дата рождения — только для старых клиентов.
+- **Меню** (`client_keyboard`): «👛 Hamyon» (кабинет, web_app), Мой менеджер, Язык, Выход. Синяя кнопка слева — «Hamyon» (Menu Button).
+  После меню (`client_menu`) — сообщение «👛 Hamyoningiz…» с inline-кнопкой «👛 Hamyonni ochish» (передаёт initData, номер не нужен).
+  Кнопки нижнего меню с мини-приложением (web_app) **не передают initData** — поэтому вход по номеру (`clientauth.py`): кабинет
+  показывает «Telefon raqamingizni yuboring» → `WebApp.requestContact` → `/api/cl_login` (подпись ответа как initData, иначе — бот
+  только что получил тот же номер: `got_contact` молча запоминает `contact_seen` и удаляет карточку) → токен в `localStorage`
+  + `CloudStorage` (`xp_cl`); в запросах вместо initData — `cl:<токен>` (`webapp.telegram_user_id`, `erp_testbot.check_any`).
+  На карте баллов кабинета ERP — иконка кошелька (`WALLET`).
+  **4 вкладки внизу кабинета** (`erp_testbot.py`, только XUPING / `XP`; `xtab`, `xNav`, `bindNav`): «Asosiy» (шапка, карта баллов, плитки, долг,
+  канал, квитанции, новости) · статус (название по статусу клиента; `xTier`: статус, кэшбэк, «Silver bo'lish», менеджер, канал, «Imkoniyatlar»;
+  плашка статуса в шапке тоже ведёт сюда; таблица статусов руководителя Bronza · Plus · Silver — `XT3`, вопросы — `XL`, uz / ru) · «Xaridlar» (`xBuy`: статистика, «💳 Bo'lib to'lash» → `inst`, список покупок `buyList`) ·
+  «Profil» (`xProf`: номер, день рождения, язык, «💼 Investitsiyalar» — `D.invest`, иначе «🔒 Tez orada ochiladi»). Кабинет RADI — без вкладок.
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
-- **Статусы:** `config.CLIENT_TIERS` (bronza / silver / gold); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
+- **Статусы:** `config.CLIENT_TIERS` — по важности Bronza → 💎 Plus → Silver (`bronza` / `plus` / `silver`; бывшие Gold один раз переведены в Plus — `subs.migrate_gold`; Gold — будущий статус выше Silver, пока нет); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
   `core.set_store_tier` (по BILLZ id, таблица `store_tiers`). **Статус — только по подписке на каналы** (`subs.py`): ручной смены нет
   (кабинет → Клиенты и карточка — только показ, `/api/set_tier` → 403, `config.TIER_BY_SUBS_ONLY`). Сообщение о смене — всегда в XUPING Bonus (via=client).
 - **Подписка через каналы** (`subs.py`): бот подписки (@xupinguzbekistan_bot, другой сервер) выдаёт ссылку в канал и удаляет
-  по окончании. XUPING Bonus — админ каналов `config.SUB_CHANNELS` (Silver «XUPING (Silver Tarif)»; Gold «XP (Gold Plan)» — находится
-  по названию «gold», flag `sub_channels`). Вход / выход (`subs.on_update`, group −99) → статус Gold → Silver → Bronza везде:
+  по окончании. XUPING Bonus — админ каналов `config.SUB_CHANNELS` (Silver «XUPING (Silver Tarif)»; Plus «XP ( Gold Plan)» −1003767331358).
+  Вход / выход (`subs.on_update`, group −99) → статус Silver → Plus → Bronza везде:
   `core.set_client_tier` + `shop_clients.tier`. До регистрации — `subs_pending`, ставится в `client_menu`. Подгонка тех, кто уже
   в канале, — `subs.sync_loop` (один раз на канал, только повышение). Админы канала (creator / administrator) — не подписчики, статус
   им не меняется. `/subs` в боте сотрудников — состояние.
 - **«🥈 Стать Silver»:** `config.SILVER_UPGRADE_URL`, `SILVER_UPGRADE_SOON=True` (кнопка видна, «Tez orada ⏳»);
-  `_silver_offer_for`, `silver_offer`; мини-приложение — блок `#cl-silver`. Подписка Silver / Gold — задание `docs/SUBSCRIPTION.md`.
+  `_silver_offer_for`, `silver_offer`; мини-приложение — блок `#cl-silver`. **Выключатель «🥈 Повышение до Silver»** у каждого клиента
+  (R-Kassa → карточка клиента, компания XUPING, `#rk-silver`; кабинет → Клиенты → карточка, `#cc-silver`): `shop_clients.silver_offer`,
+  `erp_clients.set_silver` / `silver_offer`; включили — в кабинете клиента вместо «Tez orada» кнопка в бот подписки и сообщение
+  `silver_open` в XUPING Hamyon (через `xp_bot_uid`); выключили — тихо снова «Tez orada». Подписка Silver / Gold — задание `docs/SUBSCRIPTION.md`.
 - **Закрытый канал:** `config.CLIENT_CHANNEL_ID`; `channel_link` — личная одноразовая ссылка-заявка (24 ч, только с покупкой),
   `channel_join_request` — одобряет только владельца ссылки; «Открыть канал» — `core.channel_open_url`.
   Кнопка под постом: `t.me/<бот>?start=channel`.
@@ -94,6 +110,12 @@
   в XUPING — `shop_client_co.loyalty_pct` (company 1), пусто — общий `shop.settings()["loyalty_pct"]`; 0 — плашки нет.
   Личный % вырос (RADI ERP → карточка клиента, `erp_clients.set_pct`, только XUPING) — клиенту в XUPING Bonus «🎉 Кэшбэк вырос: 2% → 5%»
   с кнопкой кабинета (`erp_testbot.notify_cashback_up`, outbox markup `client_cab`). Понижение и смена общего % — без сообщения.
+- **Субботнее напоминание о бонусах** (`bonus_week.py`, `tick` из фоновой проверки): суббота 11:00, один раз (flag `bonus_week:<дата>`),
+  всем клиентам XUPING в боте (`xp_bot_uid`, step=done) с баллами или замороженными бонусами (компания 1): баллы, замороженный, ближайшая
+  разморозка, «потратьте на следующую покупку»; кнопки «👛 Hamyonni ochish» (outbox markup `"webapp"`) и «✍️ Menejerga yozish» (`managers.client_contact`).
+- **«🚀 Statusni oshirish»** под таблицей на вкладке статуса (Bronza и Plus; `me_data` → `up_url` = `SILVER_UPGRADE_URL`, работает всегда, без «Tez orada»).
+  **Еженедельное напоминание** (`status_week.py`, `tick`): понедельник с 14:00, один раз (flag `status_week:<дата>`), всем клиентам в боте (step=done),
+  кроме Silver — «статус можно повысить в Hamyon» с кнопкой «👛 Hamyonni ochish».
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).

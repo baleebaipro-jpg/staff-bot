@@ -20,6 +20,7 @@ import i18n
 import erp
 import shop
 import appauth
+import clientauth
 import invest
 import kpi
 import sellers
@@ -70,6 +71,11 @@ def telegram_user_id():
             g.via = "staff"
         return uid
     init_data = body.get("initData", "")
+    if str(init_data).startswith(clientauth.PREFIX):  # XUPING Bonus «👛 Hamyon» из нижнего меню — вход по номеру (clientauth.py)
+        uid = clientauth.session_user(init_data)
+        if uid:
+            g.via = "client"
+        return uid
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
     received = pairs.pop("hash", None)
     if not received:
@@ -91,7 +97,7 @@ def as_client(uid) -> bool:
     return getattr(g, "via", "staff") == "client" or core.is_client(uid)
 
 
-def need_user(admin=False, staff=False):
+def need_user(admin=False, staff=False, inv=False):
     """admin — только руководитель; staff — сотрудник или руководитель; иначе — любой (в т.ч. клиент)."""
     def deco(fn):
         @wraps(fn)
@@ -103,8 +109,12 @@ def need_user(admin=False, staff=False):
                 return jsonify(error="Откройте кабинет через бота сотрудников."), 403
             if admin and not core.is_admin(uid):
                 return jsonify(error="Только для руководителя."), 403
+            if inv and not invest.admin_ok(uid):  # RADI Invest: руководитель или право «💰 Инвестиции» в ERP
+                return jsonify(error="Нет доступа к инвестициям."), 403
             if staff and not (core.employee(uid) or core.is_admin(uid)):
                 return jsonify(error="Только для сотрудников."), 403
+            if g.via == "client" and not core.client_allowed(uid) and request.path == "/api/me":
+                return jsonify(need_phone=True)  # новый человек: «👛 Hamyon» попросит номер и проверит в RADI ERP
             if g.via == "client" and not core.client_allowed(uid):  # закрытый клиентский бот
                 return jsonify(error="🔒 Faqat XUPING mijozlari uchun · Только для клиентов XUPING"), 403
             if request.path.startswith("/api/shop"):  # ERP: только компания, где у сотрудника есть доступ
@@ -130,6 +140,8 @@ def invest_closed():
         except Exception:  # noqa: BLE001
             uid = None
         if uid is not None and invest.open_for(uid, getattr(g, "via", "staff")):
+            return None
+        if uid is not None and getattr(g, "via", "staff") != "client" and invest.admin_ok(uid):  # ERP: право «💰 Инвестиции»
             return None
         return jsonify(ok=False, msg=invest.SOON_TEXT)
 
@@ -399,6 +411,12 @@ def api_msgr_admin(uid, data):
              tgnumbers.add_password(nid, str(data.get("password") or "")))
         r["numbers"] = tgnumbers.numbers()
         return jsonify(r), (200 if r.get("ok") else 400)
+    if a == "num_cloudpw":  # 🔑 обновить облачный пароль номера (проверяется в Telegram)
+        rr = tgnumbers.set_cloud_password(int(data.get("number_id") or 0), str(data.get("password") or ""))
+        if not rr.get("ok"):
+            return jsonify(ok=False, msg=rr.get("error"), error=rr.get("error")), 400
+        msg = ("✅ У аккаунта нет облачного пароля — вход пройдёт без него" if rr.get("none")
+               else "✅ Облачный пароль проверен и сохранён. Менеджеры могут входить.")
     if a == "num_remove":
         tgnumbers.remove(int(data.get("number_id") or 0))
         msg = "Рабочий номер удалён с сервера"
@@ -419,6 +437,11 @@ def api_msgr_admin(uid, data):
     if a == "set_stages":  # этапы номера (number_id) или общие
         msgr.set_num_stages(int(data.get("number_id") or 0), int(data.get("funnel") or 1), data.get("names") or [])
         msg = "✅ Этапы воронки сохранены"
+    if a == "set_funnels":  # названия трёх воронок номера
+        rr = msgr.set_num_funnels(int(data.get("number_id") or 0), data.get("names") or [])
+        if not rr.get("ok"):
+            return jsonify(ok=False, msg=rr["error"], error=rr["error"]), 400
+        msg = "✅ Названия воронок сохранены. Телефоны получат их в течение 5 минут."
     if a == "copy_stages":
         msgr.copy_num_stages(int(data.get("from_id") or 0), int(data.get("number_id") or 0))
         msg = "✅ Этапы скопированы"
@@ -438,6 +461,32 @@ def api_msgr_admin(uid, data):
     if a == "assign":
         msgr.assign(int(data.get("peer") or 0), int(data.get("staff_uid") or 0))
         msg = "✅ Назначено" if data.get("staff_uid") else "Чат снова свободный"
+    if a == "assign_many":  # массово: выбранные чаты → менеджеру (0 — свободные)
+        n = msgr.assign_many(data.get("peers") or [], int(data.get("staff_uid") or 0))
+        msg = f"✅ Назначено чатов: {n}" if data.get("staff_uid") else f"Свободных чатов: {n}"
+    if a == "chat_funnel":  # воронка / этап чатов номера — у всех его менеджеров
+        n = msgr.set_num_chat_funnel(int(data.get("num") or 0), data.get("peers") or [], int(data.get("funnel") or 1),
+                                     int(data.get("stage") or 1))
+        msg = f"🗂 В воронке: {n} чат(ов). Телефоны обновятся в течение 5 минут."
+    if a == "delete_chats":  # 🗑 удалить чаты номера: у нас, в Telegram рабочего аккаунта (в фоне), у менеджеров
+        n = msgr.delete_chats(int(data.get("num") or 0), data.get("peers") or [])
+        msg = f"🗑 Удалено чатов: {n}. В Telegram рабочего аккаунта удаляются в фоне (до нескольких минут)."
+    if a == "dialogs_refresh":  # «🔄 Обновить сейчас» в чатах номера
+        msgr.refresh_dialogs(int(data.get("num") or 0), force=True, wait=True)
+        er = msgr.dialogs_error(int(data.get("num") or 0))
+        msg = f"⚠️ Чаты не загрузились: {er}" if er else "🔄 Список чатов обновлён — загружены все чаты номера"
+    if a == "sess_kick":  # завершить один вход в рабочий аккаунт
+        ok = msgr.kick_session(int(data.get("num") or 0), str(data.get("hash") or ""))
+        if not ok:
+            e = "Telegram не дал завершить этот вход (новые входы младше суток Telegram завершать запрещает)"
+            return jsonify(ok=False, msg=e, error=e), 400
+        msg = "🚪 Вход завершён"
+    if a == "sess_kick_others":
+        msg = f"🚪 Завершено других входов: {msgr.kick_others(int(data.get('num') or 0))}"
+    if a == "hide":  # скрыть / вернуть чаты (их не видит ни один менеджер)
+        on = bool(data.get("on"))
+        n = msgr.set_hidden(data.get("peers") or ([data.get("peer")] if data.get("peer") else []), on)
+        msg = (f"🙈 Скрыто чатов: {n}" if on else f"👁 Снова видно чатов: {n}") + ". Телефоны обновятся в течение 5 минут."
     if a == "staff":
         msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")),
                         data.get("contacts_mode"))
@@ -450,9 +499,18 @@ def api_msgr_admin(uid, data):
     if my_number is not None:
         num = my_number
     num_cfg = None
+    try:  # список чатов номеров с сервера (раз в 10 мин; открытый номер — первый раз дожидаемся)
+        if num:
+            msgr.refresh_dialogs(num, first_wait=True)
+        else:
+            for x in tgnumbers.numbers():
+                if x.get("ready"):
+                    msgr.refresh_dialogs(x["id"])
+    except Exception as e:  # noqa: BLE001
+        print("msgr dialogs", e, flush=True)
     if num:
         cfg = msgr.num_settings(num)
-        num_cfg = dict(cfg, id=num, managers=[{"uid": u, "name": core.name(u)} for u in msgr.num_managers(num)])
+        num_cfg = dict(cfg, id=num, funnels=msgr.funnels(num), managers=[{"uid": u, "name": core.name(u)} for u in msgr.num_managers(num)])
     fcount = msgr.funnels_count()
     staff = [dict(x, **msgr.staff_perms(x["uid"]), funnels=fcount.get(x["uid"], 0)) for x in msgr.staff()]
     return jsonify(ok=True, msg=msg, devices=msgr.devices(), staff=staff, perms=s["perms"], perm_titles=msgr.PERMS,
@@ -464,7 +522,8 @@ def api_msgr_admin(uid, data):
                    peer_owner=(msgr.owner_of(int(data.get("peer") or 0)) if data.get("peer") else None),
                    chats=msgr.chats_admin(str(data.get("q") or ""), number_id=num), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled(), num_stats=msgr.num_stats(), num_cfg=num_cfg, my_number=my_number,
-                   perm_order=list(msgr.PERMS))
+                   perm_order=list(msgr.PERMS),
+                   num_sessions=(msgr.num_sessions(num) if num and data.get("sessions") else None))
 
 
 @app.post("/api/app/team_token")
@@ -863,9 +922,31 @@ def api_app_sections(uid, data):
     return jsonify(ok=True, msg=msg, titles=APP_SECTIONS, **app_sections())
 
 
+def _silver_open(uid) -> bool:
+    """Клиенту открыт переход на Silver (выключатель «🥈 Повышение до Silver» в карточке R-Kassa / кабинета)."""
+    try:
+        import erp_clients
+        x = erp_testbot_xp_client(uid)
+        return erp_clients.silver_offer(x) if x else False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def erp_testbot_xp_client(uid):
+    """id клиента RADI ERP по боту XUPING Bonus (привязка bot_uid или номер)."""
+    with core.db() as c:
+        r = c.execute("SELECT phone FROM clients WHERE user_id=?", (int(uid),)).fetchone()
+        sc = shop.by_phone(c, r["phone"], "id") if r and shop._tail(r["phone"] or "") else None
+        if not sc:
+            sc = c.execute("SELECT id FROM shop_clients WHERE bot_uid=?", (int(uid),)).fetchone()
+    return sc["id"] if sc else None
+
+
 @app.post("/api/me")
 @need_user()
 def api_me(uid, data):
+    if g.via == "client" and (core.get_client(uid) or {}).get("step") != "done":  # ещё не зарегистрирован — номер в «👛 Hamyon»
+        return jsonify(need_phone=True)
     staff_view = g.via == "staff"  # из бота клиентов — всегда кабинет клиента, даже у сотрудника
     res = {"is_admin": staff_view and core.is_admin(uid), "is_employee": staff_view and bool(core.employee(uid)),
            "branding": core.flag_json("branding") or {},
@@ -890,6 +971,8 @@ def api_me(uid, data):
     # руководителю — всегда; сотруднику / клиенту — если он в списке «Кому можно инвестировать»
     inv_on = invest.open_for(uid, g.via)
     res["invest_enabled"] = inv_on
+    if g.via != "client" and not core.is_admin(uid) and invest.admin_ok(uid):  # ERP: право «💰 Инвестиции» — раздел руководителя
+        res["invest_admin"], res["invest_cfg"], res["invest_mgr"] = invest.overview(), invest.cfg_info(), True
     if inv_on:
         res["invest"] = invest.mine(uid)  # руководители тоже могут инвестировать
     res["is_client"] = not res["is_admin"] and not res["is_employee"]
@@ -918,7 +1001,7 @@ def api_me(uid, data):
                          "channel": i18n.t(i18n.lang_of(cl.get("lang")), "btn_channel") if _channel_on() else "",
                          # «🥈 Стать Silver» — клиентам Bronza: ссылка на бот подписки
                          "upgrade": (getattr(config, "SILVER_UPGRADE_URL", "") or "") if tier == "bronza" else "",
-                         "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False)),
+                         "upgrade_soon": bool(getattr(config, "SILVER_UPGRADE_SOON", False)) and not _silver_open(uid),
                          "receipts": receipts.count_for_client(uid),
                          "staff": bool(core.employee(uid) or core.is_admin(uid))}  # сотрудник — «📦 Квитанции о доставке»
         res["news"] = core.news_list(10, i18n.lang_of(cl.get("lang")))  # каждый клиент — на своём языке
@@ -1247,6 +1330,8 @@ def api_shop_state(uid, data):
     if bad:
         return bad
     me = shop.staff_row(uid)
+    if me["role"] != "owner" and me.get("point_id"):  # доступ к одному магазину — только он, другие не видны
+        data = dict(data, point_id=me["point_id"])
     owner_view = me["role"] == "owner" or "settings" in me["perms"]
     source = "billz" if data.get("source") == "billz" and owner_view else "erp"
     args = (data.get("from") or None, data.get("to") or None)
@@ -1259,7 +1344,7 @@ def api_shop_state(uid, data):
                   "point_id": me.get("point_id"), "name": core.name(uid), "login": shop.my_login(uid),
                   "edit_sale": shop.can_edit_sale(uid)},
            "company": co, "companies": [{"id": x["id"], "title": x["title"]} for x in shop.companies(uid)],
-           "settings": shop.settings(), "points": shop.points(), "pay_types": shop.pay_types(),
+           "settings": shop.settings(), "nasiya_pct": getattr(config, "SALE_BONUS_PCT", 0), "points": shop.points(), "pay_types": shop.pay_types(),
            "pay_kinds": shop.PAY_KINDS, "roles": shop.ROLES, "perm_titles": shop.PERMS,
            "client_cf": _client_cf(),
            "sellers": [{"id": s["id"], "name": s["name"], "point_id": s["point_id"]} for s in shop.staff_list()
@@ -1353,6 +1438,26 @@ def slide_image(token):
     return resp
 
 
+@app.post("/api/cl_login")
+def api_cl_login():
+    """XUPING Bonus: кабинет открыт кнопкой «👛 Hamyon» (без подписи) — клиент поделился номером (requestContact)."""
+    body = request.get_json(silent=True) or {}
+    uid, res = clientauth.login(body.get("response") or "")
+    if not uid:
+        return jsonify(ok=False, why=res), 403
+    return jsonify(ok=True, token=res)
+
+
+@app.post("/api/erptest/login")
+def api_erptest_login():
+    """RADI Hamyon (тестовый бот): вход по номеру из requestContact — только клиенты компании RADI (radiauth.py)."""
+    import radiauth
+    uid, res = radiauth.login((request.get_json(silent=True) or {}).get("response") or "")
+    if not uid:
+        return jsonify(ok=False, why=res), 403
+    return jsonify(ok=True, token=res)
+
+
 @app.post("/api/erptest/lang")
 def api_erptest_lang():
     import erp_testbot
@@ -1407,6 +1512,22 @@ def api_erptest_exch():
     return jsonify(ok=ok, key=key, state=state)
 
 
+@app.post("/api/erptest/agreement")
+def api_erptest_agreement():
+    """Кабинет клиента: «Рассрочки» → договор → «📝 Доп. соглашение» — текст и согласие (agreements.py)."""
+    import erp_testbot
+    d = request.get_json(silent=True) or {}
+    uid, main = erp_testbot.check_any(d.get("initData") or "")
+    if not uid:
+        return jsonify(ok=False), 403
+    try:
+        sid = int(d.get("sale_id") or 0)
+    except (TypeError, ValueError):
+        sid = 0
+    r = erp_testbot.agreement(uid, main, sid, str(d.get("lang") or "uz"), bool(d.get("accept")))
+    return jsonify(ok=bool(r), **(r or {}))
+
+
 @app.post("/api/erptest/me")
 def api_erptest_me():
     import erp_testbot
@@ -1417,7 +1538,8 @@ def api_erptest_me():
     if main and res.get("linked"):  # XUPING Bonus «пробно из ERP»: как в кабинете XUPING Bonus — фото, Канал, Квитанции, Новости
         lang = i18n.lang_of((core.get_client(uid) or {}).get("lang"))
         res.update(uid=uid, ava_v=ava_version(uid), receipts=receipts.count_for_client(uid), news=core.news_list(10, lang),
-                   channel=i18n.t(lang, "btn_channel") if _channel_on() else "")
+                   channel=i18n.t(lang, "btn_channel") if _channel_on() else "",
+                   invest=invest.open_for(uid, "client"))  # RADI Invest: кнопка «💼 Инвестиции»
     return jsonify(res)
 
 
@@ -1444,7 +1566,14 @@ def api_shop_clients(uid, data):
         return jsonify(ok=ok, msg=msg)
     if a == "get":
         r = ec.client(uid, int(data.get("id") or 0))
+        if r and invest.admin_ok(uid):  # RADI Invest: вкладка и плитка «Инвестиции» (право «💰 Инвестиции»)
+            r["invest"] = invest.for_erp_client(int(data.get("id") or 0))
         return jsonify(r) if r else (jsonify(ok=False, msg="Клиент не найден."), 404)
+    if a == "inv_add":  # RADI Invest: «Инвестиции» → добавить вручную (деньги уже получены)
+        if not invest.admin_ok(uid):
+            return jsonify(ok=False, msg="Нет доступа к инвестициям."), 403
+        ok, msg = invest.manual_add(uid, int(data.get("id") or 0), data)
+        return jsonify(ok=ok, msg=msg)
     if a == "inst_add":  # «Рассрочки» → добавить вручную (дата, продавец, договор; бонус по умолчанию 29%, замороженный)
         ok, msg = ec.add_installment(uid, int(data.get("id") or 0), data)
         return jsonify(ok=ok, msg=msg)
@@ -1453,6 +1582,14 @@ def api_shop_clients(uid, data):
         ok, msg = (exchanges.set_frozen(uid, int(data.get("sale_id") or 0), data.get("amount")) if a == "inst_frozen"
                    else exchanges.set_contract(uid, int(data.get("sale_id") or 0), data.get("contract")))
         return jsonify(ok=ok, msg=msg)
+    if a == "inst_nav":  # «🚀 Наворот режим» у договора — вручную (главнее общего выключателя в настройках)
+        import exchanges
+        ok, msg = exchanges.set_nav(uid, int(data.get("sale_id") or 0), bool(data.get("on")))
+        return jsonify(ok=ok, msg=msg)
+    if a == "inst_agreement":  # «📝 Доп. соглашение»: сохранённое согласие клиента (текст, когда, Telegram, номер)
+        import agreements
+        r = agreements.saved(int(data.get("sale_id") or 0))
+        return jsonify(ok=bool(r), **(r or {"msg": "Клиент ещё не подписал соглашение."}))
     if a in ("inst_exch", "inst_bonus"):  # договор: обмены (всего / использовано), «Бонус получен» — только руководитель
         import exchanges
         ok, msg = (exchanges.set_exch(uid, int(data.get("sale_id") or 0), data.get("total"), data.get("used")) if a == "inst_exch"
@@ -1501,6 +1638,9 @@ def api_shop_clients(uid, data):
     if a == "delete":
         ok, msg = ec.delete_client(uid, int(data.get("id") or 0))
         return jsonify(ok=ok, msg=msg)
+    if a == "silver":  # XUPING: «🥈 Повышение до Silver» вкл / выкл
+        ok, msg = ec.set_silver(uid, int(data.get("id") or 0), bool(data.get("on")))
+        return jsonify(ok=ok, msg=msg)
     if a == "trial":  # XUPING Bonus «пробно из ERP» — только владелец
         ok, msg = ec.set_trial(uid, int(data.get("id") or 0), bool(data.get("on")))
         return jsonify(ok=ok, msg=msg)
@@ -1523,6 +1663,9 @@ def api_shop_clients(uid, data):
         ok, msg = ec.set_due(uid, int(data.get("sale_id") or 0), data.get("due") or "")
         return jsonify(ok=ok, msg=msg)
     if a == "report":
+        me_ = shop.staff_row(uid)
+        if me_["role"] != "owner" and me_.get("point_id"):
+            data = dict(data, point_id=me_["point_id"])
         return jsonify(ec.report(uid, data.get("kind") or "svod", data.get("from") or None, data.get("to") or None,
                                  data.get("point_id") or None))
     return jsonify(ok=False, msg="Неизвестное действие"), 400
@@ -1774,7 +1917,17 @@ def api_shop_settings(uid, data):
         shop.set_billz_company(int(data.get("id") or 0))
         return jsonify(ok=True, msg="BILLZ подключён к этой компании" if data.get("id") else "BILLZ отключён")
     if act == "settings":
+        import erp_clients
+        if not owner:  # «Минимум покупок для Silver» — только владелец (как и сам выключатель)
+            data = {k: v for k, v in data.items() if k not in ("silver_min", "nav_mode")}
         ok, msg = shop.save_settings(data)
+        if ok and "silver_min" in data and float(shop.settings().get("silver_min") or 0) > 0:  # сразу открыть тем, кто уже набрал
+            try:
+                n = erp_clients.silver_auto()
+                if n:
+                    msg += f" · 🥈 Повышение до Silver открыто: {n} клиентам"
+            except Exception:  # noqa: BLE001
+                app.logger.exception("XUPING: авто Silver")
     elif act == "fx":  # курсы валют (для цены прихода в товарах)
         import catalog
         try:
@@ -2279,6 +2432,9 @@ def api_import_undo(uid, data):
 def api_client_card(uid, data):
     """Карточка клиента: профиль, заметки и покупки из RADI Kassa."""
     import erp_clients as ec
+    if data.get("action") == "silver":  # «🥈 Повышение до Silver» — то же, что в карточке R-Kassa
+        ok, msg = ec.set_silver(uid, int(data.get("id") or 0), bool(data.get("on")))
+        return jsonify(ok=ok, msg=msg)
     if data.get("action") == "note_add":  # новая заметка — в RADI Kassa, с датой и автором
         with core.db() as c:
             cid = shop._client_id(c, data.get("phone") or "", data.get("name") or "")
@@ -2450,7 +2606,8 @@ def api_proj(uid, data):
 @app.post("/api/invest_request")
 @need_user()
 def api_invest_request(uid, data):
-    ok, msg = invest.request(uid, data.get("amount", ""), data.get("currency") or None, data.get("months") or None)
+    ok, msg = invest.request(uid, data.get("amount", ""), data.get("currency") or None, data.get("months") or None,
+                             data.get("itype") or None)
     return jsonify(ok=ok, msg=msg)
 
 
@@ -2462,7 +2619,7 @@ def api_invest_cancel(uid, data):
 
 
 @app.post("/api/invest_decide")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_decide(uid, data):
     ok, msg = invest.decide(int(data.get("id", 0)), bool(data.get("approve")))
     return jsonify(ok=ok, msg=msg)
@@ -2480,7 +2637,7 @@ def api_invest_early(uid, data):
 
 
 @app.post("/api/invest_early_decide")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_early_decide(uid, data):
     inv_id = int(data.get("id", 0))
     if not data.get("approve"):
@@ -2512,14 +2669,22 @@ def api_invest_access(uid, data):
 
 
 @app.post("/api/invest_access_decide")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_access_decide(uid, data):
     ok, msg = invest.access_decide(int(data.get("user_id", 0)), bool(data.get("approve")))
     return jsonify(ok=ok, msg=msg)
 
 
+@app.post("/api/invest_settings")
+@need_user(inv=True)
+def api_invest_settings(uid, data):
+    """Руководитель: виды инвестиций (вкл / выкл), курс $, ступени и сроки Мурабахи."""
+    ok, msg = invest.save_settings(data.get("settings") or {})
+    return jsonify(ok=ok, msg=msg)
+
+
 @app.post("/api/invest_people")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_people(uid, data):
     """Список «Кому можно инвестировать»: найти (find), добавить (add), убрать (remove)."""
     act, kind = str(data.get("action", "")), str(data.get("kind", ""))
@@ -2529,22 +2694,40 @@ def api_invest_people(uid, data):
         ok, msg = invest.access_add(data.get("user_id"), kind, uid)
     elif act == "remove":
         ok, msg = invest.access_remove(int(data.get("user_id") or 0))
+    elif act == "mur":
+        ok, msg = invest.set_mur(int(data.get("user_id") or 0), bool(data.get("on")))
     else:
         ok, msg = False, "Неизвестное действие."
     return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/invest_rate")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_rate(uid, data):
     ok, msg = invest.set_level(str(data.get("month", "")), str(data.get("level", "")))
     return jsonify(ok=ok, msg=msg)
 
 
 @app.post("/api/invest_paid")
-@need_user(admin=True)
+@need_user(inv=True)
 def api_invest_paid(uid, data):
     ok, msg = invest.mark_paid(int(data.get("id", 0)))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/invest_payout")
+@need_user(inv=True)
+def api_invest_payout(uid, data):
+    """Руководитель: «💸 Оплатил» выплату Мурабахи №n."""
+    ok, msg = invest.pay_out(uid, int(data.get("id", 0)), int(data.get("n", 0)))
+    return jsonify(ok=ok, msg=msg)
+
+
+@app.post("/api/invest_received")
+@need_user()
+def api_invest_received(uid, data):
+    """Инвестор: «✅ Получил»."""
+    ok, msg = invest.received(uid, int(data.get("id", 0)), int(data.get("n", 0)))
     return jsonify(ok=ok, msg=msg)
 
 
@@ -2620,6 +2803,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .tier-ring.bronza { background: linear-gradient(135deg, #f0b27a, #8a4f24); box-shadow: 0 0 22px rgba(205,127,50,.45); }
   .tier-ring.silver { background: linear-gradient(135deg, #f4f6fa, #8e98a8); box-shadow: 0 0 22px rgba(200,210,225,.45); }
   .tier-ring.gold   { background: linear-gradient(135deg, #ffe680, #c58a10); box-shadow: 0 0 24px rgba(255,200,60,.55); }
+  .tier-ring.plus   { background: linear-gradient(135deg, #fbe3c8, #b9835a); box-shadow: 0 0 22px rgba(226,180,138,.5); }
   .tier-ring #cl-ava > div, .tier-ring #cl-ava > img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover;
          background: var(--card2); display: flex; align-items: center; justify-content: center; font-size: 34px;
          font-weight: 700; border: 3px solid var(--bg); }
@@ -2656,6 +2840,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     50% { box-shadow: 0 10px 40px rgba(226,232,240,.32), inset 0 1px 0 rgba(var(--wr, 255,255,255),.35); } }
   @keyframes suCta { from { background-position: 0 0; } to { background-position: 200% 0; } }
   .tier-pill.gold   { background: linear-gradient(90deg, #fff0a8, #e0a21c); }
+  .tier-pill.plus   { background: linear-gradient(90deg, #fbe3c8, #d9a676); }
   .cl-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
   .cl-row:first-child { border-top: none; }
   .cl-row select { width: auto; margin: 0; padding: 7px 8px; font-size: 13px; }
@@ -2882,6 +3067,138 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .plans button b { display: block; font-size: 15px; }
   .plans button span { font-size: 12px; color: var(--hint); }
   .plans button.on { border-color: var(--accent); background: rgba(var(--ebr, 124,92,255),.18); }
+  /* калькулятор инвестиции (ползунки) */
+  .ivc { margin: 0 0 12px; padding: 16px 18px; border-radius: 22px; background: linear-gradient(160deg, rgba(255,255,255,.06), rgba(255,255,255,.02)); border: 1px solid var(--line); }
+  .ivc-lab { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13.5px; color: var(--hint); margin-bottom: 4px; }
+  .ivc-lab b { color: var(--text); font-size: 14px; }
+  .ivc-big { display: flex; align-items: baseline; gap: 8px; }
+  .ivc-big input, .ivc-big b { font-size: 30px; font-weight: 800; letter-spacing: -.5px; color: var(--text); background: none; border: 0; padding: 0; margin: 0; width: auto; min-width: 0; flex: 0 1 auto; outline: none; box-shadow: none; }
+  .ivc-big span { font-size: 21px; font-weight: 700; color: var(--hint); }
+  .ivc-seg { display: flex; background: rgba(0,0,0,.25); border-radius: 12px; padding: 3px; gap: 3px; }
+  .ivc-seg button { padding: 6px 14px; border-radius: 9px; font-size: 13.5px; font-weight: 700; color: var(--hint); background: none; border: 0; }
+  .ivc-seg button.on { background: rgba(139,92,246,.35); color: #fff; }
+  .ivr { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 3px; margin: 18px 0 8px; padding: 0; border: 0;
+    background: linear-gradient(90deg, #a78bfa, #7c3aed) 0 / var(--p, 50%) 100% no-repeat, rgba(255,255,255,.12); }
+  .ivr::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 2px 10px rgba(124,58,237,.6), 0 0 0 6px rgba(139,92,246,.25); }
+  .ivr::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 6px rgba(139,92,246,.25); }
+  .ivc-ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--hint); }
+  .ivc-ticks b { color: var(--text); }
+  .ivc-res { margin: 4px 0 12px; padding: 20px; border-radius: 24px; color: #fff; background: linear-gradient(135deg, #7c3aed, #4f46e5 60%, #312e81); box-shadow: 0 16px 36px rgba(79,70,229,.3); }
+  .ivc-res .t { font-size: 14px; opacity: .85; }
+  .ivc-res .v { font-size: 26px; font-weight: 800; letter-spacing: -.5px; margin: 6px 0 14px; line-height: 1.15; }
+  .ivc-res .sp { display: flex; height: 10px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.15); }
+  .ivc-res .sp i { background: #fff; } .ivc-res .sp em { background: #6ee7b7; }
+  .ivc-res .lg { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin-top: 10px; flex-wrap: wrap; }
+  .ivc-res .lg span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #fff; }
+  .ivc-res .lg span + span::before { background: #6ee7b7; }
+  /* выбор вида инвестиции */
+  .ivt { display: flex; gap: 14px; align-items: center; margin: 0 0 12px; padding: 16px 16px; border-radius: 22px; cursor: pointer;
+    background: linear-gradient(160deg, rgba(255,255,255,.06), rgba(255,255,255,.02)); border: 1px solid var(--line); }
+  .ivt.on { background: linear-gradient(135deg, rgba(124,58,237,.35), rgba(79,70,229,.18)); border-color: rgba(139,92,246,.6); }
+  .ivt .ic { flex: none; width: 52px; height: 52px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px;
+    background: linear-gradient(135deg, #8b5cf6, #4f46e5); box-shadow: 0 8px 20px rgba(79,70,229,.35); }
+  .ivt.soon .ic { background: rgba(255,255,255,.08); box-shadow: none; }
+  .ivt .ivt-tx { flex: 1; min-width: 0; }
+  .ivt b { display: block; font-size: 17px; } .ivt i { font-style: normal; font-size: 12.5px; color: #c4b5fd; font-weight: 600; }
+  .ivt span { display: block; font-size: 13px; color: var(--hint); line-height: 1.4; margin-top: 4px; }
+  .ivt .ar { color: #a78bfa; font-size: 22px; } .ivt .sn { flex: none; font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 999px; background: rgba(251,191,36,.15); color: #fbbf24; }
+  .ivt-back { background: none; border: 0; color: #a78bfa; font-size: 14.5px; font-weight: 600; padding: 0 2px 10px; }
+  /* RADI Invest v2: портфель, раскрывающиеся инвестиции, выплаты «Оплатил / Получил», прогноз */
+  .iv-seg { display: flex; background: var(--card2); border-radius: 16px; padding: 4px; margin: 0 0 12px; gap: 2px; }
+  .iv-seg button { flex: 1; background: none; border: 0; padding: 9px 2px; border-radius: 12px; font-size: 13.5px; font-weight: 700; color: var(--hint); }
+  .iv-seg button.on { background: var(--text); color: var(--bg); }
+  .iv-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+  .iv-chips button { background: var(--card2); border: 1px solid var(--line); color: var(--hint); border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 600; }
+  .iv-chips button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .iv-card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 16px; margin: 0 0 12px; }
+  .iv-h { font-size: 13px; color: var(--hint); font-weight: 600; margin: 16px 4px 8px; display: flex; justify-content: space-between; align-items: center; }
+  .iv-h button { background: none; border: 0; color: var(--ea, #a78bfa); font-size: 13px; font-weight: 600; padding: 0; }
+  .iv-port { display: flex; gap: 16px; align-items: center; }
+  .iv-donut { width: 112px; height: 112px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; }
+  .iv-donut > div { width: 80px; height: 80px; border-radius: 50%; background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .iv-donut b { font-size: 15px; line-height: 1.15; } .iv-donut span { font-size: 10px; color: var(--hint); line-height: 1.2; }
+  .iv-lg { flex: 1; min-width: 0; } .iv-lg div { display: flex; align-items: center; gap: 7px; font-size: 13px; margin: 5px 0; }
+  .iv-lg i { width: 10px; height: 10px; border-radius: 3px; flex: none; } .iv-lg b { margin-left: auto; font-size: 13px; white-space: nowrap; }
+  .iv-alert { display: flex; align-items: center; gap: 10px; width: 100%; padding: 13px 14px; border-radius: 18px; margin: 0 0 12px; font-size: 14px; color: var(--text); text-align: left;
+    background: linear-gradient(90deg, rgba(251,191,36,.16), rgba(251,191,36,.05)); border: 1px solid rgba(251,191,36,.32); }
+  .iv-alert em { margin-left: auto; font-style: normal; background: #fbbf24; color: #1a1408; font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 9px; }
+  .iv-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 4px; }
+  .iv-kd { text-align: left; color: var(--text); padding: 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--card); }
+  .iv-kd.mu { background: linear-gradient(160deg, rgba(52,211,153,.13), transparent 70%), var(--card); }
+  .iv-kd.mr { background: linear-gradient(160deg, rgba(251,191,36,.13), transparent 70%), var(--card); }
+  .iv-kd .e { font-size: 20px; } .iv-kd b { display: block; font-size: 14.5px; margin-top: 4px; }
+  .iv-kd .v { font-size: 17px; font-weight: 800; margin-top: 4px; line-height: 1.25; } .iv-kd span { display: block; font-size: 11.5px; color: var(--hint); margin-top: 4px; }
+  .iv-av { width: 40px; height: 40px; border-radius: 13px; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; color: #fff; }
+  .iv-tag { font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 7px; white-space: nowrap; }
+  .iv-tag.mu { background: rgba(52,211,153,.15); color: #34d399; } .iv-tag.mr { background: rgba(251,191,36,.15); color: #f5b301; }
+  .iv-tag.cl { background: rgba(96,165,250,.15); color: #60a5fa; } .iv-tag.st { background: rgba(167,139,250,.17); color: #a78bfa; }
+  .iv-pc { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 12px 14px; margin: 0 0 10px; }
+  .iv-pc-top { display: flex; align-items: center; gap: 11px; }
+  .iv-pc-top .x { flex: 1; min-width: 0; } .iv-pc-top .n { font-size: 15px; font-weight: 700; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .iv-pc-top .s { font-size: 12px; color: var(--hint); margin-top: 2px; } .iv-pc-top .t { text-align: right; font-weight: 800; font-size: 15px; line-height: 1.3; }
+  .iv-pc .iva { margin: 8px 0 0; }
+  .iva { border: 1px solid var(--line); border-radius: 18px; margin: 0 0 8px; background: var(--card); overflow: hidden; transition: border-color .3s, box-shadow .3s; }
+  .iva.op { border-color: rgba(139,92,246,.55); box-shadow: 0 8px 28px rgba(124,58,237,.16); }
+  .iva-h { padding: 12px 14px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .iva-t { display: flex; align-items: center; gap: 7px; } .iva-t .am { margin-left: auto; font-size: 16px; font-weight: 800; white-space: nowrap; }
+  .iva-t .who { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .iva-cv { color: var(--hint); font-size: 12px; transition: transform .3s; flex: none; } .iva.op .iva-cv { transform: rotate(180deg); color: #a78bfa; }
+  .iva-s { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--hint); margin-top: 6px; flex-wrap: wrap; }
+  .iva .bar { margin-top: 8px; }
+  .iva-b { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .35s cubic-bezier(.2,.8,.2,1); }
+  .iva.op .iva-b { grid-template-rows: 1fr; } .iva-b > div { overflow: hidden; min-height: 0; }
+  .iva-in { padding: 0 14px 12px; border-top: 1px solid var(--line); }
+  .iva-mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 12px 0 6px; }
+  .iva-mini div { background: var(--card2); border-radius: 12px; padding: 8px; min-width: 0; } .iva-mini b { display: block; font-size: 13.5px; overflow-wrap: anywhere; }
+  .iva-mini span { font-size: 10.5px; color: var(--hint); }
+  .iva-pr { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-top: 1px solid var(--line); font-size: 13.5px; }
+  .iva-pr .d { width: 84px; color: var(--hint); flex: none; } .iva-pr .a { flex: 1; font-weight: 700; white-space: nowrap; }
+  .iva-pr.hl { background: rgba(16,185,129,.07); border-radius: 12px; }
+  .iva-st { font-size: 11.5px; font-weight: 700; padding: 5px 9px; border-radius: 9px; white-space: nowrap; }
+  .iva-st.ok { background: rgba(52,211,153,.14); color: #34d399; } .iva-st.wt { background: rgba(251,191,36,.15); color: #f5b301; }
+  .iva-st.fu { background: var(--card2); color: var(--hint); } .iva-st.late { background: rgba(248,113,113,.14); color: #f87171; }
+  .iva-btn { font-size: 12.5px; font-weight: 800; padding: 7px 12px; border-radius: 10px; border: 0; background: #7c3aed; color: #fff; white-space: nowrap; }
+  .iva-btn.g { background: #10b981; color: #04120c; }
+  .iva-more { display: block; width: 100%; background: none; border: 0; text-align: center; font-size: 12.5px; color: #a78bfa; padding: 8px 0 2px; }
+  .iva .inv-act { margin-top: 10px; }
+  .iv-hero { margin: 0 0 12px; padding: 20px; border-radius: 26px; color: #fff;
+    background: radial-gradient(120% 140% at 100% 0, #5b21b6 0, #241a4a 45%, #141126 100%); border: 1px solid #33285e; }
+  .iv-hero .t { font-size: 13px; color: #c9c1ee; } .iv-hero .v { font-size: 30px; font-weight: 800; letter-spacing: -.6px; margin-top: 2px; line-height: 1.15; }
+  .iv-hero .v2 { font-size: 16px; font-weight: 700; color: #d8d1ff; margin-top: 2px; }
+  .iv-eq { margin-top: 14px; background: rgba(255,255,255,.07); border-radius: 16px; padding: 2px 14px; }
+  .iv-eq div { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; font-size: 14px; border-top: 1px solid rgba(255,255,255,.08); }
+  .iv-eq div:first-child { border: 0; } .iv-eq span { color: #d8d1ff; } .iv-eq b { text-align: right; }
+  .iv-pay { padding: 14px; border-radius: 20px; margin: 0 0 10px; background: linear-gradient(90deg, rgba(52,211,153,.16), rgba(52,211,153,.04)); border: 1px solid rgba(52,211,153,.35); }
+  .iv-pay .r1 { display: flex; align-items: center; gap: 10px; font-size: 14px; } .iv-pay .r1 b { margin-left: auto; font-size: 17px; white-space: nowrap; }
+  .iv-pay .iva-btn { display: block; width: 100%; margin-top: 12px; padding: 13px; font-size: 15px; }
+  .iv-yr { display: flex; background: var(--card2); border-radius: 12px; padding: 3px; }
+  .iv-yr button { background: none; border: 0; padding: 6px 10px; font-size: 12.5px; font-weight: 700; color: var(--hint); border-radius: 9px; }
+  .iv-yr button.on { background: var(--text); color: var(--bg); }
+  .iv-fl { display: flex; gap: 14px; font-size: 12px; color: var(--hint); margin: 10px 0 6px; flex-wrap: wrap; }
+  .iv-fl i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+  .iv-res { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .iv-res div { background: var(--card2); border-radius: 14px; padding: 10px; min-width: 0; } .iv-res b { display: block; font-size: 15px; overflow-wrap: anywhere; }
+  .iv-res span { font-size: 11px; color: var(--hint); } .iv-res .hi { background: linear-gradient(135deg, rgba(124,58,237,.3), var(--card2)); } .iv-res .hi b { color: #c4b5fd; }
+  .iv-new { display: block; width: 100%; margin: 6px 0 12px; padding: 15px; border-radius: 18px; border: 0; font-weight: 800; font-size: 15px; color: #fff;
+    background: linear-gradient(135deg, #a78bfa, #7c3aed 55%, #6366f1); box-shadow: 0 10px 26px rgba(124,58,237,.3); }
+  .iv-sw { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--hint); margin-top: 8px; }
+  .iv-sw button { margin-left: auto; }
+  .iva-pr.x { display: none; } .iva.all .iva-pr.x { display: flex; }
+  .iva-more .m2 { display: none; } .iva.all .iva-more .m1 { display: none; } .iva.all .iva-more .m2 { display: inline; }
+  .ivs summary { list-style: none; cursor: pointer; } .ivs summary::-webkit-details-marker { display: none; }
+  .ivs summary::after { content: " ›"; color: var(--hint); }
+  .ivs-h { font-size: 12.5px; color: var(--hint); margin: 14px 0 6px; font-weight: 600; }
+  .ivs-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; color: var(--text); font-size: 14px; }
+  .ivs-row input { width: 22px; height: 22px; accent-color: #8b5cf6; margin: 0; flex: none; }
+  .ivs-tier { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 13px; color: var(--hint); }
+  .ivs-tier input { margin: 0; padding: 8px 8px; min-width: 0; flex: 1 1 0; font-size: 14px; }
+  .ivs-tier input[data-f="pct"] { flex: 0 0 52px; }
+  .ivs-del { background: none; border: 0; color: var(--red, #f87171); font-size: 16px; padding: 4px; }
+  #ivs-terms, #ivs-rate { margin: 0; }
+  .ivc-res .ivm { display: flex; gap: 10px; margin-top: 14px; }
+  .ivc-res .ivm div { flex: 1; background: rgba(255,255,255,.12); border-radius: 14px; padding: 10px 12px; }
+  .ivc-res .ivm i { display: block; font-style: normal; font-size: 12px; opacity: .8; } .ivc-res .ivm b { font-size: 15px; }
+  .ivc-res .w { font-size: 12.5px; color: #fde68a; margin-top: 8px; }
   .inv-calc { background: var(--card2); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; line-height: 1.6; }
   .inv-calc b { color: var(--green); }
   .inv-h { font-size: 13px; color: var(--hint); font-weight: 600; margin: 12px 0 2px; }
@@ -3406,6 +3723,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     background: #fff; transition: .2s; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
   .sw input:checked + span { background: linear-gradient(135deg, #34d399, #10b981); }
   .sw input:checked + span::before { transform: translateX(20px); }
+  .cc-silv { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(192,192,210,.10); font-weight: 600; }
+  .cc-silv > span { flex: 1; min-width: 0; }
+  .cc-silv small { display: block; font-size: 11.5px; font-weight: 400; margin-top: 2px; }
   .sw-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
   .sw-row:first-child { border-top: none; }
   .f-lbl { font-size: 12.5px; color: var(--hint); margin: 10px 0 5px; }
@@ -3506,9 +3826,9 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .ds-t { flex: 1; } .ds-ch { color: var(--hint); font-size: 20px; line-height: 1; transition: transform .2s; }
   .ds-g.open .ds-ch { transform: rotate(90deg); } .ds-h.here .ds-t { color: var(--ea, #c4b5fd); }
   .ds-items { display: none; padding: 2px 0 6px; } .ds-g.open .ds-items { display: block; }
-  #erp-side .ds-items button[data-dk], #erp-side .ds-items button[data-xscan] { display: block; width: 100%; text-align: left; background: none; border: 0; color: rgba(var(--wr, 255,255,255),.82); font: inherit;
+  #erp-side .ds-items button[data-dk], #erp-side .ds-items button[data-xscan], #erp-side .ds-items button[data-xinv] { display: block; width: 100%; text-align: left; background: none; border: 0; color: rgba(var(--wr, 255,255,255),.82); font: inherit;
     font-size: 15px; padding: 9px 12px 9px 46px; border-radius: 10px; cursor: pointer; }
-  #erp-side button[data-dk]:hover, #erp-side button[data-xscan]:hover { background: rgba(var(--wr, 255,255,255),.06); }
+  #erp-side button[data-dk]:hover, #erp-side button[data-xscan]:hover, #erp-side button[data-xinv]:hover { background: rgba(var(--wr, 255,255,255),.06); }
   #erp-side button[data-dk].on { background: rgba(var(--ebr, 139,92,246),.32); color: var(--on-t, #fff); font-weight: 600; }
   .ds-me { display: flex; gap: 10px; align-items: center; padding: 14px 8px 4px; border-top: .5px solid rgba(var(--wr, 255,255,255),.08); cursor: pointer; }
   .ds-me b { display: block; font-size: 13.5px; } .ds-me span { font-size: 12px; color: var(--hint); }
@@ -3592,7 +3912,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .mod-c .mod-grid { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
   .mod-c.open .mod-grid { display: grid; }
 
-  .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
+  .pill.tier-silver { background: rgba(192,198,210,.28); } .pill.tier-gold { background: rgba(232,184,60,.28); } .pill.tier-plus { background: rgba(217,166,118,.28); } .pill.tier-bronza { background: rgba(205,127,50,.24); }
   body.erp-ui .btn { border-radius: 14px; font-weight: 600; letter-spacing: -.01em; transition: transform .15s, opacity .15s; }
   body.erp-ui .btn-main { background: linear-gradient(180deg, var(--eb, #9b74ff), var(--eb, #7c3aed)); box-shadow: 0 6px 18px rgba(var(--ebr, 124,58,237),.35), inset 0 .5px 0 rgba(var(--wr, 255,255,255),.35); }
   body.erp-ui .btn-soft { background: rgba(118,118,128,.24); border: 0; }
@@ -4079,6 +4399,49 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .pf-team { width: 100%; margin: 4px 0 10px; padding: 15px; font-size: 16px; }
   #to-erp { position: fixed; bottom: calc(92px + env(safe-area-inset-bottom)); right: 12px; z-index: 60; padding: 9px 14px; border-radius: 99px;
     background: #7c3aed; color: #fff; font-weight: 700; font-size: 14px; border: 0; box-shadow: 0 6px 18px rgba(124,58,237,.35); }
+  .cs-r { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-left: auto; flex: none; }
+  .cs-bot { font-size: 11px; font-weight: 500; color: var(--hint); white-space: nowrap; } .cs-bot.on { color: var(--green, #1a8f45); }
+  /* «Все клиенты» → экран поиска: без шапки, нижнего меню, плиток; строка поиска сверху, «Отмена» */
+  body.cl-searching:not(.erp-desk) #shop-nav, body.cl-searching:not(.erp-desk) #view-shop .sh-head, body.cl-searching:not(.erp-desk) #to-erp { display: none !important; }
+  body.cl-searching #view-shop > #shop-body > .card:first-child { position: sticky; top: 0; z-index: 5; margin-top: 6px; }
+  .cl-cancel { flex: none; background: none; border: 0; color: var(--ea, #7c3aed); font: inherit; font-size: 16px; font-weight: 500; padding: 0 4px 0 8px; cursor: pointer; }
+  .cl-sh { text-align: center; padding: 56px 24px; color: var(--hint); } .cl-sh i { display: block; font-size: 40px; font-style: normal; opacity: .5; margin-bottom: 10px; }
+  .cl-sh b { display: block; font-size: 18px; color: var(--text); margin-bottom: 6px; } .cl-sh span { font-size: 14px; line-height: 1.45; }
+  /* RADI Team, открытый из R-Kassa (?app=team): одна тема с кассой — «День» (tm-light) / «Ночь» (tm-dark). Кнопки те же, цвета — как в R-Kassa. */
+  html.tm-light, html.tm-dark { --accent: #7c3aed; --accent2: #6d28d9; --ebr: 124,58,237; }
+  html.tm-light { --bg: #f5f5f7; --es: #f5f5f7; --card: #fff; --card2: rgba(0,0,0,.045); --line: rgba(0,0,0,.08); --text: #1d1d1f; --hint: #6e6e73;
+    --glass: #fff; --icon: linear-gradient(150deg, #a78bfa 0%, #7c3aed 60%, #6d28d9 100%); --wr: 0,0,0; --lr: 60,60,67; --green: #1a8f45; --red: #d70015; --orange: #b85c00; color-scheme: light; }
+  html.tm-dark { --bg: #000; --es: #000; --card: #121214; --card2: rgba(255,255,255,.075); --line: rgba(255,255,255,.1); --text: #f5f5f7; --hint: #8e8e93;
+    --glass: #121214; --icon: linear-gradient(150deg, #a78bfa 0%, #7c3aed 60%, #5b21b6 100%); --wr: 255,255,255; --lr: 235,235,245; color-scheme: dark; }
+  html.tm-light body, html.tm-dark body { background: var(--bg) !important; color: var(--text); }
+  html.tm-light body::before, html.tm-dark body::before { background: none !important; }
+  html.tm-light .card, html.tm-light .folder, html.tm-light .soon { box-shadow: 0 1px 2px rgba(0,0,0,.03), 0 6px 22px rgba(0,0,0,.05) !important; border-color: rgba(0,0,0,.06) !important; }
+  html.tm-dark .card, html.tm-dark .folder, html.tm-dark .soon { box-shadow: none !important; }
+  html.tm-light .tabbar { --sr: 255,255,255; box-shadow: 0 6px 24px rgba(0,0,0,.1); border-color: rgba(0,0,0,.06); }
+  html.tm-dark .tabbar { --sr: 18,18,20; box-shadow: 0 8px 28px rgba(0,0,0,.6); }
+  html.tm-light .tabbar button.on { color: #7c3aed; } html.tm-light .tabbar button.on svg { filter: none; }
+  html.tm-light .brand-logo, html.tm-light .load-logo { filter: invert(1) brightness(.15); }
+  html.tm-light #splash.tm-sp { background: #f5f5f7; }
+  html.tm-light .hero, html.tm-light .hero .page-title { color: #fff; } html.tm-light .hero .page-sub { color: rgba(255,255,255,.82); } html.tm-dark #splash.tm-sp { background: #000; }
+  html.tm-light input, html.tm-light select, html.tm-light textarea { background: rgba(0,0,0,.04); color: var(--text); border-color: rgba(0,0,0,.1); }
+  /* ===== Белая тема RADI Team «Apple» (html.tm-light.tv-apple): серый фон, белые карточки, тонкие линии, синий акцент ===== */
+  html.tv-apple { --bg: #f2f2f7; --es: #f2f2f7; --card: #fff; --glass: #fff; --line: rgba(60,60,67,.12); --text: #000; --hint: #8a8a8e;
+    --ea: #007aff; --eb: #007aff; --ebr: 0,122,255; --icon: #f2f2f7; --muted: #8a8a8e; }
+  html.tv-apple body { font-family: -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; letter-spacing: -.01em; }
+  html.tv-apple .card, html.tv-apple .folder, html.tv-apple .soon, html.tv-apple .inv-tiles > div { border: 0 !important; border-radius: 18px;
+    box-shadow: 0 0 0 .5px rgba(0,0,0,.04), 0 1px 3px rgba(0,0,0,.04) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html.tv-apple .f-ic { background: #f2f2f7 !important; box-shadow: none !important; border-radius: 12px !important; }
+  html.tv-apple .hero { background: #fff; border: 0; box-shadow: 0 0 0 .5px rgba(0,0,0,.04); } html.tv-apple .hero::after { display: none; }
+  html.tv-apple .hero, html.tv-apple .hero .page-title { color: #000; } html.tv-apple .hero .page-sub { color: #8a8a8e; }
+  html.tv-apple .page-title, html.tv-apple h3 { font-weight: 700; letter-spacing: -.025em; }
+  html.tv-apple .emp-row { border-top: .5px solid rgba(60,60,67,.18); }
+  html.tv-apple .btn-main { background: #007aff !important; box-shadow: none !important; }
+  html.tv-apple .seg button.on { background: #fff; color: #000; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+  html.tv-apple .tabbar { --sr: 249,249,251; border-radius: 0 !important; border: 0; border-top: .5px solid rgba(0,0,0,.12); box-shadow: none !important; }
+  html.tv-apple .tabbar button.on { color: #007aff; }
+  html.tv-apple .tabbar { background: rgba(249,249,251,.96) !important; -webkit-backdrop-filter: blur(20px) saturate(1.8); backdrop-filter: blur(20px) saturate(1.8); }
+  html.tv-apple .ava { background: #e5e5ea !important; box-shadow: none !important; }
+
   /* переход RADI ERP ↔ RADI Team: без заставки с логотипом — экран уходит вглубь, фиолетовое свечение, кабинет проявляется */
   #xfade { position: fixed; inset: 0; z-index: 130; pointer-events: none; opacity: 0; transition: opacity .5s cubic-bezier(.4,0,.2,1);
     background: radial-gradient(520px 420px at 85% 0%, rgba(124,58,237,.42), transparent 70%),
@@ -4188,6 +4551,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .cl-bd.t-bronza { background: rgba(184,115,51,.15); color: #b26a2c; }
   .cl-bd.t-silver { background: rgba(120,130,150,.18); color: #6b7385; }
   .cl-bd.t-gold { background: rgba(212,165,20,.18); color: #b8860b; }
+  .cl-bd.t-plus { background: rgba(217,166,118,.2); color: #a0602c; }
   /* кнопка внизу (Новый клиент / Период) — вплотную к нижней панели, под ней ничего не просвечивает */
   body.erp-ui:not(.erp-desk) #shop-body > .bottom-bar { bottom: 81px; padding-bottom: 8px; box-shadow: 0 48px 0 var(--bg); }
   body.erp-ui .sd-stick .row-btn { margin: 0 !important; }
@@ -4225,6 +4589,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .cl-bd.trial { background: rgba(16,185,129,.14); color: #0f9f6e; }
   .cl-bd.con { background: rgba(245,158,11,.16); color: #c27803; }
   .cl-bd.bot { background: rgba(34,158,217,.14); color: #1d8fc7; }
+  .cl-bd.nobot { background: rgba(120,120,128,.12); color: var(--hint); }
   .cl-bd.co { background: rgba(var(--ebr, 124,58,237),.13); color: var(--blue-t, #7c3aed); }
   /* Транзакции как в BILLZ: карточки, панель продажи сбоку, итоги справа (компьютер) */
   .txc { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin-bottom: 10px; cursor: pointer; border-radius: 20px;
@@ -4273,7 +4638,18 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   .sd-acts .btn { padding: 14px 8px; }
   body:not(.erp-light) .cl-bd.t-bronza { color: #e0a06a; } body:not(.erp-light) .cl-bd.t-silver { color: #c3c9d6; }
   body:not(.erp-light) .cl-bd.t-gold { color: #f1c94a; }
+  body:not(.erp-light) .cl-bd.t-plus { color: #f0c49a; }
   .cl-srch { display: flex; gap: 8px; align-items: center; }
+  .cl-sts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0 0 12px; }
+  .cl-st { text-align: left; border: 1.5px solid transparent; background: var(--card); border-radius: 18px; padding: 14px 16px; cursor: pointer;
+    font: inherit; color: var(--text); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .cl-st .cl-sti { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(124,58,237,.12); color: var(--accent, #7c3aed); }
+  .cl-st .cl-sti svg { width: 20px; height: 20px; }
+  .cl-st span { font-size: 13px; color: var(--hint); }
+  .cl-st b { font-size: 22px; font-weight: 700; color: var(--accent, #7c3aed); }
+  .cl-st b small { font-size: 13px; font-weight: 600; color: var(--text); }
+  .cl-st.on { border-color: var(--accent, #7c3aed); }
+  @media (max-width: 760px) { .cl-sts { grid-template-columns: 1fr 1fr; gap: 8px; } .cl-st { padding: 11px 12px; } .cl-st b { font-size: 18px; } }
   .cl-cnt { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 4px 8px; }
   .cl-bulk { padding: 8px 14px !important; font-size: 13.5px !important; width: auto !important; }
   .tbl .cl-ck { width: 34px; padding-right: 0 !important; cursor: pointer; } .tbl .cl-ck input { width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: #7c3aed; }
@@ -4373,6 +4749,24 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   @keyframes erpPush { from { transform: translate3d(38%, 0, 0); opacity: 0; } 40% { opacity: 1; } to { transform: none; opacity: 1; } }
   @keyframes erpPopBack { from { transform: translate3d(-22%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
   #view-shop { overflow-x: clip; }
+/* XUPING Bonus «👛 Hamyon»: экран «Telefon raqamingizni yuboring» (вход по номеру) */
+.clph{position:fixed;inset:0;z-index:9999;background:#07060d;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px 20px 40px}
+.clph-ic{width:120px;height:120px;border-radius:36px;display:flex;align-items:center;justify-content:center;margin-bottom:26px;
+ background:radial-gradient(circle at 30% 25%,rgba(139,92,246,.35),rgba(20,14,40,.9));box-shadow:0 0 60px rgba(139,92,246,.45),inset 0 0 0 1px rgba(255,255,255,.08)}
+.clph-ic svg{width:72px;height:72px}.clph-ic{font-size:56px}
+.clph-t{font-size:24px;font-weight:800;margin-bottom:10px}
+.clph-s{font-size:15px;opacity:.75;line-height:1.45}.clph-s span{display:block;margin-top:6px;font-size:13px;opacity:.8}
+.clph-e{margin-top:16px;color:#ffb4b4;font-size:14px}
+.clph-b{position:relative;overflow:hidden;width:100%;max-width:340px;margin-top:30px;height:58px;border:0;border-radius:18px;
+ background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;font-size:17px;font-weight:800;box-shadow:0 10px 30px rgba(109,40,217,.45);
+ animation:clphPulse 1.8s ease-in-out infinite}
+.clph-b::after{content:"";position:absolute;top:0;bottom:0;left:-60%;width:45%;transform:skewX(-20deg);
+ background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);animation:clphShine 2.6s ease-in-out infinite}
+.clph-hand{font-size:34px;margin-top:10px;animation:clphHand 1.1s ease-in-out infinite;filter:drop-shadow(0 4px 10px rgba(139,92,246,.6))}
+@keyframes clphPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(139,92,246,.55),0 10px 30px rgba(109,40,217,.45)}
+ 50%{transform:scale(1.03);box-shadow:0 0 0 14px rgba(139,92,246,0),0 10px 30px rgba(109,40,217,.45)}}
+@keyframes clphShine{0%,55%{left:-60%}100%{left:130%}}
+@keyframes clphHand{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 </style>
 </head>
 <body>
@@ -4389,7 +4783,11 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 <script>/* RADI ERP: своя заставка — белый фон, логотип RADI & CO. (анимация всегда целиком, не зависит от загрузки) */
 (function () { var s = document.getElementById("splash"), bars = function (c, l) { try { window.RadiApp.setBars(c, l); } catch (e) {} };
   if (/[?&]app=team\b/.test(location.search)) {  // RADI Team из RADI ERP: без логотипа — только мягкое свечение и плавное появление
-    s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars("#06050c", false); return; }
+    var lt = true; try { lt = (localStorage.getItem("radi_erp_theme") || "light") === "light"; } catch (e) {}
+    document.documentElement.classList.add(lt ? "tm-light" : "tm-dark");  // одна тема с R-Kassa: «День» / «Ночь»
+    if (lt) { document.documentElement.classList.add("tv-apple");  // белая тема RADI Team — «Apple» (выбор владельца)
+      var fl = document.createElement("link"); fl.rel = "stylesheet"; fl.href = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"; document.head.appendChild(fl); }
+    s.className = "tm-sp"; s.innerHTML = '<i class="xf-orb"></i>'; bars(lt ? "#f5f5f7" : "#000000", lt); return; }
   if (!/[?&]app=erp\b/.test(location.search)) return;
   var back = ""; try { back = sessionStorage.getItem("radi_xf") || ""; sessionStorage.removeItem("radi_xf"); } catch (e) {}
   if (back) {  // возврат из RADI Team в кассу — тоже без заставки
@@ -4543,19 +4941,31 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
         <button class="btn btn-main" style="width:100%" id="ia-send">Подать заявку на участие</button>
       </div>
     </div>
-    <div class="card" id="inv-main">
+    <!-- Первый экран: выбор вида инвестиции (Мудараба — калькулятор; Мурабаха и Вадиа — скоро) -->
+    <div id="inv-types" class="hidden"></div>
+    <!-- Калькулятор инвестиции (ползунки): сумма и срок → «К выплате в конце срока от X до Y» -->
+    <div id="inv-calcbox">
+      <button class="ivt-back" id="ivt-back"></button>
+      <div class="ivc">
+        <div class="ivc-lab"><span id="ivc-amt-l">Сумма инвестиции</span><div class="ivc-seg" id="inv-curs"></div></div>
+        <div class="ivc-big"><input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="0"><span id="ivc-sign">сум</span></div>
+        <input type="range" class="ivr" id="ivc-amt" min="0" max="1000" step="1" value="500">
+        <div class="ivc-ticks"><span id="ivc-min"></span><span id="ivc-max"></span></div>
+      </div>
+      <div class="ivc">
+        <div class="ivc-lab"><span id="ivc-term-l">Срок</span><b id="ivc-end"></b></div>
+        <div class="ivc-big"><b id="ivc-term"></b><span id="ivc-term-w">месяцев</span></div>
+        <input type="range" class="ivr" id="inv-terms" min="0" max="3" step="1" value="1">
+        <div class="ivc-ticks" id="ivc-tticks"></div>
+      </div>
+      <div class="ivc-res" id="inv-calc"></div>
+      <div class="hint" style="font-size:12.5px;margin:0 4px 14px;line-height:1.45" id="ivc-note"></div>
+      <button class="btn btn-main ivc-go" style="width:100%" id="inv-send">Инвестировать</button>
+    </div>
+    <div id="inv-main">
       <div id="inv-me"></div>
-      <details class="inv-form" id="inv-form">
-        <summary class="btn btn-main" id="inv-open" style="display:block;text-align:center;margin-top:10px">➕ Инвестировать в товар</summary>
-        <div style="margin-top:12px">
-          <div class="quick hidden" id="inv-terms" style="margin:0 0 8px"></div>
-          <div class="quick hidden" id="inv-curs" style="margin:0 0 10px"></div>
-          <input id="inv-amount" inputmode="decimal" autocomplete="off" placeholder="Сумма">
-          <div class="inv-calc" id="inv-calc"></div>
-          <button class="btn btn-main" style="width:100%" id="inv-send">Подать заявку</button>
-          <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div>
-        </div>
-      </details>
+      <details class="iv-card"><summary class="hint" style="font-size:13px;cursor:pointer" id="inv-rules-t">ℹ️ Как это работает</summary>
+        <div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.45" id="inv-rules"></div></details>
     </div>
   </div>
 
@@ -4787,8 +5197,8 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
   <!-- ИНВЕСТИЦИИ (отдельная страница руководителя) -->
   <div id="view-invest-admin" class="hidden">
     <div class="page-title">💰 Инвестиции</div>
-    <div class="page-sub">Сотрудники и клиенты: кому можно, заявки, итоги продаж за месяц и выплаты</div>
-    <div class="card"><div id="inv-admin"></div></div>
+    <div class="page-sub">Портфель, инвесторы и выплаты</div>
+    <div id="inv-admin"></div>
   </div>
 
   <!-- ПАНЕЛЬ КЛИЕНТА -->
@@ -5042,7 +5452,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
 <div class="app-only app-out" style="text-align:center;padding:4px 0 130px"><button class="link" style="color:var(--hint);font-size:13px" onclick="appLogout()">🚪 Ilovadan chiqish / Выйти из приложения</button></div>
 <nav class="tabbar hidden" id="tabbar">
   <button data-tab="team"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 2.5 11h2.7v9h5.3v-6h3v6h5.3v-9h2.7z"/></svg>Главная</button>
-  <button data-tab="projects"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2h8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>Проекты</button>
+  <button data-tab="invest-admin" style="position:relative"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 2.5h6l-1.6 3h-2.8zM12 7c-4.4 0-8 4.6-8 8.6C4 19 6.7 21.5 12 21.5s8-2.5 8-5.9C20 11.6 16.4 7 12 7zm.8 11.4V19h-1.6v-.6c-1.2-.2-2.1-.9-2.2-2.1h1.6c.1.5.6.9 1.4.9.9 0 1.3-.4 1.3-.9 0-.6-.5-.8-1.6-1.1-1.5-.3-2.5-.8-2.5-2.1 0-1 .8-1.8 2-2v-.6h1.6v.6c1.1.2 1.9.9 2 2h-1.6c-.1-.5-.5-.8-1.2-.8-.8 0-1.1.4-1.1.8 0 .5.5.7 1.6 1 1.6.4 2.5.9 2.5 2.2 0 1.1-.9 1.9-2.2 2.1z"/></svg>Инвестиции<em id="tb-inv-badge" class="hidden" style="position:absolute;top:0;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#ef4444;color:#fff;font:700 11px/18px system-ui;font-style:normal"></em></button>
   <button data-tab="staff"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="8" r="3.5"/><circle cx="17" cy="9" r="2.8"/><path d="M2.5 19c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6zM15.5 19c0-1.9-.6-3.6-1.7-4.8 3.6-.6 7.7 1.2 7.7 4.8z"/></svg>Команда</button>
   <button data-tab="clients"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 3h10l4 6-9 12L3 9zm-1.2 6h12.4L15.7 5H8.3z"/></svg>Клиенты</button>
 </nav>
@@ -5130,6 +5540,7 @@ function radiBack() {
     const dk = document.querySelector(".dk-modal, .dk-drawer");
     if (dk) { dk.remove(); return true; }
     if (view === "shop") {
+      if (cliSearch && shopSub === "clients") { cliSearchOn(false); return true; }
       if (shopTab === "catalog" && catEdit) { catEdit = null; renderShop(); return true; }
       if (shopTab === "sell" && cart.step !== "amount" && !(cart.step === "details" && sellDeskOn())) { cart.step = cart.step === "details" ? "amount" : "details"; shopSell(); return true; }
       if (shopTab === "menu" && shopSub) { menuBack(); return true; }
@@ -5340,10 +5751,61 @@ function squareJpeg(file) {
 function toast(t) { const el = $("toast"); el.textContent = t; el.style.display = "block";
   clearTimeout(el._h); el._h = setTimeout(() => el.style.display = "none", 3000); }
 
+/* XUPING Bonus «👛 Hamyon» из нижнего меню: Telegram не даёт подпись (initData) — вход по номеру один раз (clientauth.py) */
+const WALLET_SVG = `<svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><defs>
+<linearGradient id="wg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe2a0"/><stop offset=".55" stop-color="#e3a94b"/><stop offset="1" stop-color="#9c6a1f"/></linearGradient>
+<linearGradient id="wg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#5b21b6"/></linearGradient></defs>
+<rect x="10" y="12" width="36" height="16" rx="4" transform="rotate(-12 28 20)" fill="url(#wg1)" opacity=".9"/>
+<rect x="6" y="20" width="52" height="36" rx="9" fill="url(#wg2)"/>
+<rect x="6" y="20" width="52" height="9" rx="4.5" fill="#fff" opacity=".12"/>
+<rect x="38" y="31" width="22" height="14" rx="7" fill="url(#wg1)"/><circle cx="45" cy="38" r="3" fill="#5b21b6"/></svg>`;
+const CLK = "xp_cl";
+const clTok = {get() { try { return localStorage.getItem(CLK) || ""; } catch (e) { return ""; } },
+  set(v) { try { localStorage.setItem(CLK, v); } catch (e) {} try { tg.CloudStorage && tg.CloudStorage.setItem(CLK, v); } catch (e) {} },
+  del() { try { localStorage.removeItem(CLK); } catch (e) {} try { tg.CloudStorage && tg.CloudStorage.removeItem(CLK); } catch (e) {} }};
+const tgInit = () => tg.initData || (clTok.get() ? "cl:" + clTok.get() : "");
+function clCloud() {  // токен из облака Telegram (если память телефона очистилась)
+  return new Promise(ok => { try { if (!tg.CloudStorage) return ok("");
+    const t = setTimeout(() => ok(""), 1500); tg.CloudStorage.getItem(CLK, (e, v) => { clearTimeout(t); ok(e ? "" : (v || "")); }); }
+    catch (e) { ok(""); } });
+}
+function clPhoneScreen(msg) {
+  hideSplash();
+  $("loading").classList.add("hidden");
+  let el = document.getElementById("clph"); if (!el) { el = document.createElement("div"); el.id = "clph"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="clph"><div class="clph-ic">${WALLET_SVG}</div>
+    <div class="clph-t">Telefon raqamingizni yuboring</div>
+    <div class="clph-s">Hamyon ochilishi uchun raqamingizni bir marta yuboring<br><span>Отправьте номер один раз — и кошелёк откроется</span></div>
+    ${msg ? `<div class="clph-e">${msg}</div>` : ""}
+    <button class="clph-b" id="clph-b">📲 Yuborish · Отправить</button><div class="clph-hand">👆</div></div>`;
+  $("clph-b").onclick = () => {
+    if (!tg.requestContact) return clPhoneScreen("Telegram'ni yangilang · Обновите Telegram");
+    tg.requestContact((shared, res) => {
+      if (!shared) return;
+      const resp = res && (res.response || "");
+      if (!resp) return clPhoneScreen("Telegram'ni yangilang yoki chapdagi «Hamyon» tugmasini bosing · Обновите Telegram или нажмите «Hamyon» слева");
+      fetch("/api/cl_login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({response: resp})})
+        .then(r => r.json()).then(j => {
+          if (j.ok) { clTok.set(j.token); el.remove(); $("loading").classList.remove("hidden"); load(true); setInterval(bgLoad, 30000); }
+          else if (j.why === "not_client") clDenied();
+          else clPhoneScreen("Qaytadan urinib ko'ring · Попробуйте ещё раз");
+        }).catch(() => clPhoneScreen("Internet yo'q · Нет интернета"));
+    });
+  };
+}
+
+function clDenied() {  // номера нет в RADI ERP — «только для клиентов XUPING», мини-приложение закрывается
+  hideSplash(); $("loading").classList.add("hidden");
+  let el = document.getElementById("clph"); if (!el) { el = document.createElement("div"); el.id = "clph"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="clph"><div class="clph-ic">🔒</div><div class="clph-t">Hamyon faqat XUPING mijozlari uchun</div>
+    <div class="clph-s">Bu raqam mijozlar bazamizda topilmadi<br><span>Только для клиентов XUPING — этот номер не найден в базе</span></div></div>`;
+  setTimeout(() => { try { tg.close(); } catch (e) {} }, 4000);
+}
+
 async function apiNet(path, body = {}, co = 0) {
   co = co || (() => { try { return shopCo; } catch (e) { return 0; } })();
   const r = await fetch(path, {method: "POST", headers: Object.assign({"Content-Type": "application/json"}, co ? {"X-Co": String(co)} : {}),
-    body: JSON.stringify(Object.assign({initData: tg.initData}, IS_APP ? {appToken: appToken.get()} : {}, body))});
+    body: JSON.stringify(Object.assign({initData: tgInit()}, IS_APP ? {appToken: appToken.get()} : {}, body))});
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Ошибка");
   return j;
@@ -5971,12 +6433,16 @@ function applyAppSections() {
     b.classList.toggle("app-hide", appHiddenSec(APP_SEC_OF[b.dataset.dgo || b.dataset.tab] || b.dataset.dgo || b.dataset.tab)));
   Object.entries(APP_SEC_BTN).forEach(([id, sec]) => { const el = $(id); if (el) el.classList.toggle("app-hide", appHiddenSec(sec)); });
 }
+const INV_ONLY = new URLSearchParams(location.search).get("inv") === "1";  // экран инвестиций из кабинета XUPING Bonus (ERP)
 function show(v, refresh = false) {
+  if (INV_ONLY && v === "client" && data && data.erp_trial) { location.replace("/erptest?bot=main" + location.hash); return; }  // «назад» — в кабинет
   if (window.KATALOG_ONLY && !["catalog", "catalog-item"].includes(v)) v = "catalog";  // /katalog — только каталог
   if (ERP_APP && v !== "shop") v = "shop";  // в приложении RADI ERP — только ERP
   if (RC_APP && v !== "msgr") v = "msgr";  // RADI Chat: только настройки RADI Chat
   if (appHiddenSec(APP_SEC_OF[v] || v)) { toast("Этот раздел открывается в Telegram-боте\nBu bo'lim Telegram-botda ochiladi"); return; }
   const same = refresh && v === view;  // обновление того же экрана после действия — без прокрутки наверх
+  if (v === "invest" && view !== "invest") invKind = null;
+  if (v === "invest-admin" && view !== "invest-admin") SUBPAGES["invest-admin"] = view === "shop" || !data.is_admin ? "shop" : "team";  // вход в «Инвестиции» — с выбора вида
   view = v;
   teamRender(v);
   ["me", "history", "team", "client", "invest", "invest-admin", "clients", "staff", "projects", "project", "posting", "earn", "earn-admin", "shop", "emp", "ccard", "crm", "crmchat", "msgr", "appsec", "receipts", "catalog", "catalog-admin", "catalog-item", "relay"].forEach(n => $("view-" + n).classList.toggle("hidden", n !== v));
@@ -5991,7 +6457,8 @@ function show(v, refresh = false) {
   if (v in SUBPAGES) tg.BackButton.show(); else tg.BackButton.hide();
   $("brand").classList.toggle("hidden", v === "client" || v === "crmchat" || !data || ERP_APP || RC_APP);
   document.body.classList.toggle("crm-open", v === "crmchat");
-  const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients"].includes(v);
+  const tabs = !!(data && data.is_admin) && ["team", "projects", "staff", "clients", "invest-admin"].includes(v)
+    && !(v === "invest-admin" && SUBPAGES["invest-admin"] === "shop");  // из ERP — без нижних кнопок кабинета
   $("tabbar").classList.toggle("hidden", !tabs);
   $("shop-nav").classList.toggle("hidden", v !== "shop");
   document.body.classList.toggle("erp-ui", v === "shop");  // стиль Apple — только в разделе ERP
@@ -6009,7 +6476,8 @@ function show(v, refresh = false) {
   applyAppSections();
   setTimeout(backTrap.sync, 0);
 }
-tg.BackButton.onClick(() => { if (!radiBack()) show(SUBPAGES[view] || "me"); });
+tg.BackButton.onClick(() => { if (view === "invest" && invKind) { $("ivt-back").click(); return; }  // калькулятор → виды инвестиций
+  if (!radiBack()) show(SUBPAGES[view] || "me"); });
 
 /* ---------- тексты кабинета сотрудника (uz / ru) ---------- */
 const SX = {
@@ -6888,45 +7356,301 @@ function invTiles(items) {
   return `<div class="inv-tiles">${items.map(([v, label, color]) =>
     `<div><b style="${color ? "color:" + color : ""}">${typeof v === "string" ? v : sumM(v).replace(/ · /g, "<br>")}</b><span>${label}</span></div>`).join("")}</div>`;
 }
-function invItem(r, admin) {
-  const sum = n => invSum(n, r.currency);
-  let sub = "", act = "", months = "";
-  if (r.status === "pending") {
-    sub = `<span>${IL("подана", "yuborilgan")} ${r.created} · ${IL("на " + r.months + " мес.", r.months + " oyga")}</span><span>${IL("ожидаемая прибыль", "kutilayotgan foyda")} ${sum(r.min_total)} – ${sum(r.max_total)}</span>`;
-    act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-ok="${r.id}">✅ Деньги получил</button>
-                   <button class="btn btn-soft btn-sm" data-inv-no="${r.id}">✕ Отклонить</button></div>`
-                : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-inv-cancel="${r.id}">${IL("Отменить заявку", "Arizani bekor qilish")}</button></div>`;
-  } else if (["active", "rating", "matured"].includes(r.status)) {
-    sub = `<span>${r.start} → ${r.end}</span><span style="color:var(--green)">${IL("прибыль", "foyda")} +${sum(r.accrued)}</span>`;
-    if (r.status === "active") sub += `<span style="width:100%">${IL("ещё", "yana")} ${daysWord(r.days_left)} · ${IL("ожидается в конце", "oxirida kutilmoqda")}: ${sum(r.amount + r.min_total)} – ${sum(r.amount + r.max_total)}</span>`;
-    else if (r.status === "rating") sub += `<span style="width:100%;color:var(--orange)">${IL("Срок закончился — ждём оценку последнего месяца", "Muddat tugadi — oxirgi oy bahosi kutilmoqda")}</span>`;
-    else sub += `<span style="width:100%;color:var(--green)">${IL("Срок закончился — к выплате", "Muddat tugadi — to'lovga")} <b>${sum(r.payout)}</b></span>`;
-    if (admin && r.status === "matured")
-      act = `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-paid="${r.id}">💸 Выплачено ${sum(r.payout)}</button></div>`;
-    if (r.early) {
-      sub += `<span style="width:100%;color:var(--orange)">${IL(`↩️ Заявка на досрочный выход: вернуть капитал ${sum(r.amount)}, доля прибыли +${sum(r.accrued)} не выплачивается`, `↩️ Muddatidan oldin chiqish arizasi: kapital ${sum(r.amount)} qaytariladi, foyda ulushi +${sum(r.accrued)} to'lanmaydi`)}</span>`;
-      if (r.early_info) sub += `<span style="width:100%;color:var(--text);line-height:1.5">👤 ${esc(r.early_info.name)}<br>📞 ${esc(r.early_info.phone)}<br>💳 ${esc(r.early_info.requisites)}</span>`;
-      act = admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-name="${esc(r.name)}">✅ Вернуть капитал ${sum(r.amount)}</button>
-                     <button class="btn btn-soft btn-sm" data-early-no="${r.id}">✕ Отклонить</button></div>`
-                  : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early-cancel="${r.id}">${IL("Передумал — оставить инвестицию", "Fikrimdan qaytdim — investitsiya qolsin")}</button></div>`;
-    } else if (!admin && r.status === "active") {
-      act = `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-accrued="${r.accrued}">${IL("↩️ Досрочный выход", "↩️ Muddatidan oldin chiqish")}</button></div>`;
-    }
-    if (r.months_list.length) months = `<details class="inv-months"><summary>${IL("Доля прибыли по месяцам", "Oylar bo'yicha foyda ulushi")}</summary><div class="mchips">${
-      r.months_list.map(m => `<span>${esc(invMonth(m.month, m.title).split(" ")[0].slice(0, 3))}${m.share < 100 ? IL(" (неполн.)", " (to'liq emas)") : ""} ${
-        m.level ? LVL()[m.level].emoji + " +" + sum(m.earned) : "⏳"}</span>`).join("")}</div></details>`;
-  } else if (r.status === "withdrawn") {
-    sub = `<span>${r.start} → ${r.end}</span><span>${IL("досрочный выход · возвращено", "muddatidan oldin · qaytarildi")} ${sum(r.payout)}${r.pay_method_title ? " · " + r.pay_method_title : ""}</span>`;
-  } else if (r.status === "paid") {
-    sub = `<span>${r.start} → ${r.end}</span><span>${IL("доля прибыли", "foyda ulushi")} ${sum(r.accrued)}</span>`;
-  } else {
-    sub = `<span>${r.created}</span>`;
+/* ===== RADI Invest v2: раскрывающиеся инвестиции, выплаты «💸 Оплатил» → «✅ Получил», портфель и прогноз ===== */
+let ivOpenId = null;
+const IV_COLORS = ["#7c3aed", "#2563eb", "#db2777", "#0891b2", "#ca8a04", "#16a34a"];
+const ivAvColor = s => IV_COLORS[[...String(s || "")].reduce((a, ch) => a + ch.charCodeAt(0), 0) % IV_COLORS.length];
+const ivAv = name => `<div class="iv-av" style="background:${ivAvColor(name)}">${esc((String(name || "?").trim()[0] || "?").toUpperCase())}</div>`;
+const ivKindTag = r => r.itype === "murabaha" ? `<span class="iv-tag mr">🤝 ${IL("Мурабаха", "Murobaha")}</span>` : `<span class="iv-tag mu">📈 ${IL("Мудараба", "Mudoraba")}</span>`;
+const ivWhoTag = k => k === "client" ? `<span class="iv-tag cl">клиент</span>` : `<span class="iv-tag st">сотрудник</span>`;
+const ivShort = (n, cur) => { const c = invCur(cur);
+  if (!c.cents && Math.abs(n) >= 1e6) return (Math.round(n / 1e5) / 10).toLocaleString("ru-RU") + IL(" млн сум", " mln so'm");
+  if (c.cents && Math.abs(n) >= 1e5) return "$" + Math.round(n / 1000).toLocaleString("ru-RU") + "k";
+  return invSum(n, cur); };
+const ivR = (n, cur) => invSum(Math.round(n), cur);  // крупные итоги — без копеек
+const ivRangeS = (a, b, cur) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.003) ? ivR((a + b) / 2, cur) : ivR(a, cur) + " – " + ivR(b, cur);
+const IV_LIVE = ["active", "rating", "matured"];
+const ivNm = n => String(n || "").replace(/ \(клиент[^)]*\)$/, "");  // «Dilnoza (клиент, +998…)» → «Dilnoza»
+/* строка графика выплат Мурабахи */
+function ivPayRow(r, x, admin, isNext) {
+  const s = n => invSum(n, r.currency);
+  let st;
+  if (x.st === "received") st = `<span class="iva-st ok">✅ ${IL("получено", "olindi")}</span>`;
+  else if (x.st === "paid") st = admin ? `<span class="iva-st wt">💸 ждём «получил»</span>`
+    : `<button class="iva-btn g" data-iv-rcv="${r.id}:${x.n}">✅ ${IL("Получил", "Oldim")}</button>`;
+  else if (admin && isNext && r.status !== "pending") st = `<button class="iva-btn" data-iv-pay="${r.id}:${x.n}" data-amt="${esc(s(x.amount))}" data-name="${esc(r.name || "")}">💸 Оплатил</button>`;
+  else st = x.st === "due" ? `<span class="iva-st late">⏰ ${IL("срок", "muddat")}</span>` : `<span class="iva-st fu">⏳ ${IL("впереди", "oldinda")}</span>`;
+  return `<div class="iva-pr${x.st === "paid" && !admin ? " hl" : ""}${x.hide ? " x" : ""}"><span class="d">${x.date}</span><span class="a">${s(x.amount)}</span>${st}</div>`;
+}
+/* кнопки действий: заявка, выплата Мудараба, досрочный выход */
+function ivActs(r, admin) {
+  const s = n => invSum(n, r.currency);
+  if (r.status === "pending") return admin
+    ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-ok="${r.id}">✅ Деньги получил</button><button class="btn btn-soft btn-sm" data-inv-no="${r.id}">✕ Отклонить</button></div>`
+    : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-inv-cancel="${r.id}">${IL("Отменить заявку", "Arizani bekor qilish")}</button></div>`;
+  if (r.early) {
+    const info = `<div class="hint" style="font-size:12.5px;margin-top:10px;line-height:1.5;color:var(--orange)">${IL(`↩️ Заявка на досрочный выход: вернуть капитал ${s(r.amount)}, доля прибыли +${s(r.accrued)} не выплачивается`, `↩️ Muddatidan oldin chiqish arizasi: kapital ${s(r.amount)} qaytariladi, foyda ulushi +${s(r.accrued)} to'lanmaydi`)}</div>`
+      + (r.early_info && admin ? `<div class="hint" style="font-size:12.5px;line-height:1.5;color:var(--text)">👤 ${esc(r.early_info.name)}<br>📞 ${esc(r.early_info.phone)}<br>💳 ${esc(r.early_info.requisites)}</div>` : "");
+    return info + (admin ? `<div class="inv-act"><button class="btn btn-main btn-sm" data-early-ok="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-name="${esc(r.name || "")}">✅ Вернуть капитал ${s(r.amount)}</button>
+        <button class="btn btn-soft btn-sm" data-early-no="${r.id}">✕ Отклонить</button></div>`
+      : `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early-cancel="${r.id}">${IL("Передумал — оставить инвестицию", "Fikrimdan qaytdim — investitsiya qolsin")}</button></div>`);
   }
-  const bar = ["active", "rating", "matured"].includes(r.status)
-    ? `<div class="bar mini-bar"><div style="width:${r.progress}%"></div></div>` : "";
-  return `<div class="inv"><div class="inv-top"><b>${admin ? (r.kind === "client" ? "👤 " : "") + esc(r.name) + " · " : ""}${sum(r.amount)} <span class="hint" style="font-size:13px;font-weight:500">· ${r.months} ${IL("мес.", "oy")}</span></b>
-    <span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span></div>
-    ${bar}<div class="inv-sub hint">${sub}</div>${months}${act}</div>`;
+  if (r.itype !== "murabaha" && admin && r.status === "matured")
+    return `<div class="inv-act"><button class="btn btn-main btn-sm" data-inv-paid="${r.id}">💸 Оплатил ${s(r.payout)}</button></div>`;
+  if (r.itype !== "murabaha" && r.status === "rating")
+    return `<div class="hint" style="font-size:12.5px;margin-top:10px;color:var(--orange)">${IL("Срок закончился — ждём оценку последнего месяца", "Muddat tugadi — oxirgi oy bahosi kutilmoqda")}</div>`;
+  if (r.itype !== "murabaha" && !admin && r.status === "active")
+    return `<div class="inv-act"><button class="btn btn-soft btn-sm" data-early="${r.id}" data-amount="${r.amount}" data-cur="${r.currency}" data-accrued="${r.accrued}">${IL("↩️ Досрочный выход", "↩️ Muddatidan oldin chiqish")}</button></div>`;
+  return "";
+}
+/* одна инвестиция: короткая строка, по нажатию плавно раскрывается (выплаты, доля прибыли, кнопки) */
+function ivAcc(r, admin, withName) {
+  const s = n => invSum(n, r.currency), mur = r.itype === "murabaha", live = IV_LIVE.includes(r.status), wait = (r.wait || []).length;
+  let sub;
+  if (r.status === "pending") sub = `<span>${IL("заявка от", "ariza")} ${r.created}</span><span>${r.months} ${IL("мес.", "oy")}</span>`;
+  else if (mur && (r.schedule || []).length) sub = `<span>${IL("выплачено", "to'landi")} ${r.due_count || 0} / ${r.months}</span><span>${r.next_pay
+    ? IL("след. ", "keyingi ") + r.next_pay.date.slice(0, 5) + " — " + s(r.next_pay.amount) : IL("всё выплачено", "hammasi to'landi")}</span>`;
+  else if (r.start) sub = `<span>${r.start} → ${r.end}</span><span style="color:var(--green)">+${s(r.accrued)}</span>`;
+  else sub = `<span>${r.created}</span>`;
+  const chip = r.early ? `<span class="chip pending">↩️</span>` : r.status !== "active" ? `<span class="chip ${r.status}">${INV_STATUS[r.status] || r.status}</span>` : "";
+  const wt = wait ? `<span class="iva-st wt">💸 ${admin ? "ждём «получил»" : IL("подтвердите", "tasdiqlang")}</span>` : "";
+  const top = withName
+    ? `<span class="who">${esc(ivNm(r.name))}</span><span class="am">${s(r.amount)}</span><span class="iva-cv">▾</span>`
+    : `${ivKindTag(r)}<span class="am">${s(r.amount)}</span><span class="iva-cv">▾</span>`;
+  const tags = chip || wt ? `<div class="iv-chips" style="margin:8px 0 0;gap:5px">${chip}${wt}</div>` : "";
+  const head = `<div class="iva-h" data-iva="${r.id}"><div class="iva-t">${top}</div>
+    ${tags}${live || r.status === "paid" ? `<div class="bar mini-bar"><div style="width:${r.status === "paid" ? 100 : r.progress}%"></div></div>` : ""}
+    <div class="iva-s">${withName ? `<span>${ivKindTag(r)} · ${r.months} ${IL("мес.", "oy")}</span>` : ""}${sub}</div></div>`;
+  let mini, rows = "";
+  if (mur) {
+    mini = [[s(r.total), IL("всего к выплате", "jami to'lov")], [s(r.received || 0), IL("получено", "olindi"), "var(--green)"],
+      [pctS(r.pct) + "%", IL("в месяц · ", "oyiga · ") + pctS(r.pct_total) + "%"]];
+    const sc = r.schedule || [], first = sc.findIndex(x => !x.past);
+    if (sc.length) {
+      const a = Math.max(0, (first < 0 ? sc.length : first) - 2), b = a + 5, many = sc.length > 6;
+      rows = `<div class="hint" style="font-size:12.5px;margin:10px 2px 2px">${IL("График выплат", "To'lov jadvali")}</div>`
+        + sc.map((x, i) => ivPayRow(r, Object.assign({}, x, {hide: many && (i < a || i >= b)}), admin, i === first)).join("")
+        + (many ? `<button class="iva-more" data-iv-more><span class="m1">${IL("все выплаты", "barcha to'lovlar")} · ${sc.length} ▾</span><span class="m2">${IL("свернуть", "yig'ish")} ▴</span></button>` : "");
+    }
+  } else {
+    mini = r.status === "pending"
+      ? [[s(r.min_total) + " – " + s(r.max_total), IL("ожидаемая прибыль", "kutilayotgan foyda"), "var(--green)"], [r.months + IL(" мес.", " oy"), IL("срок", "muddat")], [r.created, IL("подана", "yuborilgan")]]
+      : live ? [["+" + s(r.accrued), IL("доля прибыли", "foyda ulushi"), "var(--green)"], [ivRangeS(r.amount + r.min_total, r.amount + r.max_total, r.currency), IL("в конце срока", "muddat oxirida")],
+                [daysWord(r.days_left || 0), IL("осталось", "qoldi")]]
+      : [[s(r.payout), IL("выплачено", "to'landi")], ["+" + s(r.accrued), IL("доля прибыли", "foyda ulushi"), "var(--green)"], [r.months + IL(" мес.", " oy"), IL("срок", "muddat")]];
+    if ((r.months_list || []).length) rows += `<div class="hint" style="font-size:12.5px;margin:10px 2px 0">${IL("Доля прибыли по месяцам", "Oylar bo'yicha foyda ulushi")}</div><div class="mchips">${
+      r.months_list.map(m => `<span>${esc(invMonth(m.month, m.title).split(" ")[0].slice(0, 3))}${m.share < 100 ? "*" : ""} ${m.level ? LVL()[m.level].emoji + " +" + s(m.earned) : "⏳"}</span>`).join("")}</div>`;
+    if (r.final) rows += `<div class="iva-pr${!admin && !r.final.received_at ? " hl" : ""}" style="margin-top:8px"><span class="d">${r.final.paid_at}</span><span class="a">${s(r.payout)}</span>${
+      r.final.received_at ? `<span class="iva-st ok">✅ ${IL("получено", "olindi")}</span>` : admin ? `<span class="iva-st wt">💸 ждём «получил»</span>`
+      : `<button class="iva-btn g" data-iv-rcv="${r.id}:0">✅ ${IL("Получил", "Oldim")}</button>`}</div>`;
+  }
+  const body = `<div class="iva-b"><div><div class="iva-in"><div class="iva-mini">${mini.map(([v, l, c]) => `<div><b${c ? ` style="color:${c}"` : ""}>${v}</b><span>${l}</span></div>`).join("")}</div>
+    ${rows}${ivActs(r, admin)}</div></div></div>`;
+  return `<div class="iva${ivOpenId === r.id ? " op" : ""}">${head}${body}</div>`;
+}
+function invItem(r, admin) { return ivAcc(r, admin, admin); }
+document.addEventListener("click", e => {
+  const h = e.target.closest("[data-iva]");
+  if (h && !e.target.closest("button")) {
+    const el = h.parentElement, open = !el.classList.contains("op");
+    document.querySelectorAll(".iva.op").forEach(x => { if (x !== el) x.classList.remove("op"); });
+    el.classList.toggle("op", open); ivOpenId = open ? +h.dataset.iva : null;
+    if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+    return;
+  }
+  const more = e.target.closest("[data-iv-more]");
+  if (more) { more.closest(".iva").classList.toggle("all"); return; }
+  const after = () => { if (view === "shop" && typeof shopSub !== "undefined" && shopSub === "client") shopClient(); };
+  const p = e.target.closest("[data-iv-pay]");
+  if (p) { const [id, n] = p.dataset.ivPay.split(":").map(Number);
+    tg.showConfirm(`💸 Оплатили ${p.dataset.amt}${p.dataset.name ? " — " + p.dataset.name : ""}?\nИнвестору придёт сообщение с кнопкой «✅ Получил».`,
+      ok => ok && action("/api/invest_payout", {id, n}).then(after)); return; }
+  const g = e.target.closest("[data-iv-rcv]");
+  if (g) { const [id, n] = g.dataset.ivRcv.split(":").map(Number);
+    tg.showConfirm(IL("Подтвердить, что деньги получены?", "Pulni olganingizni tasdiqlaysizmi?"), ok => ok && action("/api/invest_received", {id, n})); }
+});
+
+/* ----- прогноз капитала: без и с реинвестицией каждой выплаты (Мурабаха — снова в рассрочку, Мудараба — снова в торговлю) ----- */
+let ivYears = 3, ivFcCur = null;
+function ivSim(rows, cur, H, reinvest, scen) {
+  const st = invSt(), cfg = data.invest_cfg, t = new Date();
+  const mdiff = ds => { const [d, mo, y] = ds.split(".").map(Number); let k = (y - t.getFullYear()) * 12 + (mo - 1 - t.getMonth()); if (d > t.getDate()) k += 1; return Math.max(1, k); };
+  const flows = {}, add = (k, cash, prin, src) => (flows[k] = flows[k] || []).push({cash, prin, src});
+  let prin = 0;
+  rows.filter(r => r.currency === cur && IV_LIVE.includes(r.status)).forEach(r => {
+    if (r.itype === "murabaha") (r.schedule || []).filter(x => !x.past).forEach(x => {
+      prin += r.amount / r.months; add(mdiff(x.date), x.amount, r.amount / r.months, {t: "mr", term: r.months, pct: r.pct}); });
+    else { prin += r.amount; add(mdiff(r.end), r.amount + (scen === "min" ? r.min_total : r.max_total), r.amount, {t: "mu", term: r.months}); }
+  });
+  const thr = invCur(cur).cents ? 1000 : 1000 * (+st.usd_rate || 12800);
+  let cash = 0, pool = 0, src = null; const out = [prin];
+  for (let k = 1; k <= H; k++) {
+    (flows[k] || []).forEach(f => { prin -= f.prin;
+      if (!reinvest) { cash += f.cash; return; }
+      if (f.src.t === "mu") { const P = f.cash, T = f.src.term, a = scen === "min" ? cfg.annual_min : cfg.annual_max; prin += P; add(k + T, P * (1 + a / 100 * T / 12), P, f.src); }
+      else { pool += f.cash; src = f.src; } });
+    if (reinvest && src && pool >= thr) { const P = pool, T = src.term, p = +st.murabaha_pct || src.pct; prin += P;
+      for (let i = 1; i <= T; i++) add(k + i, P * (1 + p * T / 100) / T, P / T, src); pool = 0; }
+    out.push(cash + pool + prin);
+  }
+  return out;
+}
+function ivForecast(m) {
+  const curs = [...new Set(m.items.filter(r => IV_LIVE.includes(r.status)).map(r => r.currency))];
+  if (!curs.length) return "";
+  if (!curs.includes(ivFcCur)) ivFcCur = curs.includes("USD") ? "USD" : curs[0];
+  const cur = ivFcCur, H = ivYears * 12, got = (m.received || {})[cur] || 0;
+  const sim = (re, sc) => ivSim(m.items, cur, H, re, sc).map(v => v + got);
+  const a0 = sim(false, "min"), a1 = sim(false, "max"), b0 = sim(true, "min"), b1 = sim(true, "max");
+  const A = a0.map((v, i) => (v + a1[i]) / 2), B = b0.map((v, i) => (v + b1[i]) / 2);
+  const W = 320, Hh = 140, lo = Math.min(...A) * 0.97, hi = Math.max(...B) * 1.02 || 1;
+  const pt = arr => arr.map((v, i) => `${(i * W / H).toFixed(1)},${(Hh - (v - lo) / (hi - lo) * Hh).toFixed(1)}`).join(" ");
+  const grid = Array.from({length: ivYears}, (_, y) => { const x = (y + 1) * W / ivYears;
+    return `<line x1="${x}" y1="0" x2="${x}" y2="${Hh}" stroke="currentColor" stroke-opacity=".12" stroke-dasharray="3 4"/><text x="${x - 3}" y="${Hh + 14}" fill="currentColor" fill-opacity=".55" font-size="10" text-anchor="end">${y + 1} ${IL(y ? "года" : "год", "yil")}</text>`; }).join("");
+  const svg = `<svg viewBox="0 0 ${W} ${Hh + 18}" width="100%" style="display:block;color:var(--text)"><defs><linearGradient id="ivg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a78bfa" stop-opacity=".45"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0"/></linearGradient></defs>
+    ${grid}<polygon points="${pt(B)} ${W},${Hh} 0,${Hh}" fill="url(#ivg)"/><polyline points="${pt(B)}" fill="none" stroke="#a78bfa" stroke-width="3" stroke-linejoin="round"/>
+    <polyline points="${pt(A)}" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="2" stroke-dasharray="5 4"/></svg>`;
+  const mu = m.items.some(r => r.currency === cur && IV_LIVE.includes(r.status) && r.itype !== "murabaha");
+  return `<div class="iv-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:16px">📈 ${IL("Прогноз", "Prognoz")}</b>
+      <div class="iv-yr">${[1, 2, 3].map(y => `<button data-iv-yr="${y}" class="${y === ivYears ? "on" : ""}">${y} ${IL(y > 1 ? "года" : "год", "yil")}</button>`).join("")}</div></div>
+    ${curs.length > 1 ? `<div class="iv-chips" style="margin:10px 0 0">${curs.map(k => `<button data-iv-fc="${k}" class="${k === cur ? "on" : ""}">${esc(invCur(k).sign)}</button>`).join("")}</div>` : ""}
+    <div class="iv-fl"><span><i style="background:#a78bfa"></i>${IL("с реинвестицией", "qayta investitsiya bilan")}</span><span><i style="background:var(--hint)"></i>${IL("без реинвестиции", "qayta investitsiyasiz")}</span></div>
+    ${svg}
+    <div class="iv-res"><div><b>${ivRangeS(a0[H], a1[H], cur)}</b><span>${IL("без реинвестиции", "qayta investitsiyasiz")}</span></div>
+      <div class="hi"><b>${ivRangeS(b0[H], b1[H], cur)}</b><span>${IL("с реинвестицией", "qayta investitsiya bilan")} · <span style="color:var(--green)">+${invSum(B[H] - A[H], cur)}</span></span></div></div>
+    <div class="hint" style="font-size:11.5px;margin-top:10px;line-height:1.45">${IL(
+      `Через ${ivYears} ${ivYears > 1 ? "года" : "год"}, если каждую выплату снова вкладывать на тех же условиях (Мурабаха — когда накопится ${invCur(cur).cents ? "1 000 $" : invSum(1000 * (+invSt().usd_rate || 12800), cur)}). ${mu ? "Доля прибыли Мудараба зависит от продаж — показан диапазон. " : ""}Ожидаемая прибыль, не гарантия.`,
+      `${ivYears} yildan keyin, har bir to'lovni shu shartlarda qayta investitsiya qilsangiz. ${mu ? "Mudoraba foyda ulushi savdoga bog'liq — oraliq ko'rsatilgan. " : ""}Kutilayotgan foyda, kafolat emas.`)}</div></div>`;
+}
+/* кабинет инвестора: капитал в конце сроков, выплаты к подтверждению, прогноз, мои инвестиции */
+let ivNew = false;
+function ivInvestorDash(m) {
+  const items = m.items.filter(r => r.status !== "rejected"), live = items.filter(r => IV_LIVE.includes(r.status));
+  const curs = [...new Set(live.map(r => r.currency))].sort((a, b) => (b === "USD") - (a === "USD"));
+  const by = (cur, f) => live.filter(r => r.currency === cur).reduce((a, r) => a + f(r), 0);
+  let hero = "";
+  if (curs.length) {
+    const endS = cur => ivRangeS(by(cur, r => r.amount + r.min_total), by(cur, r => r.amount + r.max_total), cur);
+    const prof = cur => { const a = by(cur, r => r.min_total), b = by(cur, r => r.max_total); return "+" + ivRangeS(a, b, cur); };
+    hero = `<div class="iv-hero"><div class="t">${IL("Капитал в конце сроков", "Muddat oxirida kapital")}</div><div class="v">${endS(curs[0])}</div>
+      ${curs.slice(1).map(k => `<div class="v2">+ ${endS(k)}</div>`).join("")}
+      <div class="iv-eq"><div><span>${IL("Вложено", "Kiritilgan")}</span><b>${curs.map(k => invSum(by(k, r => r.amount), k)).join("<br>")}</b></div>
+        <div><span>+ ${IL("ожидаемая прибыль", "kutilayotgan foyda")}</span><b style="color:#6ee7b7">${curs.map(prof).join("<br>")}</b></div>
+        <div><span>${IL("Уже получено", "Allaqachon olindi")}</span><b>${sumM(m.received || {})}</b></div></div></div>`;
+  }
+  const payH = items.filter(r => (r.wait || []).length).map(r => { const w = r.wait, tot = w.reduce((a, x) => a + x.amount, 0);
+    return `<div class="iv-pay"><div class="r1">💸 <span>${IL("Вам выплачено", "Sizga to'landi")}</span><b>${invSum(tot, r.currency)}</b></div>
+    <div class="hint" style="font-size:12px;margin-top:4px">${r.itype === "murabaha" ? IL("Мурабаха", "Murobaha") + ` №${r.id} · ` + (w.length > 1 ? IL(`выплаты ${w[0].n}–${w[w.length - 1].n} из ${r.months}`, `${w[0].n}–${w[w.length - 1].n}/${r.months} to'lovlar`) : `${w[0].n}/${r.months}`)
+      : IL("Инвестиция", "Investitsiya") + ` №${r.id}`}</div>
+    <button class="iva-btn g" data-iv-rcv="${r.id}:${w.length > 1 ? -1 : w[0].n}">✅ ${IL("Получил", "Oldim")}${w.length > 1 ? " · " + w.length : ""}</button></div>`; }).join("");
+  return hero + payH + ivForecast(m)
+    + (items.length ? `<div class="iv-h">${IL("Мои инвестиции", "Mening investitsiyalarim")} · ${items.length}</div>` + items.map(r => ivAcc(r, false, false)).join("") : "")
+    + `<button class="iv-new" id="iv-new">＋ ${IL("Новая инвестиция", "Yangi investitsiya")}</button>`;
+}
+
+/* ----- экран руководителя (вариант Б): Портфель · Инвесторы · Выплаты, ⚙️ — настройки и итог месяца ----- */
+let ivaTab = "port", ivaWho = "all", ivaKind = "all", ivaTodo = false, ivaSet = false;
+function ivGroups(rows) {
+  const g = {};
+  rows.forEach(r => { const k = r.user_id ? "u" + r.user_id : "e" + r.erp_client_id;
+    (g[k] = g[k] || {key: k, name: ivNm(r.name), kind: r.kind || "staff", items: []}).items.push(r); });
+  return Object.values(g);
+}
+function ivGroupCard(p, rate) {
+  const live = p.items.filter(r => IV_LIVE.includes(r.status) || r.status === "pending");
+  const tot = {}, prof = {};
+  live.forEach(r => { tot[r.currency] = (tot[r.currency] || 0) + r.amount;
+    prof[r.currency] = (prof[r.currency] || 0) + (r.itype === "murabaha" ? r.markup : r.accrued); });
+  const nx = live.map(r => r.next_pay && r.next_pay.date).filter(Boolean).sort((a, b) => a.split(".").reverse().join() < b.split(".").reverse().join() ? -1 : 1)[0];
+  return `<div class="iv-pc"><div class="iv-pc-top">${ivAv(p.name)}<div class="x"><div class="n">${esc(p.name || "")} ${ivWhoTag(p.kind)}</div>
+      <div class="s">${p.items.length} ${plural(p.items.length, "инвестиция", "инвестиции", "инвестиций")}${nx ? " · след. выплата " + nx.slice(0, 5) : ""}</div></div>
+      <div class="t">${Object.entries(tot).map(([k, v]) => ivShort(v, k)).join("<br>") || "—"}${Object.values(prof).some(v => v) ? `<div style="font-size:12px;color:var(--green);font-weight:700">+${Object.entries(prof).filter(([, v]) => v).map(([k, v]) => ivShort(v, k)).join(" · ")}</div>` : ""}</div></div>
+    ${p.items.map(r => ivAcc(r, true, false)).join("")}</div>`;
+}
+function ivRateBlock(o) {
+  let rate = "";
+  if (o.to_rate.length) rate = o.to_rate.map(t => `<div class="lvl-row"><b style="color:var(--orange)">⚠️ Оцените: ${esc(t.title.toLowerCase())}</b>${lvlButtons(t.month, t.title, null)}</div>`).join("");
+  else if (o.last_rated) rate = `<div class="lvl-row"><b>${esc(o.last_rated.title)}</b> <span class="hint" style="font-size:12.5px">· можно изменить</span>${lvlButtons(o.last_rated.month, o.last_rated.title, o.last_rated.level)}</div>`;
+  if (!o.current.level && !o.to_rate.some(t => t.month === o.current.month))
+    rate += `<div class="hint" style="font-size:12.5px;margin-top:6px">📅 ${esc(o.current.title)} можно будет оценить ${o.current.opens}</div>`;
+  return `<div class="inv-calc" style="margin-bottom:12px"><b style="color:var(--text)">📊 Итог месяца (Мудараба)</b>${rate}</div>`;
+}
+function renderInvestAdmin() {
+  const o = data.invest_admin, st = o.settings || {}, rate = +st.usd_rate || 12800;
+  const live = [...o.matured, ...o.active], all = [...o.pending, ...o.matured, ...o.active];
+  const due = o.mur_due || [], late = due.filter(x => x.late);
+  const todo = o.pending.length + o.matured.length + o.to_rate.length + o.early.length + o.access.length + late.length;
+  const usd = (v, k) => k === "USD" ? v : v / rate;
+  const seg = `<div style="display:flex;gap:8px;align-items:center"><div class="iv-seg" style="flex:1">${[["port", "Портфель"], ["people", "Инвесторы · " + ivGroups(all).length], ["pay", "Выплаты" + (due.length + o.matured.length ? " · " + (due.length + o.matured.length) : "")]]
+      .map(([k, t]) => `<button data-iva-tab="${k}" class="${ivaTab === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <button class="btn btn-soft" id="iva-gear" style="margin:0 0 12px;padding:10px 12px;${ivaSet ? "background:var(--accent);color:#fff" : ""}">⚙️</button></div>`;
+  let html = seg;
+  if (ivaSet) html += ivRateBlock(o) + invSettings(st) + invPeople(o.people || []);
+  if (ivaTab === "port") {
+    const segs = [["murabaha", "USD", "Мурабаха $", "#a78bfa"], ["murabaha", "UZS", "Мурабаха сум", "#c084fc"], ["mudaraba", "USD", "Мудараба $", "#fbbf24"], ["mudaraba", "UZS", "Мудараба сум", "#34d399"]]
+      .map(([t, k, l, c]) => ({l, c, k, v: live.filter(r => (r.itype || "mudaraba") === t && r.currency === k).reduce((a, r) => a + r.amount, 0)})).filter(x => x.v);
+    const totU = segs.reduce((a, x) => a + usd(x.v, x.k), 0);
+    let acc = 0; const grad = segs.map(x => { const a = acc; acc += usd(x.v, x.k) / totU * 100; return `${x.c} ${a}% ${acc}%`; }).join(",");
+    const byCur = {}; live.forEach(r => { byCur[r.currency] = (byCur[r.currency] || 0) + r.amount; });
+    const ppl = ivGroups(live), ncl = ppl.filter(p => p.kind === "client").length;
+    html += segs.length ? `<div class="iv-card iv-port"><div class="iv-donut" style="background:conic-gradient(${grad})"><div>${Object.entries(byCur).sort((a) => a[0] === "USD" ? -1 : 1)
+        .map(([k, v], i) => i ? `<span>+${ivShort(v, k)}</span>` : `<b>${ivShort(v, k)}</b>`).join("")}</div></div>
+      <div class="iv-lg">${segs.map(x => `<div><i style="background:${x.c}"></i>${x.l}<b>${ivShort(x.v, x.k)}</b></div>`).join("")}
+        <div class="hint" style="font-size:12px;margin-top:8px">👤 клиенты ${ncl} · 👔 сотрудники ${ppl.length - ncl}</div></div></div>`
+      : `<div class="iv-card empty">Работающих инвестиций пока нет. Откройте раздел людям: ⚙️ → «Кому можно инвестировать».</div>`;
+    if (todo) {
+      html += `<button class="iv-alert" id="iva-todo">⚡ <span>${todo} ${plural(todo, "дело ждёт", "дела ждут", "дел ждут")} вас</span><em>${ivaTodo ? "Скрыть" : "Открыть"}</em></button>`;
+      if (ivaTodo) html += (o.to_rate.length ? ivRateBlock(o) : "")
+        + (o.access.length ? `<div class="iv-h">🙋 Заявки на участие · ${o.access.length}</div>` + o.access.map(x => `<div class="iv-pc"><div class="iv-pc-top">${ivAv(x.name)}<div class="x"><div class="n">${esc(x.name)}</div>
+            <div class="s">подана ${x.created}${x.plan_amount ? " · планирует " + esc(x.plan_amount) : ""}</div></div></div>${x.note ? `<div class="hint" style="font-size:13px;margin-top:8px">💬 ${esc(x.note)}</div>` : ""}
+            <div class="inv-act"><button class="btn btn-main btn-sm" data-acc-ok="${x.user_id}">✅ Открыть доступ</button><button class="btn btn-soft btn-sm" data-acc-no="${x.user_id}">✕ Отклонить</button></div></div>`).join("") : "")
+        + (o.pending.length ? `<div class="iv-h">⏳ Ждут подтверждения денег · ${o.pending.length}</div>` + o.pending.map(r => ivAcc(r, true, true)).join("") : "")
+        + (late.length ? `<div class="iv-h">⏰ Просрочены выплаты · ${late.length}</div>` + ivDueRows(late, ivFirst(late)) : "")
+        + (o.matured.length ? `<div class="iv-h">🎉 Срок закончился — выплатить</div>` + o.matured.map(r => ivAcc(r, true, true)).join("") : "")
+        + (o.early.length ? `<div class="iv-h">↩️ Досрочный выход</div>` + o.early.map(r => ivAcc(r, true, true)).join("") : "");
+    }
+    const kd = (t, cls, ic, title) => { const rs = live.filter(r => (r.itype || "mudaraba") === t), tot = {};
+      rs.forEach(r => { tot[r.currency] = (tot[r.currency] || 0) + r.amount; });
+      const mon = t === "murabaha" ? due.reduce((a, x) => { a[x.currency] = (a[x.currency] || 0) + x.amount; return a; }, {}) : null;
+      return `<button class="iv-kd ${cls}" data-iva-kind="${t}"><div class="e">${ic}</div><b>${title}</b><div class="v">${Object.entries(tot).map(([k, v]) => ivShort(v, k)).join("<br>") || "—"}</div>
+        <span>${rs.length} ${plural(rs.length, "инвестиция", "инвестиции", "инвестиций")}${mon && Object.keys(mon).length ? " · к выплате " + Object.entries(mon).map(([k, v]) => ivShort(v, k)).join(", ") : t === "mudaraba" ? " · доля прибыли" : ""}</span></button>`; };
+    html += `<div class="iv-kinds">${kd("mudaraba", "mu", "📈", "Мудараба")}${kd("murabaha", "mr", "🤝", "Мурабаха")}</div>`;
+    const top = ivGroups(all).sort((a, b) => b.items.reduce((s, r) => s + usd(r.amount, r.currency), 0) - a.items.reduce((s, r) => s + usd(r.amount, r.currency), 0));
+    if (top.length) html += `<div class="iv-h">Инвесторы<button data-iva-tab="people">все ›</button></div>` + top.slice(0, 3).map(p => ivGroupCard(p, rate)).join("");
+  } else if (ivaTab === "people") {
+    const chips = (arr, cur, attr) => `<div class="iv-chips">${arr.map(([k, t]) => `<button ${attr}="${k}" class="${cur === k ? "on" : ""}">${t}</button>`).join("")}</div>`;
+    html += chips([["all", "Все"], ["client", "👤 Клиенты"], ["staff", "👔 Сотрудники"]], ivaWho, "data-iva-who")
+      + chips([["all", "Все виды"], ["mudaraba", "📈 Мудараба"], ["murabaha", "🤝 Мурабаха"]], ivaKind, "data-iva-kind");
+    const rows = all.filter(r => (ivaWho === "all" || (r.kind || "staff") === ivaWho) && (ivaKind === "all" || (r.itype || "mudaraba") === ivaKind));
+    const gs = ivGroups(rows).sort((a, b) => b.items.reduce((s, r) => s + usd(r.amount, r.currency), 0) - a.items.reduce((s, r) => s + usd(r.amount, r.currency), 0));
+    html += gs.map(p => ivGroupCard(p, rate)).join("") || `<div class="iv-card empty">Никого не нашли</div>`;
+    html += `<div class="iv-h">Кому можно инвестировать</div>` + invPeople(o.people || []);
+  } else {
+    html += `<div class="iv-h">💸 К оплате · Мурабаха</div>` + (due.length ? ivDueRows(due, ivFirst(due)) : `<div class="iv-card empty" style="padding:14px">В этом месяце выплат нет</div>`)
+      + (o.matured.length ? `<div class="iv-h">🎉 Мудараба: срок закончился</div>` + o.matured.map(r => ivAcc(r, true, true)).join("") : "")
+      + ((o.wait || []).length ? `<div class="iv-h">⏳ Ждём «✅ Получил» · ${o.wait.length}</div><div class="iv-card" style="padding:4px 14px">` + o.wait.map(x =>
+          `<div class="iva-pr"><span class="a" style="font-weight:600">${esc(ivNm(x.name))}<div class="hint" style="font-size:11.5px;font-weight:500">№${x.id}${x.n ? ` · ${x.n} из ${x.of}` : ""} · оплачено ${x.date || ""}</div></span><b>${invSum(x.amount, x.currency)}</b></div>`).join("") + `</div>` : "")
+      + (o.early.length ? `<div class="iv-h">↩️ Досрочный выход</div>` + o.early.map(r => ivAcc(r, true, true)).join("") : "")
+      + (o.paid.length ? `<div class="iv-h">✔️ Выплачены</div>` + o.paid.map(r => ivAcc(r, true, true)).join("") : "");
+  }
+  $("inv-admin").innerHTML = html;
+  $("inv-admin-badge").innerHTML = todo ? `<span class="f-badge">${todo}</span>` : "";
+  $("inv-admin-folder-sub").textContent = [o.to_rate.length ? "⚠️ оцените месяц" : "", o.access.length ? `на участие: ${o.access.length}` : "",
+    o.pending.length ? `заявок: ${o.pending.length}` : "", late.length ? `выплат просрочено: ${late.length}` : "", o.matured.length ? `к выплате: ${o.matured.length}` : "",
+    `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
+  $("tb-inv-badge").textContent = todo; $("tb-inv-badge").classList.toggle("hidden", !todo);
+  document.querySelectorAll("[data-iva-tab]").forEach(b => b.onclick = () => { ivaTab = b.dataset.ivaTab; renderInvestAdmin(); window.scrollTo(0, 0); });
+  document.querySelectorAll("[data-iva-who]").forEach(b => b.onclick = () => { ivaWho = b.dataset.ivaWho; renderInvestAdmin(); });
+  document.querySelectorAll("[data-iva-kind]").forEach(b => b.onclick = () => { ivaKind = b.dataset.ivaKind; ivaTab = "people"; renderInvestAdmin(); });
+  if ($("iva-todo")) $("iva-todo").onclick = () => { ivaTodo = !ivaTodo; renderInvestAdmin(); };
+  $("iva-gear").onclick = () => { ivaSet = !ivaSet; window.ivsOpen = ivaSet; renderInvestAdmin(); };
+  bindInvest(); bindInvPeople(); bindInvSettings();
+}
+const ivFirst = list => { const f = {}; list.forEach(x => { if (!f[x.id]) f[x.id] = x; }); return f; };
+function ivDueRows(list, first) {
+  return `<div class="iv-card" style="padding:4px 14px">` + list.map(x => `<div class="iva-pr"><span class="a" style="font-weight:600;white-space:normal">${esc(ivNm(x.name))}
+      <div class="hint" style="font-size:11.5px;font-weight:500">${x.date} · ${x.n} из ${x.of}${x.late ? ' · <span style="color:var(--red)">просрочено</span>' : ""}</div></span>
+      <b style="white-space:nowrap">${invSum(x.amount, x.currency)}</b>${first[x.id] === x ? `<button class="iva-btn" data-iv-pay="${x.id}:${x.n}" data-amt="${esc(invSum(x.amount, x.currency))}" data-name="${esc(x.name || "")}">💸 Оплатил</button>` : ""}</div>`).join("") + `</div>`;
 }
 function bindInvest() {
   document.querySelectorAll("[data-inv-ok]").forEach(b => b.onclick = () =>
@@ -7064,51 +7788,126 @@ function payForm(d) {
 }
 
 let invCurSel = null;  // валюта новой заявки (UZS / USD)
-let invTermSel = null;  // срок новой заявки: 6 / 12 / 24 мес.
-const invTerms = () => (data.invest_cfg.terms && data.invest_cfg.terms.length) ? data.invest_cfg.terms : [data.invest_cfg.term];
+let invTermSel = null;  // срок новой заявки: 6 / 12 / 18 / 24 мес.
+let invAmt = {};        // сумма в калькуляторе по валютам (не сбрасывается при автообновлении)
+const invTerms = () => isMur() ? (invSt().murabaha_terms || [6, 12, 24])
+  : (data.invest_cfg.terms && data.invest_cfg.terms.length) ? data.invest_cfg.terms : [data.invest_cfg.term];
 const invTermNow = () => invTerms().includes(invTermSel) ? invTermSel : (invTerms().includes(data.invest_cfg.term) ? data.invest_cfg.term : invTerms()[0]);
 const termsText = () => { const t = invTerms(); return t.length > 1 ? t.slice(0, -1).join(", ") + IL(" или ", " yoki ") + t[t.length - 1] : String(t[0]); };
+const monthsWord = n => invUz() ? "oy" : plural(n, "месяц", "месяца", "месяцев");
+const shortSum = (n, k) => { const c = invCur(k); const sg = invSum(0, k).replace(/^0 /, "");
+  if (c.cents) return Math.round(n).toLocaleString("ru-RU") + " " + sg;
+  return n >= 1e6 ? (n / 1e6).toLocaleString("ru-RU", {maximumFractionDigits: 1}) + IL(" млн", " mln") : (n / 1e3).toLocaleString("ru-RU") + IL(" тыс.", " ming"); };
+const ivPaint = el => { const p = (el.value - el.min) / (el.max - el.min) * 100; el.style.setProperty("--p", p + "%"); };
 function renderInvTerms() {
   const list = invTerms(); invTermSel = invTermNow();
-  $("inv-terms").classList.toggle("hidden", list.length < 2);
-  $("inv-terms").innerHTML = list.map(t => `<button data-it="${t}" class="${t === invTermSel ? "on" : ""}">📅 ${t} ${IL("мес.", "oy")}</button>`).join("");
-  document.querySelectorAll("#inv-terms [data-it]").forEach(b => b.onclick = () => {
-    invTermSel = +b.dataset.it; renderInvTerms(); renderInvCalc(); });
+  const el = $("inv-terms"), i = list.indexOf(invTermSel);
+  el.max = Math.max(1, list.length - 1); el.value = i; el.disabled = list.length < 2; ivPaint(el);
+  $("ivc-term").textContent = invTermSel; $("ivc-term-w").textContent = monthsWord(invTermSel);
+  $("ivc-tticks").innerHTML = list.map(t => t === invTermSel ? `<b>${t}</b>` : `<span>${t}</span>`).join("");
+  $("ivc-end").textContent = IL("до ", "") + addMonths(new Date(), invTermSel).toLocaleDateString("ru-RU") + IL("", " gacha");
 }
+$("inv-terms").oninput = () => { invTermSel = invTerms()[+$("inv-terms").value]; renderInvTerms(); renderInvCalc(); };
 const invCurNow = () => invCur(invCurSel).key;
-const invAmount = () => invCur(invCurSel).cents
-  ? (+$("inv-amount").value.replace(/[^\d.,]/g, "").replace(",", ".") || 0)
-  : (+($("inv-amount").value.replace(/\D/g, "")) || 0);
+const invAmount = () => invAmt[invCurNow()] || 0;
+/* ползунок суммы — по «логарифму»: мелкие суммы двигаются точно, крупные — быстро; шаг: сум — 100 000, $ — 10 */
+/* мин. и макс. суммы: Мудараба — по валюте; Мурабаха — ступени в $ (сумы — по курсу) */
+const murMax = k => { const c = invCur(k); return Math.max(c.max, c.cents ? 200000 : Math.round(200000 * (+invSt().usd_rate || 12800))); };
+const ivRange = k => { const c = invCur(k); return {min: c.min, max: isMur() ? murMax(k) : c.max}; };
+/* Мурабаха: наценка % в месяц — одна для всех (настройки) */
+const murPct = (a, k) => { const c = invCur(k); if (!a || a < c.min || a > murMax(k)) return null; return +invSt().murabaha_pct || 1.5; };
+const ivStep = k => invCur(k).cents ? 10 : 100000;
+const ivFromPos = (p, k) => { const c = Object.assign({}, invCur(k), ivRange(k)); const v = c.min * Math.pow(c.max / c.min, p / 1000); const st = ivStep(k);
+  return Math.min(c.max, Math.max(c.min, Math.round(v / st) * st)); };
+const ivToPos = (v, k) => { const c = Object.assign({}, invCur(k), ivRange(k)); if (!v) return 0; return Math.round(1000 * Math.log(Math.min(c.max, Math.max(c.min, v)) / c.min) / Math.log(c.max / c.min)); };
+const ivFmt = (v, k) => invCur(k).cents ? (Math.round(v * 100) / 100).toLocaleString("ru-RU", {maximumFractionDigits: 2}) : Math.round(v).toLocaleString("ru-RU");
 function renderInvCurs() {
   const list = data.invest_cfg.currencies || [];
   $("inv-curs").classList.toggle("hidden", list.length < 2);
   if (!list.some(c => c.key === invCurSel)) invCurSel = (list[0] || {}).key;
-  const uzT = {UZS: "So'm", USD: "Dollar"};
-  $("inv-curs").innerHTML = list.map(c => `<button data-ic="${c.key}" class="${c.key === invCurSel ? "on" : ""}">${esc(c.key === "UZS" ? IL("Сум", "So'm") : (invUz() ? (uzT[c.key] || c.title) : c.title) + " · " + invSum(0, c.key).replace(/^0 /, ""))}</button>`).join("");
-  $("inv-amount").placeholder = `${IL("Сумма", "Summa")}, ${invSum(0, invCurSel).replace(/^0 /, "")}`;
+  const k = invCurNow(), c = Object.assign({}, invCur(k), ivRange(k));
+  if (!invAmt[k]) invAmt[k] = c.cents ? Math.min(c.max, Math.max(c.min, 1000)) : Math.min(c.max, Math.max(c.min, 20000000));
+  $("inv-curs").innerHTML = list.map(x => `<button data-ic="${x.key}" class="${x.key === invCurSel ? "on" : ""}">${esc(invSum(0, x.key).replace(/^0 /, ""))}</button>`).join("");
   document.querySelectorAll("#inv-curs [data-ic]").forEach(b => b.onclick = () => {
-    if (invCurSel === b.dataset.ic) return;
-    invCurSel = b.dataset.ic; $("inv-amount").value = ""; renderInvCurs(); renderInvCalc(); });
+    if (invCurSel === b.dataset.ic) return; invCurSel = b.dataset.ic; renderInvCurs(); renderInvCalc(); });
+  $("ivc-sign").textContent = invSum(0, k).replace(/^0 /, "");
+  if (document.activeElement !== $("inv-amount")) $("inv-amount").value = ivFmt(invAmt[k], k);
+  ivSize();
+  const r = $("ivc-amt"); r.value = ivToPos(invAmt[k], k); ivPaint(r);
+  $("ivc-min").textContent = shortSum(c.min, k); $("ivc-max").textContent = shortSum(c.max, k);
 }
+function ivSize() {  // поле суммы — по ширине текста, «сум» сразу за цифрами
+  const el = $("inv-amount"), cv = ivSize.c || (ivSize.c = document.createElement("canvas").getContext("2d")), st = getComputedStyle(el);
+  cv.font = `${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
+  el.style.width = Math.ceil(cv.measureText(el.value || "0").width + 6) + "px"; }
+$("ivc-amt").oninput = () => { const k = invCurNow(); invAmt[k] = ivFromPos(+$("ivc-amt").value, k);
+  $("inv-amount").value = ivFmt(invAmt[k], k); ivSize(); ivPaint($("ivc-amt")); renderInvCalc(); };
 function addMonths(d, m) {
   const r = new Date(d.getFullYear(), d.getMonth() + m, 1);
   r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate()));
   return r;
 }
 function renderInvCalc() {
+  if (isMur()) return renderMurCalc();
   const cfg = data.invest_cfg, a = invAmount(), k = invCurNow(), cc = invCur(k), sum = n => invSum(n, k);
-  if (!a) { $("inv-calc").innerHTML = IL(`Сумма от ${sum(cc.min)} до ${sum(cc.max)}`, `Summa ${sum(cc.min)} dan ${sum(cc.max)} gacha`); return; }
   const term = invTermNow();
   const lo = a * cfg.annual_min / 100 * term / 12, hi = a * cfg.annual_max / 100 * term / 12;
-  const end = addMonths(new Date(), term).toLocaleDateString("ru-RU");
-  $("inv-calc").innerHTML = IL(`Ожидаемая доля прибыли за ${term} мес.: <b>+${sum(lo)} – ${sum(hi)}</b><br>
-    Ожидается к выплате: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · примерно ${end}<br>
-    <span class="hint" style="font-size:12.5px">Прибыль зависит от продаж и не гарантируется</span>`,
-    `${term} oyda kutilayotgan foyda ulushi: <b>+${sum(lo)} – ${sum(hi)}</b><br>
-    To'lovga kutilmoqda: <b>${sum(a + lo)} – ${sum(a + hi)}</b> · taxminan ${end}<br>
-    <span class="hint" style="font-size:12.5px">Foyda savdoga bog'liq va kafolatlanmaydi</span>`) +
-    (a < cc.min ? `<br><span style="color:var(--orange)">${IL("Мин. сумма", "Eng kam summa")} — ${sum(cc.min)}</span>` : "") +
-    (a > cc.max ? `<br><span style="color:var(--orange)">${IL("Макс. сумма", "Eng ko'p summa")} — ${sum(cc.max)}</span>` : "");
+  const capW = a ? Math.round(a / (a + hi) * 100) : 100;
+  $("inv-calc").innerHTML = `<div class="t">${IL("К выплате в конце срока", "Muddat oxirida to'lovga")}</div>
+    <div class="v">${sum(a + lo)} –<br>${sum(a + hi)}</div>
+    <div class="sp"><i style="width:${capW}%"></i><em style="width:${100 - capW}%"></em></div>
+    <div class="lg"><span>${IL("Капитал", "Kapital")} ${ivFmt(a, k)}</span><span>${IL("Доля прибыли", "Foyda ulushi")} +${shortSum(lo, k)} – ${shortSum(hi, k)}</span></div>`
+    + (a < cc.min ? `<div class="w">${IL("Мин. сумма", "Eng kam summa")} — ${sum(cc.min)}</div>` : "")
+    + (a > cc.max ? `<div class="w">${IL("Макс. сумма", "Eng ko'p summa")} — ${sum(cc.max)}</div>` : "");
+  $("ivc-note").textContent = IL("Не вклад и не проценты: капитал работает в товаре, доля прибыли зависит от продаж каждого месяца и не гарантируется.",
+    "Omonat ham, foiz ham emas: kapital tovarda ishlaydi, foyda ulushi har oyning savdosiga bog'liq va kafolatlanmaydi.");
+}
+/* вид инвестиции: null — первый экран (выбор вида), "mudaraba" — калькулятор */
+let invKind = null;
+const INV_KINDS = [
+  {k: "mudaraba", ic: "📈", ru: "Инвестиция в торговлю", uz: "Savdoga investitsiya", t: "Мудараба", tu: "Mudoraba",
+   sru: "Капитал работает в товаре, вы получаете долю прибыли от продаж. Срок 6–24 месяца.",
+   suz: "Kapital tovarda ishlaydi, siz savdo foydasidan ulush olasiz. Muddat 6–24 oy."},
+  {k: "murabaha", ic: "🤝", ru: "Рассрочка по исламу", uz: "Islomiy muddatli to'lov", t: "Мурабаха", tu: "Murobaha",
+   sru: "Наценка известна заранее, выплаты ровными частями каждый месяц. Сроки — 6, 12 или 24 месяца.",
+   suz: "Ustama oldindan ma'lum, to'lovlar har oy teng qismlarda. Muddat — 6, 12 yoki 24 oy."},
+  {k: "wadiah", ic: "🔐", ru: "Депозит (хранение)", uz: "Depozit (omonat saqlash)", t: "Вадиа", tu: "Vadia", soon: true,
+   sru: "Деньги хранятся у компании и возвращаются по первому требованию.",
+   suz: "Pul kompaniyada saqlanadi va birinchi talab bilan qaytariladi."},
+];
+const invSt = () => (data.invest_cfg && data.invest_cfg.settings) || {types: {}};
+const invKindOn = k => invSt().types[k] !== false;
+const isMur = () => invKind === "murabaha";
+function renderInvTypes() {
+  const back = ivNew && (data.invest.items || []).length ? `<button class="ivt-back" id="ivt-mine">‹ ${IL("Мои инвестиции", "Mening investitsiyalarim")}</button>` : "";
+  $("inv-types").innerHTML = back + INV_KINDS.filter(x => invKindOn(x.k) && (x.k !== "murabaha" || data.invest.mur_ok)).map(x => `<div class="ivt${x.soon ? " soon" : ""}" data-ik="${x.k}"><div class="ic">${x.ic}</div>
+      <div class="ivt-tx"><b>${IL(x.ru, x.uz)}</b><i>${IL(x.t, x.tu)}</i><span>${IL(x.sru, x.suz)}</span></div>
+      ${x.soon ? `<div class="sn">${IL("Скоро", "Tez orada")}</div>` : `<div class="ar">›</div>`}</div>`).join("");
+  document.querySelectorAll("#inv-types [data-ik]").forEach(b => b.onclick = () => {
+    const x = INV_KINDS.find(z => z.k === b.dataset.ik);
+    if (x.soon) { toast(IL(`${x.ic} «${x.ru}» скоро откроется ⏳`, `${x.ic} «${x.uz}» tez orada ochiladi ⏳`)); return; }
+    invKind = x.k; invAmt = {}; invTermSel = null; renderInvestMe(); window.scrollTo(0, 0); });
+  if ($("ivt-mine")) $("ivt-mine").onclick = () => { ivNew = false; renderInvestMe(); window.scrollTo(0, 0); };
+}
+$("ivt-back").onclick = () => { invKind = null; renderInvestMe(); window.scrollTo(0, 0); };
+const pctS = x => String(x).replace(".", ",");
+function renderMurCalc() {
+  const a = invAmount(), k = invCurNow(), cc = invCur(k), sum = n => invSum(n, k), term = invTermNow(), rg = ivRange(k);
+  const p = murPct(a, k), R = x => cc.cents ? Math.round(x * 100) / 100 : Math.round(x);
+  if (p === null) {
+    $("inv-calc").innerHTML = `<div class="t">${IL("Ежемесячная выплата", "Har oylik to'lov")}</div><div class="v">—</div>
+      <div class="w">${IL("Сумма", "Summa")} — ${IL("от", "")} ${sum(rg.min)} ${IL("до", "dan")} ${sum(rg.max)}${IL("", " gacha")}</div>`;
+  } else {
+    const markup = R(a * p * term / 100), total = R(a + markup), monthly = R(total / term), capW = Math.round(a / total * 100);
+    $("inv-calc").innerHTML = `<div class="t">${IL("Ежемесячная выплата", "Har oylik to'lov")}</div>
+      <div class="v">${sum(monthly)}<span style="font-size:15px;font-weight:600;opacity:.85"> × ${term}</span></div>
+      <div class="sp"><i style="width:${capW}%"></i><em style="width:${100 - capW}%"></em></div>
+      <div class="lg"><span>${IL("Капитал", "Kapital")} ${ivFmt(a, k)}</span><span>${IL("Наценка", "Ustama")} +${ivFmt(markup, k)}</span></div>
+      <div class="ivm"><div><i>${IL("Всего к выплате", "Jami to'lovga")}</i><b>${sum(total)}</b></div>
+        <div><i>${IL("Наценка", "Ustama")}</i><b>${pctS(p)}% ${IL("в мес.", "oyiga")} · ${pctS(Math.round(p * term * 100) / 100)}%</b></div></div>`;
+  }
+  $("ivc-note").textContent = IL("Мурабаха: наценка известна заранее и не меняется. Выплаты — ровными частями каждый месяц.",
+    "Murobaha: ustama oldindan ma'lum va o'zgarmaydi. To'lovlar — har oy teng qismlarda.");
 }
 function setFolderSub(html) { $("inv-folder-sub").innerHTML = html; $("inv-folder-sub-own").innerHTML = html; }
 function renderInvestMe() {
@@ -7116,6 +7915,15 @@ function renderInvestMe() {
   const has = m.access === "approved";
   $("inv-access").classList.toggle("hidden", has);
   $("inv-main").classList.toggle("hidden", !has);
+  const hasItems = (m.items || []).length > 0;
+  if (!hasItems) ivNew = false;
+  const showTypes = has && !invKind && (ivNew || !hasItems);
+  $("inv-types").classList.toggle("hidden", !showTypes);
+  $("inv-calcbox").classList.toggle("hidden", !has || !["mudaraba", "murabaha"].includes(invKind));
+  if (has && invKind) { renderInvTerms(); renderInvCurs(); renderInvCalc(); }
+  $("inv-main").classList.toggle("hidden", !has || !!invKind || ivNew);
+  if (has && !invKind) renderInvTypes();
+  $("ivt-back").textContent = IL("‹ Виды инвестиций", "‹ Investitsiya turlari");
   if (!has) {
     $("inv-access-body").innerHTML = `<div class="hint" style="font-size:13.5px;line-height:1.5;margin-bottom:12px">
       Инвестиции в товар компании открываются по заявке. Ваш капитал работает в товаре, а вы получаете долю прибыли от продаж
@@ -7129,14 +7937,13 @@ function renderInvestMe() {
   }
   const live = m.items.filter(r => ["active", "rating", "matured"].includes(r.status));
   const hist = cfg.history.slice(0, 6);
-  $("inv-me").innerHTML = (live.length ? invTiles([[m.invested, IL("вложено", "kiritilgan")], ["+" + sumM(m.accrued).replace(/ · /g, "<br>+"), IL("доля прибыли", "foyda ulushi"), "var(--green)"],
-      [m.payout, IL("капитал + прибыль", "kapital + foyda")]]) : "")
-    + (m.items.length ? m.items.slice(0, 10).map(r => invItem(r, false)).join("")
-       : `<div class="empty">${IL(`Инвестируйте в товар компании на ${termsText()} мес. и получайте долю прибыли от продаж 📈`,
-           `Kompaniya tovariga ${termsText()} oyga investitsiya qiling va savdo foydasidan ulush oling 📈`)}</div>`)
-    + (hist.length ? `<div class="inv-h">${IL("Как прошли месяцы", "Oylar qanday o'tdi")}</div><div class="mchips">${hist.map(h =>
-        `<span>${esc(invMonth(h.month, h.title))} ${lvlTag(h.level)}</span>`).join("")}</div>` : "")
-    + (Object.values(m.earned || {}).some(v => v) ? `<div class="hint" style="font-size:13px;margin-top:8px">${IL("Всего получено прибыли", "Jami olingan foyda")}: <b style="color:var(--green)">${sumM(m.earned)}</b></div>` : "");
+  $("inv-me").innerHTML = (hasItems ? ivInvestorDash(m) : "")
+    + (hist.length && m.items.some(r => r.itype !== "murabaha") ? `<div class="iv-card"><div class="hint" style="font-size:13px">${IL("Как прошли месяцы (Мудараба)", "Oylar qanday o'tdi (Mudoraba)")}</div><div class="mchips">${hist.map(h =>
+        `<span>${esc(invMonth(h.month, h.title))} ${lvlTag(h.level)}</span>`).join("")}</div></div>` : "");
+  $("inv-rules-t").textContent = IL("ℹ️ Как это работает", "ℹ️ Qanday ishlaydi");
+  if ($("iv-new")) $("iv-new").onclick = () => { ivNew = true; invKind = null; renderInvestMe(); window.scrollTo(0, 0); };
+  document.querySelectorAll("[data-iv-yr]").forEach(b => b.onclick = () => { ivYears = +b.dataset.ivYr; renderInvestMe(); });
+  document.querySelectorAll("[data-iv-fc]").forEach(b => b.onclick = () => { ivFcCur = b.dataset.ivFc; renderInvestMe(); });
   const lv = cfg.levels.map(l => lvlTag(l.key)).join(", ");
   $("inv-rules").innerHTML = IL(`Это не вклад и не проценты: ваш капитал работает в товаре компании, а вы получаете долю прибыли от продаж. ` +
     `Каждый месяц руководитель подводит итог продаж — ${lv} месяц — от него зависит ваша доля прибыли.<br>` +
@@ -7150,26 +7957,32 @@ function renderInvestMe() {
   setFolderSub(live.length
     ? `${IL("Вложено", "Kiritilgan")} ${sumM(m.invested)} · <span style="color:var(--green)">+${sumM(m.accrued)}</span>${ready ? IL(" · 🎉 к выплате", " · 🎉 to'lovga tayyor") : ""}`
     : pend ? IL("⏳ Заявка ждёт руководителя", "⏳ Ariza rahbarda ko'rib chiqilmoqda") : IL("Инвестиции в товар · доля прибыли от продаж", "Tovarga investitsiya · savdo foydasidan ulush"));
-  $("inv-page-sub").textContent = IL(`Инвестиция в товар на ${termsText()} мес. · доля прибыли зависит от итогов продаж каждого месяца`,
+  if (isMur()) $("inv-page-sub").textContent = IL("Рассрочка (Мурабаха) · наценка известна заранее, выплаты каждый месяц", "Murobaha · ustama oldindan ma'lum, to'lovlar har oy");
+  else if (invKind === null) $("inv-page-sub").textContent = hasItems && !ivNew ? IL("Капитал, выплаты и прогноз", "Kapital, to'lovlar va prognoz") : IL("Выберите вид инвестиции", "Investitsiya turini tanlang");
+  else $("inv-page-sub").textContent = IL(`Инвестиция в товар на ${termsText()} мес. · доля прибыли зависит от итогов продаж каждого месяца`,
     `Tovarga ${termsText()} oyga investitsiya · foyda ulushi har oyning savdo natijasiga bog'liq`);
   $("inv-title").textContent = IL("💰 Мои инвестиции", "💰 Mening investitsiyalarim");
-  $("inv-open").textContent = IL("➕ Инвестировать в товар", "➕ Tovarga investitsiya qilish");
-  $("inv-send").textContent = IL("Подать заявку", "Ariza yuborish");
+  $("ivc-amt-l").textContent = IL("Сумма инвестиции", "Investitsiya summasi");
+  $("ivc-term-l").textContent = IL("Срок", "Muddat");
+  $("inv-send").textContent = IL("Инвестировать", "Investitsiya qilish");
   renderInvTerms();
   renderInvCurs();
   renderInvCalc();
   bindInvest();
   if (data.is_client) $("cl-invest-s").innerHTML = $("inv-folder-sub").innerHTML;
 }
-$("inv-amount").oninput = () => {
-  if (invCur(invCurSel).cents) {  // доллар: можно с центами — 150,50
+$("inv-amount").oninput = () => {  // сумму можно и вписать: ползунок встаёт сам
+  const k = invCurNow();
+  if (invCur(k).cents) {  // доллар: можно с центами — 150,50
     let v = $("inv-amount").value.replace(/[^\d.,]/g, "").replace(".", ",");
     const [i, f] = v.split(","); const n = +(i || "").replace(/\D/g, "");
     $("inv-amount").value = (i ? n.toLocaleString("ru-RU") : "") + (f !== undefined ? "," + f.replace(/\D/g, "").slice(0, 2) : "");
+    invAmt[k] = +$("inv-amount").value.replace(/[^\d,]/g, "").replace(",", ".") || 0;
   } else {
-    const a = invAmount();
-    $("inv-amount").value = a ? a.toLocaleString("ru-RU") : "";
+    invAmt[k] = +$("inv-amount").value.replace(/\D/g, "") || 0;
+    $("inv-amount").value = invAmt[k] ? invAmt[k].toLocaleString("ru-RU") : "";
   }
+  ivSize(); const r = $("ivc-amt"); r.value = ivToPos(invAmt[k], k); ivPaint(r);
   renderInvCalc();
 };
 $("ia-plan").oninput = () => { const a = +$("ia-plan").value.replace(/\D/g, "") || 0; $("ia-plan").value = a ? a.toLocaleString("ru-RU") : ""; };
@@ -7182,59 +7995,46 @@ $("ia-send").onclick = () => {
 $("inv-send").onclick = () => {
   const a = invAmount(), cur = invCurNow(), term = invTermNow();
   if (!a) return toast(IL("Введите сумму", "Summani yozing"));
-  tg.showConfirm(IL(`Инвестировать ${sum(a, cur)} в товар на ${term} мес.?`, `${sum(a, cur)} ni ${term} oyga tovarga investitsiya qilasizmi?`), ok => ok &&
-    action("/api/invest_request", {amount: String(a), currency: cur, months: invTermNow()}).then(() => {
-      if (data.invest.items.some(r => r.status === "pending")) { $("inv-amount").value = ""; $("inv-form").open = false; }
+  if (isMur() && murPct(a, cur) === null) return toast(IL("Сумма вне допустимых ступеней", "Summa ruxsat etilgan oraliqdan tashqarida"));
+  const q = isMur() ? IL(`Рассрочка (Мурабаха): ${sum(a, cur)} на ${term} мес.?`, `Murobaha: ${sum(a, cur)} — ${term} oyga?`)
+    : IL(`Инвестировать ${sum(a, cur)} в товар на ${term} мес.?`, `${sum(a, cur)} ni ${term} oyga tovarga investitsiya qilasizmi?`);
+  tg.showConfirm(q, ok => ok &&
+    action("/api/invest_request", {amount: String(a), currency: cur, months: invTermNow(), itype: invKind}).then(() => {
+      if (data.invest.items.some(r => r.status === "pending")) { invKind = null; ivNew = false; renderInvestMe(); }
+      if (data.invest.items.some(r => r.status === "pending")) $("inv-main").scrollIntoView({behavior: "smooth", block: "start"});
     }));
 };
 function lvlButtons(month, title, current) {
   return `<div class="lvl-btns">${data.invest_cfg.levels.map(l => `<button class="${l.key === current ? "on" : ""}"
     data-lvl="${month}|${l.key}" data-title="${esc(title)}">${l.emoji} ${esc(l.title)}<span>месяц</span></button>`).join("")}</div>`;
 }
-function renderInvestAdmin() {
-  const o = data.invest_admin;
-  const block = (title, rows) => rows.length ? `<div class="inv-h">${title}</div>` + rows.map(r => invItem(r, true)).join("") : "";
-  const any = o.pending.length + o.matured.length + o.active.length + o.paid.length + o.access.length;
-  let rate = "";
-  if (o.to_rate.length) {
-    rate = o.to_rate.map(t => `<div class="lvl-row"><b style="color:var(--orange)">⚠️ Оцените: ${esc(t.title.toLowerCase())}</b>
-      ${lvlButtons(t.month, t.title, null)}</div>`).join("");
-  } else if (o.last_rated) {
-    rate = `<div class="lvl-row"><b>${esc(o.last_rated.title)}</b> <span class="hint" style="font-size:12.5px">· можно изменить</span>
-      ${lvlButtons(o.last_rated.month, o.last_rated.title, o.last_rated.level)}</div>`;
-  }
-  if (!o.current.level && !o.to_rate.some(t => t.month === o.current.month))
-    rate += `<div class="hint" style="font-size:12.5px;margin-top:6px">📅 ${esc(o.current.title)} можно будет оценить ${o.current.opens}</div>`;
-  $("inv-admin").innerHTML = `<div class="inv-calc" style="margin-bottom:12px"><b style="color:var(--text)">📊 Итог месяца</b>${rate}</div>`
-    + invTiles([[o.invested, "вложено"], ["+" + sumM(o.accrued).replace(/ · /g, "<br>+"), "доля прибыли", "var(--green)"],
-      [Object.keys(o.obligations_min).length ? Object.keys(o.obligations_min).map(k =>
-        `${invSum(o.obligations_min[k], k)} –<br>${invSum(o.obligations_max[k], k)}`).join("<br>") : sum(0), "ожидается к выплате", "var(--orange)"]])
-    + invPeople(o.people || [])
-    + (o.access.length ? `<div class="inv-h">🙋 Заявки на участие (${o.access.length})</div>` + o.access.map(x => `
-      <div class="inv"><div class="inv-top"><b>${esc(x.name)}</b><span class="chip pending">⏳ ждёт</span></div>
-        <div class="inv-sub hint"><span>подана ${x.created}</span>${x.plan_amount ? `<span>планирует: ${esc(x.plan_amount)}</span>` : ""}
-          ${x.note ? `<span style="width:100%;color:var(--text)">💬 ${esc(x.note)}</span>` : ""}</div>
-        <div class="inv-act"><button class="btn btn-main btn-sm" data-acc-ok="${x.user_id}">✅ Открыть доступ</button>
-          <button class="btn btn-soft btn-sm" data-acc-no="${x.user_id}">✕ Отклонить</button></div></div>`).join("") : "")
-    + block(`⏳ Ждут подтверждения (${o.pending.length})`, o.pending)
-    + block(`↩️ Досрочный выход (${o.early.length})`, o.early)
-    + block(`🎉 Пора выплатить — ${sumM(o.to_pay_now)}`, o.matured)
-    + block(`📈 Работают (${o.active.filter(r => !r.early).length})`, o.active.filter(r => !r.early))
-    + block("✔️ Выплачены", o.paid)
-    + (any ? "" : `<div class="empty">Инвестиций пока нет</div>`);
-  const todo = o.pending.length + o.matured.length + o.to_rate.length + o.early.length + o.access.length;
-  $("inv-admin-badge").innerHTML = todo ? `<span class="f-badge">${todo}</span>` : "";
-  $("inv-admin-folder-sub").textContent = [
-    o.to_rate.length ? "⚠️ оцените месяц" : "",
-    o.access.length ? `на участие: ${o.access.length}` : "",
-    o.pending.length ? `заявок: ${o.pending.length}` : "",
-    o.early.length ? `досрочно: ${o.early.length}` : "",
-    o.matured.length ? `к выплате: ${o.matured.length}` : "",
-    `вложено ${sumM(o.invested)}`].filter(Boolean).join(" · ");
-  bindInvest();
-  bindInvPeople();
+/* ⚙️ Виды инвестиций (вкл / выкл), курс $, ступени и сроки Мурабахи */
+function invSettings(st) {
+  if (!st) return "";
+  const kinds = [["mudaraba", "📈 Инвестиция в торговлю (Мудараба)"], ["murabaha", "🤝 Рассрочка (Мурабаха)"], ["wadiah", "🔐 Депозит (Вадиа) · скоро"]];
+  return `<details class="inv-calc ivs" id="ivs" style="margin-bottom:12px"${window.ivsOpen ? " open" : ""}><summary><b style="color:var(--text)">⚙️ Виды инвестиций и настройки</b></summary>
+    <div class="ivs-h">Виды — видны сотрудникам и клиентам</div>
+    ${kinds.map(([k, t]) => `<label class="ivs-row"><span>${t}</span><input type="checkbox" data-ivs-k="${k}"${st.types[k] !== false ? " checked" : ""}></label>`).join("")}
+    <div class="ivs-h">Мурабаха: наценка в месяц, % (всем одна)</div>
+    <input id="ivs-pct" inputmode="decimal" value="${String(st.murabaha_pct || 1.5).replace(".", ",")}">
+    <div class="ivs-h">Сроки рассрочки, мес.</div>
+    <input id="ivs-terms" value="${(st.murabaha_terms || []).join(", ")}" placeholder="6, 12, 24">
+    <div class="ivs-h">Курс доллара (для сумов)</div>
+    <input id="ivs-rate" inputmode="decimal" value="${st.usd_rate}">
+    <div class="hint" style="font-size:12px;margin:4px 0 10px">Для прогноза в сумах: 1 000 $ = ${Math.round(1000 * st.usd_rate).toLocaleString("ru-RU")} сум</div>
+    <button class="btn btn-main" style="width:100%" id="ivs-save">Сохранить</button></details>`;
 }
-
+function bindInvSettings() {
+  const box = $("ivs"); if (!box) return;
+  box.ontoggle = () => { window.ivsOpen = box.open; };
+  box.querySelectorAll("[data-ivs-k]").forEach(c => c.onchange = () =>
+    action("/api/invest_settings", {settings: {types: {[c.dataset.ivsK]: c.checked}}}));
+  $("ivs-save").onclick = () => {
+    const num = v => +String(v).replace(/\s/g, "").replace(",", ".");
+    const terms = $("ivs-terms").value.split(/[^\d]+/).filter(Boolean).map(Number);
+    action("/api/invest_settings", {settings: {murabaha_pct: num($("ivs-pct").value), murabaha_terms: terms, usd_rate: num($("ivs-rate").value)}});
+  };
+}
 /* Блок «💰 Инвестиции» в карточке сотрудника / клиента: вкл / выкл, итоги, заявки, ближайшая выплата, история */
 function invPersonCard(info, uid, kind, noBot) {
   if (!data.invest_cfg) return "";
@@ -7281,11 +8081,13 @@ function invPeople(list) {
   const row = x => `<div class="inv"><div class="inv-top"><b>${x.kind === "client" ? "👤" : "👔"} ${esc(x.name)}</b>
       <button class="btn btn-soft btn-sm" data-ip-del="${x.user_id}" data-name="${esc(x.name)}">✕</button></div>
     <div class="inv-sub hint"><span>${x.kind === "client" ? "клиент · XUPING Bonus" : "сотрудник · RADI TEAM"}</span>${x.phone ? `<span>${esc(x.phone)}</span>` : ""}
-      ${x.live ? `<span style="color:var(--green)">📈 инвестиций: ${x.live}</span>` : ""}</div></div>`;
+      ${x.live ? `<span style="color:var(--green)">📈 инвестиций: ${x.live}</span>` : ""}</div>
+    <div class="iv-sw">🤝 Мурабаха (рассрочка)<button class="btn btn-sm ${x.murabaha ? "btn-main" : "btn-soft"}" data-ip-mur="${x.user_id}" data-on="${x.murabaha ? 1 : 0}" data-name="${esc(x.name)}">${x.murabaha ? "✅ открыта" : "⭕ закрыта"}</button></div></div>`;
   return `<details class="inv-months" id="ip-box" ${invPeopleOpen ? "open" : ""} style="margin:4px 0 10px">
     <summary><b style="color:var(--text)">👥 Кому можно инвестировать (${list.length})</b></summary>
     <div class="hint" style="font-size:12.5px;margin:8px 0;line-height:1.45">Раздел «Инвестиции» видят только люди из этого списка:
-      сотрудник — в RADI TEAM, клиент — в XUPING Bonus. Убрать можно, когда нет работающих инвестиций.</div>
+      сотрудник — в RADI TEAM, клиент — в XUPING Bonus. Убрать можно, когда нет работающих инвестиций.
+      Рассрочка (Мурабаха) — только тем, кому вы её открыли.</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
       <button class="btn btn-main btn-sm" data-ip-add="staff">➕ Сотрудник</button>
       <button class="btn btn-main btn-sm" data-ip-add="client">➕ Клиент</button></div>
@@ -7296,6 +8098,9 @@ function invPeople(list) {
 function bindInvPeople() {
   const box = $("ip-box"); if (box) box.ontoggle = () => { invPeopleOpen = box.open; };
   document.querySelectorAll("[data-ip-add]").forEach(b => b.onclick = () => invPeopleSheet(b.dataset.ipAdd));
+  document.querySelectorAll("[data-ip-mur]").forEach(b => b.onclick = () => { const on = b.dataset.on === "1";
+    tg.showConfirm(on ? `Закрыть Мурабаху: ${b.dataset.name}? Работающие рассрочки продолжат работать.` : `Открыть Мурабаху (рассрочку): ${b.dataset.name}?\nЧеловеку придёт сообщение.`,
+      ok => { if (!ok) return; invPeopleOpen = true; action("/api/invest_people", {action: "mur", user_id: +b.dataset.ipMur, on: !on}); }); });
   document.querySelectorAll("[data-ip-del]").forEach(b => b.onclick = () =>
     tg.showConfirm(`Убрать из списка: ${b.dataset.name}?`, ok => ok && action("/api/invest_people", {action: "remove", user_id: +b.dataset.ipDel})));
 }
@@ -7875,8 +8680,10 @@ function teamFastStart() {
 async function load(fresh = false, cached = null) {
   try {
     const d = cached || await api("/api/me", fresh ? {fresh: true} : {});
+    if (d && d.need_phone && !IS_APP) { hideSplash(); return clPhoneScreen(); }  // XUPING Bonus: новый клиент — номер, проверка в RADI ERP
     data = d; if (!cached) teamFresh = true;  // teamFresh — данные с сервера в этом запуске (для отметки прихода)
-    if (data.erp_trial && !IS_APP) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
+    // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus; ?inv=1 — оттуда открыли «💼 Инвестиции» (экран здесь)
+    if (data.erp_trial && !IS_APP && !(INV_ONLY && data.invest_enabled)) { location.replace("/erptest?bot=main" + location.hash); return; }  // XUPING Bonus пробно из ERP: прежние возможности, дизайн XUPING Bonus
     $("loading").classList.add("hidden");
     $("error").classList.add("hidden");  // прошлая ошибка больше не актуальна
     if (data.is_client) {
@@ -7885,7 +8692,8 @@ async function load(fresh = false, cached = null) {
       $("cl-invest").classList.toggle("hidden", !data.invest_enabled);
       if (data.invest_enabled && data.invest) renderInvestMe();
       if (view === "invest" && !data.invest_enabled) view = "client";
-      if (!["receipts", "invest"].includes(view)) show(cgStartNow());
+      if (INV_ONLY && data.invest_enabled) { if (view !== "invest") show("invest"); }
+      else if (!["receipts", "invest"].includes(view)) show(cgStartNow());
       hideSplash(true); return;
     }
     const sig = JSON.stringify(d);
@@ -7908,7 +8716,8 @@ async function load(fresh = false, cached = null) {
     SUBPAGES.shop = data.is_admin && !data.is_employee ? "team" : (view === "shop" && SUBPAGES.shop) || (data.is_employee ? "me" : "team");
     // руководитель без кабинета сотрудника открывает свои инвестиции с вкладки «Команда»
     $("go-inv-own").classList.toggle("hidden", !(data.invest_enabled && data.is_admin && !data.is_employee));
-    if (!data.invest_enabled) investSoon();
+    if (!data.invest_enabled && !data.invest_mgr) investSoon();
+    if (data.invest_mgr) renderInvestAdmin();  // ERP: право «💰 Инвестиции» (не руководитель бота)
     SUBPAGES.invest = data.is_employee ? "me" : "team";
     $("go-posting-me").classList.toggle("hidden", !(data.posting && !data.is_admin));
     $("go-catalog-me").classList.toggle("hidden", !data.is_admin);
@@ -7930,6 +8739,7 @@ async function load(fresh = false, cached = null) {
     window.scrollTo(0, y);
   } catch (e) {
     hideSplash();
+    if (!IS_APP && !tg.initData && clTok.get() && /Telegram/.test(e.message)) { clTok.del(); return clPhoneScreen(); }  // «👛 Hamyon»: вход устарел
     if (IS_APP && /Telegram|сотрудник|Только/.test(e.message)) { appToken.set(""); erpCacheClear(); document.querySelectorAll('[id^="view-"]').forEach(el => el.classList.add("hidden")); return appLogin(); }  // сессия кончилась
     $("loading").classList.add("hidden");
     $("error").classList.remove("hidden");
@@ -8002,7 +8812,7 @@ function newsHtml(items, admin) {
       <span>🗓 ${n.date}${admin && n.langs && n.langs.length ? `<span class="lang-badges">${n.langs.map(l => `<span>${l.toUpperCase()}</span>`).join("")}</span>` : ""}</span>${admin ? `<button class="link" data-delnews="${n.id}">удалить</button>` : ""}</div>${esc(n.text)}</div>`).join("")
     : `<div class="empty">Новостей пока нет</div>`;
 }
-const TIER_EMOJI = {bronza: "🥉", silver: "🥈", gold: "🥇"};
+const TIER_EMOJI = {bronza: "🥉", plus: "💎", silver: "🥈", gold: "🥇"};
 const CL_T = {
   uz: {hello: "Salom, {n}! 👋", this_month: "Shu oy", other_months: "Boshqa oylar ›", bm_close: "Yopish ˄", total_buy: "Jami xaridlar", bm_cnt: "{n} ta xarid", bm_ret: "qaytarish", bm_buy: "Xarid", bm_ret_t: "Qaytarish", bm_list: "Xaridlar ›", bm_none: "Bu oyda xaridlar yo'q", bm_more: "Barcha xaridlar ({n})", bm_months: ["Yanvar","Fevral","Mart","Aprel","May","Iyun","Iyul","Avgust","Sentabr","Oktabr","Noyabr","Dekabr"], bm_since: "Oylar bo'yicha tarix {d} dan", rc_title: "🧾 Kvitansiyalar", rc_btn: "Kvitansiyalar", rc_sub: "Yetkazib berish kvitansiyalari", rc_n: "ta kvitansiya", rc_empty: "Hozircha kvitansiyalar yo'q — buyurtmangiz yuborilganda bu yerda paydo bo'ladi", rc_close: "Yopish uchun bosing", debt: "Qarzingiz · batafsil", debt_order: "Buyurtma", debt_one: "Qarz", debt_sum: "summa", debt_paid_lbl: "to'langan",
        debt_due: "muddat", debt_no_list: "Tafsilotlar hozircha mavjud emas — umumiy qarz yuqorida ko'rsatilgan", purchases: "xaridlar summasi", bonuses: "bonuslar", soon: "tez orada", invest: "Investitsiyalar",
@@ -8411,6 +9221,7 @@ function renderCard() {
           ${(k.group_names || []).map(g => `<span class="badge">👥 ${esc(g)}</span>`).join("")}${(k.tag_names || []).map(g => `<span class="badge">🏷 ${esc(g)}</span>`).join("")}</div></div></div>
       <div id="cc-tier" style="margin:12px 0 0;padding:11px 14px;border-radius:12px;background:var(--card2);font-weight:700">${esc(tiers[c.tier] || c.tier)}
         <div class="hint" style="font-size:12px;font-weight:400;margin-top:2px">Статус — только по подписке (каналы Silver / Gold)</div></div>
+      ${c.rk_client ? `<div class="cc-silv"><span>🥈 Повышение до Silver<small class="hint">клиент получит сообщение и кнопку в бот подписки</small></span><label class="sw"><input type="checkbox" id="cc-silver" ${c.rk_client.silver_offer ? "checked" : ""}><span></span></label></div>` : ""}
       <div class="hint" style="font-size:12.5px;margin:10px 0 4px">👤 Личный менеджер — клиент видит его в боте (Silver и Gold)</div>
       <select id="cc-manager"><option value="0">— не назначен —</option>${(c.managers || []).map(e => `<option value="${e.id}" ${e.id === c.manager ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></div>
     ${data.invest_cfg ? invPersonCard(c.invest, c.bot_id, "client", !c.bot_id) : ""}
@@ -8422,6 +9233,8 @@ function renderCard() {
     <div class="card"><div class="head"><b style="font-size:18px">🛍 Покупки (RADI Kassa)</b><span class="hint" style="font-size:12.5px">${(c.rk_sales || []).length} шт.</span></div>
       ${(c.rk_sales || []).length ? c.rk_sales.map(x => `<div class="sale"><div class="inv-top"><b style="${x.status !== "ok" ? "color:var(--red)" : ""}">🛍 ${esc(x.date)} ${esc(x.time)}</b><b>${m(x.amount)}</b></div>
         <div class="pmeta"><span>№${x.id}</span>${x.status !== "ok" ? `<span>${esc(x.status)}</span>` : ""}${x.debt ? `<span style="color:var(--red)">в долг ${m(x.debt)}</span>` : ""}</div></div>`).join("") : `<div class="empty">Покупок в RADI Kassa пока нет</div>`}</div>`;
+  if ($("cc-silver")) $("cc-silver").onchange = e => api("/api/client_card", {action: "silver", id: c.rk_client.id, on: e.target.checked})
+    .then(r => { toast(r.msg); if (r.ok) c.rk_client.silver_offer = e.target.checked; else e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   $("cc-manager").onchange = e => action("/api/client_manager", {user_id: c.bot_id || 0, store_id: c.store_id || "", manager: +e.target.value});
   $("cc-note-save").onclick = () => api("/api/client_card", {action: "note_add", phone: c.phone, name: c.name, text: $("cc-note").value})
     .then(r => { toast(r.msg); if (r.ok) loadCard(); }).catch(e => toast(e.message));
@@ -8678,7 +9491,7 @@ const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-shee
     || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName);
   document.addEventListener("touchstart", e => {
     y0 = null;
-    if (busy || e.touches.length !== 1 || !atTop() || sheetOpen()) return;
+    if (busy || e.touches.length !== 1 || !atTop() || sheetOpen() || !$("view-msgr").classList.contains("hidden")) return;  // в RADI Chat — свой
     if (e.target.closest && e.target.closest("input, textarea, select, .wcol, [data-noptr]")) return;
     y0 = e.touches[0].clientY; d = 0;
   }, {passive: true});
@@ -8697,6 +9510,42 @@ const shopBusy = () => (typeof cfOpen !== "undefined" && cfOpen) || !$("inv-shee
     try { tg.HapticFeedback.impactOccurred("light"); } catch (e) {}
     const t0 = Date.now();
     try { await load(true); } catch (e) {}
+    setTimeout(() => { busy = false; reset(); }, Math.max(0, 450 - (Date.now() - t0)));
+  });
+})();
+/* RADI Chat (кабинет → RADI Chat, в Telegram и в приложении): потянуть экран вниз — обновить сразу.
+   В «💬 Чатах» номера — заново загрузить все чаты номера из Telegram (как 🔄), в остальных разделах — данные с сервера. */
+(function () {
+  if (ERP_APP) return;
+  let ind = null, y0 = null, d = 0, busy = false;
+  const on = () => { const v = $("view-msgr"); return v && !v.classList.contains("hidden"); };
+  const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+  const reset = () => { if (!ind) return; ind.classList.remove("ready", "spin"); ind.style.transform = ""; ind.style.opacity = "0"; };
+  document.addEventListener("touchstart", e => {
+    y0 = null;
+    if (busy || !on() || e.touches.length !== 1 || !atTop()) return;
+    if (e.target.closest && e.target.closest("input, textarea, select, [data-noptr]")) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName)) return;
+    try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch (er) {}  // Telegram не сворачивает окно, пока тянем
+    if (!ind) { ind = document.createElement("div"); ind.id = "ptr"; ind.innerHTML = "<i></i>"; document.body.appendChild(ind); }
+    document.documentElement.style.overscrollBehaviorY = "contain";
+    y0 = e.touches[0].clientY; d = 0;
+  }, {passive: true});
+  document.addEventListener("touchmove", e => {
+    if (y0 === null) return;
+    const dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || !atTop()) { d = 0; reset(); if (dy < -6) y0 = null; return; }
+    d = Math.min(dy * 0.5, 96);
+    ind.style.transform = `translate(-50%, ${d - 46}px)`; ind.style.opacity = String(Math.min(1, d / 50));
+    ind.firstChild.style.transform = `rotate(${d * 5}deg)`; ind.classList.toggle("ready", d >= 64);
+  }, {passive: true});
+  document.addEventListener("touchend", async () => {
+    if (y0 === null) return; y0 = null;
+    if (d < 64) { reset(); return; }
+    busy = true; ind.classList.add("spin"); ind.style.transform = "translate(-50%, 22px)";
+    try { tg.HapticFeedback.impactOccurred("light"); } catch (er) {}
+    const t0 = Date.now();
+    try { await msgrApi(msPage.num && msPage.sub === "chats" ? {action: "dialogs_refresh"} : {}); } catch (er) {}
     setTimeout(() => { busy = false; reset(); }, Math.max(0, 450 - (Date.now() - t0)));
   });
 })();
@@ -8721,11 +9570,17 @@ function shopNav() {
   const p = shopS.me.perms;
   document.body.classList.toggle("erp-desk", document.body.classList.contains("erp-ui") && window.innerWidth >= 1100);
   if (shopTab === "sell" && !p.includes("sell")) shopTab = "home";
+  if (shopTab === "catalog" && !p.includes("catalog")) shopTab = "home";  // «Каталог» — только у кого отмечено в доступах
+  const cb = document.querySelector('#shop-nav [data-snav="catalog"]');  // вместо «Каталога» — «Team» (кабинет RADI TEAM)
+  if (cb && !cb.dataset.cat) cb.dataset.cat = cb.innerHTML;
+  if (cb) { const team = !!shopS.me.team; cb.dataset.team = team ? "1" : "";
+    cb.innerHTML = team ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.5c2.6-.3 4.8 1.4 5.5 4.5"/></svg>Team' : cb.dataset.cat; }
+  const vis = b => !(b.dataset.snav === "sell" && !p.includes("sell")) && !(b.dataset.snav === "catalog" && !p.includes("catalog") && !shopS.me.team);  // телефон: место «Каталога» — «Team» (каталог — 🔍 в продаже)
   document.querySelectorAll("#shop-nav [data-snav]").forEach(b => {
     b.classList.toggle("on", b.dataset.snav === shopTab);
-    b.style.display = b.dataset.snav === "sell" && !p.includes("sell") ? "none" : "";
+    b.style.display = vis(b) ? "" : "none";
   });
-  $("shop-nav").style.gridTemplateColumns = `repeat(${p.includes("sell") ? 5 : 4},1fr)`;
+  $("shop-nav").style.gridTemplateColumns = `repeat(${[...document.querySelectorAll("#shop-nav [data-snav]")].filter(vis).length},1fr)`;
   if (cart.loyalty_value === null) cart.loyalty_value = shopS.settings.loyalty_pct;
   if (!cart.seller_id && shopS.me.role !== "owner" && shopS.sellers.find(x => x.id === shopS.me.id)) cart.seller_id = shopS.me.id;
 }
@@ -8770,7 +9625,9 @@ function erpRestoreView() {
 }
 function renderShop() {
   setTimeout(rkBadge, 0);
-  document.body.classList.toggle("sh-menu", shopTab === "menu" && !shopSub);  // «Выйти из приложения» — только в «Меню», не посреди экранов
+  document.body.classList.toggle("sh-menu", shopTab === "menu" && !shopSub);
+  if (shopSub !== "clients" && cliSearch) { cliSearch = false; cliQ = ""; }  // ушли из «Все клиенты» — экран поиска закрыт
+  document.body.classList.toggle("cl-searching", shopSub === "clients" && cliSearch);  // «Выйти из приложения» — только в «Меню», не посреди экранов
   if (shopSub !== "set" || setSec !== "money") ptGuard = null;
   erpSaveView();
   document.body.dataset.stab = shopTab === "menu" ? (shopSub || "menu") : shopTab;
@@ -8797,7 +9654,7 @@ function renderShop() {
   if (shopTab === "catalog") return catEdit ? catEditPage() : shopCatalog();
   return shopMenu();
 }
-document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => leaveOk(() => {
+document.querySelectorAll("#shop-nav [data-snav]").forEach(b => b.onclick = () => b.dataset.team ? openTeam() : leaveOk(() => {
   shopTab = b.dataset.snav; shopSub = null; setSec = null; cfOpen = false; if (!isDesk()) shopOpenTx = null; catEdit = null; if (cart.step === "client") cart.step = "details"; shopGo();
 }));
 function sourceSwitch(id) {
@@ -8824,7 +9681,9 @@ function bindRecon() {
   $("rc-sync").onclick = () => { const d = shopDay || {from: todayISO(), to: todayISO()}; toast("Загружаю продажи из BILLZ…");
     api("/api/shop/settings", {action: "mirror_billz", from: d.from, to: d.to}).then(r => { toast(r.msg); loadShop(); }).catch(e => toast(e.message)); };
 }
+const ptLocked = () => !!(shopS && shopS.me && shopS.me.point_id && shopS.me.role !== "owner");  // доступ только к своему магазину
 function pointChips(id) {
+  if (ptLocked()) return "";  // кнопок с магазинами нет — только свой
   const pts = shopS.points.filter(p => p.active);
   return `<div class="chips" id="${id}"><button data-pt="" class="${!shopPoint ? "on" : ""}">Все точки</button>${pts.map(p =>
     `<button data-pt="${p.id}" class="${+shopPoint === p.id ? "on" : ""}">${esc(p.title)}</button>`).join("")}</div>`;
@@ -9105,7 +9964,7 @@ function sellPad() {
       ${total ? "Далее · " + sm(total) + " UZS" : "Введите сумму"}</button></div>`;
   const bindFoot = () => {
     document.querySelectorAll("[data-cv]").forEach(b => b.onclick = () => { cart.view = b.dataset.cv; shopSell(); });
-    $("pad-find").onclick = () => { shopTab = "catalog"; loadShop(); };
+    $("pad-find").onclick = () => { if (!shopS.me.perms.includes("catalog")) return toast("Каталог закрыт — попросите руководителя включить «📚 Каталог»"); shopTab = "catalog"; loadShop(); };
     $("pad-next").onclick = () => { cart.step = "details"; shopSell(); window.scrollTo(0, 0); };
   };
   if (cart.view === "cart") {
@@ -9162,10 +10021,12 @@ function erpSide() {
   const coT = ((shopS.companies || []).find(x => x.id === shopS.company) || {}).title || "";
   el.innerHTML = `<div class="ds-logo"><img class="ds-rk" src="/static/r-kassa-192.png" alt=""><b>R-Kassa</b></div>
     <div class="ds-nav"><button data-dk="home" class="ds-home ${cur === "home" ? "on" : ""}"><span class="ds-i">${_sv('<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/>')}</span><span class="ds-t">Главная</span></button>
-      ${grp("cart", "Товары", [it("catalog", "Каталог")])}
+      ${shopS.me.team ? `<button data-xteam="1" class="ds-home"><span class="ds-i">${_sv('<circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.5c2.6-.3 4.8 1.4 5.5 4.5"/>')}</span><span class="ds-t">Team</span></button>` : ""}
+      ${p.includes("catalog") ? grp("cart", "Товары", [it("catalog", "Каталог")]) : ""}
       ${grp("receipt", "Продажи", [p.includes("sell") && it("sell", "Новая продажа"), it("list", "Все продажи"),
         p.includes("sell") && it("drafts", `Отложенные${shopS.drafts.length ? " · " + shopS.drafts.length : ""}`), p.includes("delete") && it("deleted", "Удалённые")])}
-      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">Обмен по QR</button>`])}
+      ${grp("people", "Клиенты", [it("clients", "Все клиенты"), it("debts", "Долги клиентов"), `<button data-xscan="1">Обмен по QR</button>`,
+        p.includes("invest") && `<button data-xinv="1">💰 Инвестиции</button>`])}
       ${grp("chart", "Отчёты", [it("rep-svod", "Сводный"), it("rep-clients", "Клиенты"), it("rep-items", "Продажи по товарам"), it("rep-sellers", "Продавцы")])}
       ${grp("gear", "Управление", [own && it("bonus", "Бонусы"), it("set", "Настройки"), set && it("slides", "Слайдер рекламы"), own && it("companies", "Компании и доступы"), own && it("bximport", "Перенос из BILLZ")])}
     </div>
@@ -9174,11 +10035,18 @@ function erpSide() {
       <div><b>${esc(shopS.me.name || "")}</b><span>${esc(coT)}${(shopS.companies || []).length > 1 ? " ▾" : ""} · ${esc(shopS.me.role_title)}</span></div></div>
     ${IS_APP ? `<button class="ds-out" onclick="appLogout()">🚪 Выйти</button>` : ""}`;
 }
+/* RADI Invest из ERP (Меню → Клиенты → 💰 Инвестиции): тот же раздел, что у руководителя в кабинете; «назад» — в ERP */
+function openInvErp() {
+  if (!data.invest_admin) return toast("Нет доступа к инвестициям — попросите руководителя включить право «💰 Инвестиции»");
+  SUBPAGES["invest-admin"] = "shop"; show("invest-admin");
+}
 function deskNav(e) {
   if (e.target.closest("#ds-me")) { profileSheet(); return; }
   const g = e.target.closest("[data-dg]");
   if (g) { const box = g.parentElement; box.classList.toggle("open"); sideOpen[g.dataset.dg] = box.classList.contains("open"); return; }
   if (e.target.closest("[data-xscan]")) { exchScan(); return; }
+  if (e.target.closest("[data-xinv]")) { openInvErp(); return; }
+  if (e.target.closest("[data-xteam]")) { openTeam(); return; }
   const b = e.target.closest("[data-dk]"); if (!b) return;
   sideOpen = {};  // перешли на другой экран — открыт только его раздел
   const k = b.dataset.dk;
@@ -9194,7 +10062,7 @@ document.addEventListener("keydown", e => {
   if (!k || e.ctrlKey || e.metaKey || e.altKey || !document.body.classList.contains("erp-ui")) return;
   e.preventDefault();  // F5 — не обновлять страницу (обновить — Ctrl+R)
   const b = document.querySelector(`[data-dk="${k}"]`);
-  if (!b || e.repeat) return;
+  if (!b || e.repeat) return;  // нет раздела (например, «Каталог» закрыт) — ничего
   if (!$("inv-sheet-bg").classList.contains("hidden")) invSheetClose();
   b.click();
 }, true);
@@ -9694,7 +10562,7 @@ function sellClient() {
     $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
         <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
         <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
-        ${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<span class="cs-chev">›</span></button>`).join("")
+        <span class="cs-r">${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<small class="cs-bot ${x.in_bot ? "on" : ""}">${x.in_bot ? "в боте" : "не в боте"}</small></span><span class="cs-chev">›</span></button>`).join("")
       : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
     document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
     hkSel = 0; hkMark("[data-cpick]");
@@ -9749,6 +10617,10 @@ function sellPay() {
   const types = shopS.pay_types.filter(t => t.active), need = Math.max(0, cartToPay() - snum(cart.spend));
   if (!cart.mixed) { cart.pays = cart.single ? {[cart.single]: need} : {}; }
   const paid = Object.values(cart.pays).reduce((a, v) => a + snum(v), 0), left = need - paid;
+  if (cartNasiya() && !cart.frz_manual) {  // замороженный бонус по умолчанию — 29% от суммы рассрочки (вручную — своя сумма или 0)
+    const ns = Object.entries(cart.pays).filter(([k]) => (shopS.pay_types.find(t => t.id === +k) || {}).kind === "nasiya").reduce((a, [, v]) => a + snum(v), 0);
+    cart.frozen_bonus = Math.round(ns * (shopS.nasiya_pct || 0) / 100);
+  }
   $("shop-body").innerHTML = `<div class="card" style="text-align:center;padding:18px 14px">
       <div style="font-size:40px;font-weight:800">${sm(need)} <small class="hint" style="font-size:18px">UZS</small></div>
       ${snum(cart.spend) ? `<div class="hint" style="font-size:13px">ещё ${sm(cart.spend)} баллами</div>` : ""}</div>
@@ -9760,7 +10632,7 @@ function sellPay() {
       <span class="pi">${esc(t.icon)}</span><b>${esc(t.title)}</b>${t.kind === "nasiya" ? '<div class="hint" style="font-size:11px">❄︎ замороженный бонус</div>' : t.kind === "debt" ? '<div class="hint" style="font-size:11px">📝 в долг</div>' : ""}
       ${cart.mixed && on ? `<input data-tamt="${t.id}" inputmode="numeric" value="${cart.pays[t.id] || ""}" placeholder="сумма">` : ""}</button>`; }).join("")}</div>
     ${cartNasiya() ? `<div class="card row-btn" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:14px"><span class="ri">❄︎</span>
-      <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение</span></span></div>
+      <span class="rt"><b>Замороженный бонус</b><span>станет баллами через 7 месяцев (210 дней), клиенту придёт сообщение${shopS.nasiya_pct && !cart.frz_manual ? ` · по умолчанию ${shopS.nasiya_pct}%` : ""}</span></span></div>
       <input id="sp-frz" inputmode="numeric" value="${snum(cart.frozen_bonus) || ""}" placeholder="сумма бонуса, 0 — без бонуса" style="margin:10px 0 0">
       <div class="f-lbl" style="margin-top:10px">📄 Номер договора</div>
       <input id="sp-contract" value="${esc(cart.contract || "")}" placeholder="необязательно" autocomplete="off" maxlength="40" style="margin:0">
@@ -9787,7 +10659,7 @@ function sellPay() {
   });
   document.querySelectorAll("[data-tamt]").forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { cart.pays[+i.dataset.tamt] = snum(i.value); sellPay(); }; });
   if ($("sp-pts")) $("sp-pts").onclick = () => spendSheet(sellPay);
-  if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); };
+  if ($("sp-frz")) $("sp-frz").oninput = e => { cart.frozen_bonus = snum(e.target.value); cart.frz_manual = true; };
   if ($("sp-contract")) $("sp-contract").oninput = e => { cart.contract = e.target.value; };
   exnBind("sp-exn", n => { cart.exch_n = n; });
   if ($("sp-bgot")) $("sp-bgot").onchange = e => { cart.bonus_got = e.target.checked; };
@@ -9917,12 +10789,12 @@ function txBar() {
   const txt = d.from === t && d.to === t ? "Сегодня " + dmy(t) : d.from === d.to ? dmy(d.from) : `${dmy(d.from)} — ${dmy(d.to)}`;
   const uniq = f => [...new Set(shopS.sales.flatMap(f).filter(v => v && v !== "—"))].sort((a, b) => a.localeCompare(b));
   const opt = (id, lbl, vals, cur) => `<div><div class="f-lbl">${lbl}</div><select id="${id}"><option value="">Все</option>${vals.map(v => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div>`;
-  const pts = shopS.points.filter(p => p.active), n = txFN() + (shopPoint ? 1 : 0);
+  const pts = shopS.points.filter(p => p.active), n = txFN() + (shopPoint && !ptLocked() ? 1 : 0);
   return `<div class="card tx-bar"><input id="tx-q" placeholder="🔍 ID транзакции, клиент, продавец" value="${esc(shopQ)}">
       ${isDesk() ? `<button class="btn btn-soft" id="tx-date">📅 ${txt}</button>` : ""}
       <button class="btn btn-soft ${n || txFOpen ? "on" : ""}" id="tx-fb">⚙ Фильтры${n ? " · " + n : ""}</button></div>
     ${txFOpen ? `<div class="card tx-flt"><div class="tx-fg">
-      <div><div class="f-lbl">Магазин</div><select id="tf-pt"><option value="">Все</option>${pts.map(p => `<option value="${p.id}" ${+shopPoint === p.id ? "selected" : ""}>${esc(p.title)}</option>`).join("")}</select></div>
+      ${ptLocked() ? "" : `<div><div class="f-lbl">Магазин</div><select id="tf-pt"><option value="">Все</option>${pts.map(p => `<option value="${p.id}" ${+shopPoint === p.id ? "selected" : ""}>${esc(p.title)}</option>`).join("")}</select></div>`}
       ${opt("tf-pay", "Тип оплаты", uniq(x => (x.pays || []).map(p => p.title || "")), txF.pay)}
       <div><div class="f-lbl">Сумма чека</div><div class="two"><input id="tf-min" inputmode="numeric" placeholder="от" value="${txF.min !== "" ? sm(txF.min) : ""}"><input id="tf-max" inputmode="numeric" placeholder="до" value="${txF.max !== "" ? sm(txF.max) : ""}"></div></div>
       <div></div>
@@ -9940,7 +10812,7 @@ function bindTxBar(list) {
     txF = {pay: $("tf-pay").value, seller: $("tf-sel").value, cashier: $("tf-cas").value, min: n($("tf-min").value), max: n($("tf-max").value)};
     if (txF.min !== "" && txF.max !== "" && txF.min > txF.max) return toast("Сумма «от» больше, чем «до»");
     txFOpen = false;
-    if (String($("tf-pt").value) !== String(shopPoint || "")) { setPoint($("tf-pt").value); loadShop(); } else shopList();
+    if ($("tf-pt") && String($("tf-pt").value) !== String(shopPoint || "")) { setPoint($("tf-pt").value); loadShop(); } else shopList();
   };
   $("tf-reset").onclick = () => { txF = {pay: "", min: "", max: "", seller: "", cashier: ""}; txFOpen = false;
     if (shopPoint) { setPoint(""); loadShop(); } else shopList(); };
@@ -10223,7 +11095,8 @@ function shopMenu() {
     + sec("🧾", "Продажи", [p.includes("sell") ? btn("go:sell", "Новая продажа") : "", btn("go:list", "Транзакции"),
       p.includes("sell") ? btn("drafts", `Отложенные${shopS.drafts.length ? " (" + shopS.drafts.length + ")" : ""}`) : "",
       p.includes("delete") ? btn("deleted", "Удалённые") : ""].filter(Boolean))
-    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов"), `<button class="card" data-xscan="1">🔁 Обмен по QR</button>`])
+    + sec("👤", "Клиенты", [btn("clients", "Все клиенты"), btn("debts", "Долги клиентов"), `<button class="card" data-xscan="1">🔁 Обмен по QR</button>`,
+      p.includes("invest") ? `<button class="card" data-xinv="1">💰 Инвестиции</button>` : ""].filter(Boolean))
     + sec("📊", "Отчёт", [btn("rep-svod", "Сводный"), btn("rep-clients", "Клиенты"), btn("rep-items", "Продажи по товарам"), btn("rep-sellers", "Продавцы")])
     + sec("⚙️", "Управление", [shopS.me.role === "owner" ? btn("bonus", `Бонусы${(shopS.bonuses || []).length ? " (" + shopS.bonuses.length + ")" : ""}`) : "",
       btn("set", "Настройки"), p.includes("settings") ? btn("slides", "Слайдер рекламы") : "",
@@ -10240,6 +11113,7 @@ function shopMenu() {
     try { navigator.clipboard.writeText(u).then(() => toast("Ссылка скопирована:\n" + u), () => toast(u)); } catch (e) { toast(u); } };
   document.querySelectorAll("[data-mo]").forEach(hh => hh.onclick = () => { const c = hh.parentElement; c.classList.toggle("open"); modOpen[hh.dataset.mo] = c.classList.contains("open"); });
   document.querySelectorAll("[data-xscan]").forEach(b => b.onclick = exchScan);
+  document.querySelectorAll("[data-xinv]").forEach(b => b.onclick = openInvErp);
   document.querySelectorAll("[data-mi]").forEach(b => b.onclick = () => {
     const k = b.dataset.mi; if (k === "x") return;
     if (k.startsWith("go:")) { shopTab = k.slice(3); shopSub = null; shopGo(); return; }
@@ -10342,12 +11216,13 @@ async function shopCompanyPage() {
 }
 /* --- все клиенты --- */
 let cliMine = false, cliF = {}, cliFacets = {managers: [], companies: [], shops: []};
-const CLI_TIERS = [["bronza", "Bronza"], ["silver", "Silver"], ["gold", "Gold"]];
+const CLI_TIERS = [["bronza", "Bronza"], ["plus", "Plus"], ["silver", "Silver"]];
 const CLI_LAST = [["", "Любая"], ["in30", "Покупали за 30 дней"], ["90", "Не покупали 3+ мес."], ["180", "Не покупали 6+ мес."],
                   ["365", "Не покупали год+"], ["never", "Без покупок"]];
+const botYes = on => on ? '<span style="color:var(--green)">✅ есть</span>' : '<span class="hint">✖ нет</span>';
+const botsTxt = c => `<span style="font-size:15px;line-height:1.5">RADI: ${botYes((c.bots || {}).radi)}<br>XUPING: ${botYes((c.bots || {}).xuping)}</span>`;
 const cliBadges = x => (x.tier ? `<span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : "")
-  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : "")
-  + (x.erp_trial ? `<span class="cl-bd trial">Пробно ERP</span>` : "")
+  + (x.cos || []).map(c => `<span class="cl-bd co">${esc(c)}</span>`).join("") + (x.in_bot ? `<span class="cl-bd bot">В боте</span>` : `<span class="cl-bd nobot">Не в боте</span>`)
   + (x.contracts || []).map(c => `<span class="cl-bd con">📄 Договор №${esc(c)}</span>`).join("");
 function cliFList() {  // выбранные условия — короткими подписями
   const f = cliF, out = [], fmt = v => sm(+String(v).replace(/\s/g, "") || 0);
@@ -10360,6 +11235,7 @@ function cliFList() {  // выбранные условия — коротким
   if (f.last) out.push((CLI_LAST.find(x => x[0] === f.last) || [, ""])[1]);
   if (f.bot) out.push(f.bot === "yes" ? "В боте" : "Не в боте");
   if (f.bday) out.push("День рождения в этом месяце");
+  if (f.quick) out.push({week: "Новые за неделю", lost: "Не возвращающиеся", bday: "День рождения — 7 дней"}[f.quick] || "");
   if (f.shop) out.push("Магазин: " + f.shop);
   CF().keys.forEach(([k, t]) => { if (f["cf_" + k]) out.push(t + ": " + (f["cf_" + k] === "-" ? "не указано" : f["cf_" + k])); });
   const rg = (a, b) => a === b ? dmy(a) : `${dmy(a)} — ${dmy(b)}`, md = v => v ? v.split("-").reverse().join(".") : "";
@@ -10377,6 +11253,8 @@ function cliFilterSheet(draft) {
   const chips = (name, list, cur) => `<div class="cf-chips" data-f="${name}">${list.map(([v, t]) => `<button data-v="${esc(String(v))}" class="${(Array.isArray(cur) ? cur.includes(v) : String(cur || "") === String(v)) ? "on" : ""}">${esc(t)}</button>`).join("")}</div>`;
   const inp = (k, ph) => `<input id="cf-${k}" inputmode="numeric" placeholder="${ph}" value="${esc(f[k] || "")}">`;
   invSheet(`<h3>Фильтр клиентов</h3>
+    <label class="sw-row cf-nobuy" style="cursor:pointer"><div><b>🛍 Без покупок</b><div class="hint" style="font-size:12.5px">только клиенты, у которых нет ни одной покупки</div></div>
+      <span class="sw"><input type="checkbox" id="cf-nobuy" ${f.last === "never" ? "checked" : ""}><span></span></span></label>
     <div class="cf-l">Статус</div>${chips("tier", CLI_TIERS, f.tier)}
     ${cliFacets.companies.length > 1 ? `<div class="cf-l">Компания (где покупал)</div>${chips("co", [["", "Все"], ...cliFacets.companies.map(c => [String(c.id), c.title])], f.co)}` : ""}
     <div class="cf-l">Менеджер</div><select id="cf-mgr"><option value="">Все</option><option value="none" ${f.manager === "none" ? "selected" : ""}>Без менеджера</option>
@@ -10400,6 +11278,7 @@ function cliFilterSheet(draft) {
     b.parentElement.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); f[k] = v;
   });
   if ($("cf-shop")) $("cf-shop").onchange = e => f.shop = e.target.value;
+  $("cf-nobuy").onchange = e => { keep(); f.last = e.target.checked ? "never" : ""; if (e.target.checked) { delete f.n_min; delete f.sum_min; } cliFilterSheet(f); };
   const back = () => cliFilterSheet(f);
   const rng = (key, title) => { keep(); rangePicker({from: f[key + "_from"] || "", to: f[key + "_to"] || ""}, v => { f[key + "_from"] = v.from; f[key + "_to"] = v.to; back(); },
     {title, onCancel: back}); };
@@ -10426,20 +11305,50 @@ function cliFilterSheet(draft) {
   };
 }
 let cliSeq = 0, cliOpenH = null;
+/* «Все клиенты» → поиск: отдельный чистый экран (строка поиска · Фильтр · Отмена и только найденные), без плиток и разделов */
+let cliSearch = false, cliRebuild = false;
+function cliSearchOn(on) {
+  if (cliSearch === on) return;
+  cliSearch = on; if (!on) cliQ = "";
+  document.body.classList.toggle("cl-searching", on);
+  cliRebuild = true; shopClients(); window.scrollTo(0, 0);
+  if (on) setTimeout(() => { const q = $("cl-q"); if (q) { q.focus(); try { q.setSelectionRange(q.value.length, q.value.length); } catch (e) {} } }, 30);
+}
 async function shopClients(more) {
   const can = shopS.me.perms.includes("sell") || shopS.me.perms.includes("settings");
-  const typing = !more && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
+  const typing = !more && !cliRebuild && $("cl-q") && document.activeElement === $("cl-q") && $("cl-list");
+  cliRebuild = false;
   const my = ++cliSeq;
   const fl = cliFList();
   if (!more && !typing) $("shop-body").innerHTML = `<div class="card" style="padding:10px 12px"><div class="cl-srch"><input id="cl-q" placeholder="🔍 Поиск: имя, номер, № договора, № чека, заметка…" value="${esc(cliQ)}" style="margin:0">
       <button class="cl-fbtn${fl.length ? " on" : ""}" id="cl-flt" title="Фильтр"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>${fl.length ? `<i>${fl.length}</i>` : ""}</button>
-      ${can ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}</div>
+      ${can && !cliSearch ? `<button class="btn btn-main cl-newb" id="cl-new">＋ Новый клиент</button>` : ""}${cliSearch ? `<button class="cl-cancel" id="cl-cancel">Отмена</button>` : ""}</div>
       ${fl.length ? `<div class="cl-fsum">${fl.map(t => `<span>${esc(t)}</span>`).join("")}<button id="cl-fx">✕ Сбросить</button></div>` : ""}</div>
-    <div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
+    ${cliSearch || cliQ ? "" : '<div id="cl-tiles" class="cl-sts"></div>'}<div id="cl-list"><div class="card empty">Загрузка…</div></div>`;
+  if (!more) { const q = $("cl-q"); if (q) q.onfocus = () => { if (!isDesk()) cliSearchOn(true); }; if ($("cl-cancel")) $("cl-cancel").onclick = () => cliSearchOn(false); }
+  if (!more && cliSearch && !cliQ && !fl.length) {  // экран поиска, ещё ничего не ввели — пусто, без списка всех клиентов
+    $("cl-list").innerHTML = `<div class="cl-sh"><i>🔍</i><b>Поиск клиента</b><span>Имя, номер телефона, № договора, № чека или заметка. Или нажмите «Фильтр».</span></div>`;
+    let t = null; $("cl-q").oninput = e => { clearTimeout(t); t = setTimeout(() => { cliQ = e.target.value.trim(); shopClients(); }, 300); };
+    if ($("cl-flt")) $("cl-flt").onclick = cliFilterSheet; if ($("cl-fx")) $("cl-fx").onclick = () => { cliF = {}; shopClients(); };
+    return;
+  }
   let r; try { r = await cpost({action: "list", q: cliQ, mine: cliMine, flt: cliF, offset: more ? document.querySelectorAll("[data-cid]").length : 0}); } catch (e) { return toast(e.message); }
   if (shopSub !== "clients" || my !== cliSeq) return;  // пока ждали — набрали ещё буквы: этот ответ уже не нужен
   cliFacets = {managers: r.managers || [], companies: r.companies || [], shops: r.shops || []};
-  if (!more && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
+  if (!more && (cliQ || cliSearch) && $("cl-tiles")) $("cl-tiles").remove();  // ищут — плитки не нужны
+  if (!more && r.stats && $("cl-tiles")) {  // плитки как в BILLZ: нажатие — показать только этих клиентов, ещё раз — всех
+    const st = r.stats, ic = d => `<i class="cl-sti">${_sv(d)}</i>`;
+    const T = [["", "Всего клиентов", st.total, '<circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.6.2 4.4 1.9 5 4.8"/>'],
+      ["week", "Последняя неделя", "+" + st.week, '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6"/>'],
+      ["lost", "Не возвращающиеся", st.lost, '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'],
+      ["bday", "Дни рождения", st.bday, '<path d="M4 20h16v-7H4zM6 13v-2.5h12V13M12 10.5V7"/><path d="M12 4.2c.9 1 .9 1.9 0 2.6-.9-.7-.9-1.6 0-2.6z"/>']];
+    const tip = {week: "Новые за 7 дней", lost: "1 покупка и больше 90 дней не приходили", bday: "Сегодня и ближайшие 7 дней"};
+    $("cl-tiles").innerHTML = T.map(([k, t, n, d]) => `<button class="cl-st${(cliF.quick || "") === k && k ? " on" : ""}" data-clq="${k}" title="${tip[k] || "Все клиенты"}">${ic(d)}<span>${t}</span><b>${n} <small>клиентов</small></b></button>`).join("");
+    document.querySelectorAll("[data-clq]").forEach(b => b.onclick = () => {
+      const k = b.dataset.clq; cliF = Object.assign({}, cliF); if (!k || cliF.quick === k) delete cliF.quick; else cliF.quick = k;
+      cliPick = new Set(); shopClients(); });
+  }
+  if (!more && !cliSearch && (r.mine_n || cliMine) && !$("cl-mine")) $("cl-list").insertAdjacentHTML("beforebegin", `<div class="seg" id="cl-mine" style="margin-bottom:10px">
     <button data-cm="0" class="${cliMine ? "" : "on"}">Все</button><button data-cm="1" class="${cliMine ? "on" : ""}">👤 Мои клиенты · ${r.mine_n}</button></div>`);
   document.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { cliMine = b.dataset.cm === "1"; shopClients(); });
   const desk = isDesk();  // компьютер — таблица с колонками; телефон — каждый клиент отдельной карточкой
@@ -10553,7 +11462,7 @@ function wheelDate(cur, cb) {
    (день рождения — обязательно, пол, заметка). opt.sale — из продажи: после сохранения клиент сразу выбран. */
 let cfOpen = false;
 function clientForm(c) { clientEdit(c, {}); }
-const TIER_E = {bronza: "🥉", silver: "🥈", gold: "🥇"};
+const TIER_E = {bronza: "🥉", plus: "💎", silver: "🥈", gold: "🥇"};
 const sdTier = (c, w) => !c || !c.tier_erp ? "" : `<span class="cl-bd t-${c.tier_erp.key} sd-tier sd-${w}" title="Статус клиента — по подписке на каналы">${c.tier_erp.emoji} ${esc(c.tier_erp.title)}</span>`;
 function tierSheet(c, after) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
   invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
@@ -10682,6 +11591,7 @@ async function shopClient() {
   const P = shopS.me.perms, owner = shopS.me.role === "owner", canB = P.includes("bonus_edit"), canUnf = canB || P.includes("unfreeze");
   const tabs = [["dash", "Дашборд"], ["data", "Данные"], ["notes", "Заметки" + ((c.all_notes || c.notes || []).length ? " · " + (c.all_notes || c.notes).length : "")],
     ["hist", "История"], ["bonus", "Бонусы"], ["inst", "Рассрочки" + ((c.inst || []).length ? " · " + c.inst.length : "")], ["debt", "Долги" + (c.debt ? " · 1" : "")]];
+  if (c.invest) tabs.push(["inv", "Инвестиции" + (c.invest.items.length ? " · " + c.invest.items.length : "")]);  // RADI Invest
   const IN = c.inst || [], inSum = IN.reduce((a, x) => a + x.amount, 0), inFrz = IN.filter(x => x.bst === "frozen").reduce((a, x) => a + x.bonus, 0);
   const plD = n => n % 10 === 1 && n % 100 !== 11 ? "договор" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "договора" : "договоров";
   if (!tabs.some(t => t[0] === cliTab)) cliTab = "dash";
@@ -10698,21 +11608,25 @@ async function shopClient() {
   if (cliTab === "dash") body = `<div class="cc-two">
       <div class="card cc-box"><b>Статус и менеджер</b><div class="cc-pills">
         <button class="cc-pill tier-${c.tier.key}" id="cc-tier" disabled title="Статус меняется сам — по подписке на каналы Silver / Gold">${c.tier.emoji} ${esc(c.tier.title)}</button>
-        <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div></div>
+        <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div>
+        ${owner && shopS.company === 1 ? `<div class="cc-silv"><span>🥈 Повышение до Silver<small class="hint">клиент получит сообщение и кнопку в бот подписки</small></span><label class="sw"><input type="checkbox" id="rk-silver" ${c.silver_offer ? "checked" : ""}><span></span></label></div>` : ""}</div>
       <div class="card cc-box"><b>Метки</b><div class="cc-pills">${(c.tags || []).map(t => `<span class="cc-pill off">${esc(t)}</span>`).join("") || '<span class="hint">нет</span>'}</div></div></div>
     <div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length ? c.frozen_list.length + " шт · ближайший до " + c.frozen_list[0].until : "нет", click: "cc-frz", pen: canB || canUnf ? pen("cc-frz-p") : ""})}
-      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
+      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : c.plus && c.plus.on ? "уровень Plus" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
+      ${c.plus && (c.plus.on || c.plus.left || c.plus.month_given) ? tile("🔁 Обмен Plus", c.plus.left ? c.plus.left + " доступно" : "нет", {sub: `этот месяц: выдано ${c.plus.month_given} · обменяли ${c.plus.month_used}` + (c.plus.on ? "" : " · клиент уже не Plus")}) : ""}
       ${tile("Сумма покупок", sm(c.total) + " UZS")}
       ${tile("Самая крупная покупка", sm(c.top) + " UZS")}
       ${tile("Средний чек", sm(c.avg) + " UZS")}
       ${tile("Кол-во визитов", c.count, {sub: c.last ? "последний " + c.last : ""})}
       ${tile("Рассрочки", sm(inSum) + " UZS", {sub: IN.length ? IN.length + " " + plD(IN.length) + (inFrz ? " · ❄︎ " + sm(inFrz) : "") : "нет — добавить ›", click: "cc-inst"})}
       ${tile("Долг", c.debt ? sm(c.debt) + " UZS" : "нет", {color: c.debt ? "var(--red)" : "", click: c.debt ? "cc-debt" : ""})}
-      ${tile("В боте XUPING Bonus", c.in_bot ? "да" : "нет", {sub: c.first ? "первая покупка " + c.first : ""})}</div>
+      ${tile("Боты", botsTxt(c), {sub: c.first ? "первая покупка " + c.first : ""})}
+      ${c.invest ? tile("Инвестиции", Object.keys(c.invest.invested).length ? sumM(c.invest.invested) : "0 UZS",
+        {sub: c.invest.items.length ? c.invest.items.length + " шт · к выплате " + sumM(c.invest.payout) : "нет — добавить ›", click: "cc-inv"}) : ""}</div>
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${CF().keys.map(([k, t, ic]) => kv(ic + " " + t, (c.cf || {})[k] ? esc(c.cf[k]) : '<span class="hint">—</span>')).join("")}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("В боте XUPING Bonus", c.in_bot ? '<span style="color:var(--green)">да</span>' : "нет")}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${CF().keys.map(([k, t, ic]) => kv(ic + " " + t, (c.cf || {})[k] ? esc(c.cf[k]) : '<span class="hint">—</span>')).join("")}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("Бот RADI", botYes((c.bots || {}).radi))}${kv("Бот XUPING", botYes((c.bots || {}).xuping))}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
   if (cliTab === "hist") {
     const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
     const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
@@ -10762,7 +11676,8 @@ async function shopClient() {
   if (cliTab === "bonus") body = `<div class="cc-grid">
       ${tile("Баланс баллов", sm(c.points) + " UZS", {acc: 1, sub: "история ›", click: "cc-ptsh", pen: canB ? pen("cc-pts") : ""})}
       ${tile("Замороженный бонус", sm(c.frozen) + " UZS", {sub: (c.frozen_list || []).length + " шт"})}
-      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : "как у всех", pen: canB ? pen("cc-pct") : ""})}</div>
+      ${tile("Процент баллов", (pct !== null ? pct : c.pct_default) + " %", {sub: pct !== null ? "свой процент клиента" : c.plus && c.plus.on ? "уровень Plus" : "как у всех", pen: canB ? pen("cc-pct") : ""})}
+      ${c.plus && (c.plus.on || c.plus.left || c.plus.month_given) ? tile("🔁 Обмен Plus", c.plus.left ? c.plus.left + " доступно" : "нет", {sub: `этот месяц: выдано ${c.plus.month_given} · обменяли ${c.plus.month_used}` + (c.plus.on ? "" : " · клиент уже не Plus")}) : ""}</div>
     ${canB ? `<button class="btn btn-main" style="width:100%;margin:0 0 12px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}
     ${(c.frozen_list || []).length ? `<div class="tx-date"><span>❄︎ Замороженные бонусы</span><span class="hint" style="font-size:13px">${sm(c.frozen)}</span></div>
       <div class="card" style="padding:4px 16px">${frozenRows()}</div>` : ""}
@@ -10771,6 +11686,11 @@ async function shopClient() {
         ${h.amount !== null ? `<b style="color:${h.amount >= 0 ? "var(--green)" : "var(--red)"}">${h.amount >= 0 ? "+" : ""}${sm(h.amount)}</b>` : ""}</div>
       <div class="pmeta"><span>${h.date} ${h.time}${h.sale_id ? " · продажа №" + h.sale_id : ""}${h.by ? " · " + esc(h.by) : ""}</span></div>
       ${h.note ? `<div class="hint" style="font-size:12.5px;margin-top:3px">${esc(h.note)}</div>` : ""}</div>`).join("") : '<div class="empty">Движений пока нет</div>'}</div>`;
+  if (cliTab === "inv" && c.invest) body = `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div><b>💰 Инвестиции клиента</b><div class="hint" style="font-size:12.5px">${c.invest.in_bot ? "клиент в XUPING Bonus — видит их в кабинете" : "клиента нет в XUPING Bonus — увидит, когда зайдёт по своему номеру"}</div></div>
+      <button class="btn btn-main btn-sm" id="cc-inv-add">＋ Добавить инвестицию</button></div>
+      ${c.invest.items.length ? '<div style="margin-top:10px">' + c.invest.items.map(r => invItem(Object.assign({}, r, {name: c.name || "клиент"}), true)).join("") + "</div>"
+        : '<div class="empty" style="padding:20px 0">Инвестиций пока нет</div>'}</div>`;
   if (cliTab === "inst") body = `<div class="cc-grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
       ${tile("Рассрочки", sm(inSum) + " UZS", {acc: 1, sub: IN.length + " " + plD(IN.length)})}
       ${tile("Замороженный бонус", sm(inFrz) + " UZS", {sub: "станет баллами в срок"})}</div>
@@ -10783,7 +11703,9 @@ async function shopClient() {
       <div class="ic-tg"><button data-ixe="${x.id}" ${owner ? "" : "disabled"}>🔁 Обмены: ${x.ext ? "осталось " + (x.ext - x.exu) + " из " + x.ext : "нет"}</button>
         <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div>
       ${owner ? `<div class="ic-tg"><button data-ifz="${x.id}" ${x.bst === "released" ? "disabled" : ""}>❄︎ ${x.bonus && x.bst !== "cancelled" ? "Бонус: изменить" : "Добавить бонус"}</button>
-        <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}</div>`).join("")}</div>`
+        <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}
+      ${owner ? `<div class="cc-silv" style="margin-top:10px"><span>🚀 Наворот режим<small class="hint">${x.nvm === null || x.nvm === undefined ? "как в настройках" : "вручную"}</small></span><label class="sw"><input type="checkbox" data-inv="${x.id}" ${x.nv ? "checked" : ""}><span></span></label></div>` : ""}
+      ${x.nv || x.ag ? `<div class="ic-tg"><button data-iag="${x.id}" class="${x.ag ? "ok" : ""}" ${x.ag ? "" : "disabled"} style="grid-column:1/-1">${x.ag ? "📝 Доп. соглашение подписано · " + esc(x.ag) : "📝 Доп. соглашение — клиент ещё не подписал"}</button></div>` : ""}</div>`).join("")}</div>`
       : `<div class="card empty">Рассрочек пока нет</div>`}`;
   if (cliTab === "debt") body = (c.debts.length ? `<div class="card" style="padding:4px 16px">${c.debts.map(debtRow).join("")}</div>` : `<div class="card empty">Долгов нет</div>`)
     + (c.pays.length ? `<div class="tx-date"><span>Погашения</span><span class="hint" style="font-size:13px">${sm(c.pays.reduce((a, x) => a + x.amount, 0))}</span></div>
@@ -10803,6 +11725,8 @@ async function shopClient() {
     cpost({action: "delete", id: c.id}).then(r => { toast(r.msg); if (r.ok) { shopSub = shopSubPrev || "clients"; shopSubPrev = null; renderShop(); } }).catch(e => toast(e.message)));
   if ($("cn-add")) $("cn-add").onclick = () => { const t = $("cn-text").value.trim(); if (!t) return toast("Напишите заметку");
     cpost({action: "note_add", id: c.id, text: t}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); };
+  if ($("rk-silver")) $("rk-silver").onchange = e => cpost({action: "silver", id: c.id, on: e.target.checked})
+    .then(r => { toast(r.msg); if (r.ok) c.silver_offer = e.target.checked; else e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   if ($("cc-trial")) $("cc-trial").onchange = e => cpost({action: "trial", id: c.id, on: e.target.checked})
     .then(r => { toast(r.msg); if (!r.ok) e.target.checked = !e.target.checked; }).catch(x => { toast(x.message); e.target.checked = !e.target.checked; });
   document.querySelectorAll("[data-cns]").forEach(b => b.onclick = () => {  // заметка продажи → открыть эту продажу в «Истории»
@@ -10819,6 +11743,9 @@ async function shopClient() {
   ["cc-frz", "cc-frz-p"].forEach(id => { if ($(id)) $(id).onclick = e => { e.stopPropagation(); cliTab = "bonus"; shopClient(); }; });
   if ($("cc-debt")) $("cc-debt").onclick = () => { cliTab = "debt"; shopClient(); };
   if ($("cc-inst")) $("cc-inst").onclick = () => { cliTab = "inst"; shopClient(); };
+  if ($("cc-inv")) $("cc-inv").onclick = () => { cliTab = "inv"; shopClient(); };
+  if ($("cc-inv-add")) $("cc-inv-add").onclick = () => invAddSheet(c);
+  if (cliTab === "inv") bindInvest();
   if ($("cc-inst-add")) $("cc-inst-add").onclick = () => instSheet(c);
   document.querySelectorAll("[data-ibg]").forEach(b => b.onclick = async () => {
     const x = (c.inst || []).find(i => i.id === +b.dataset.ibg); if (!x) return;
@@ -10837,6 +11764,16 @@ async function shopClient() {
     $("is-cancel").onclick = invSheetClose;
     $("is-ok").onclick = () => { const v = $("fz-a").value.trim(), a = v === "" ? def : snum(v); if (!a) return toast("Введите сумму или нажмите «Убрать бонус»"); send(a); };
     if ($("fz-del")) $("fz-del").onclick = () => tg.showConfirm("Убрать замороженный бонус у этого договора?", ok => ok && send(0));
+  });
+  document.querySelectorAll("[data-inv]").forEach(b => b.onchange = () => cpost({action: "inst_nav", sale_id: +b.dataset.inv, on: b.checked})
+    .then(r => { toast(r.msg); if (r.ok) shopClient(); else b.checked = !b.checked; }).catch(e => { toast(e.message); b.checked = !b.checked; }));
+  document.querySelectorAll("[data-iag]").forEach(b => b.onclick = async () => {
+    try { const r = await cpost({action: "inst_agreement", sale_id: +b.dataset.iag}); if (!r.ok) return toast(r.msg);
+      invSheet(`<h3>📝 Доп. соглашение${r.contract ? " · договор №" + esc(r.contract) : ""}</h3>
+        <div class="hint" style="font-size:13px;margin-bottom:8px">✅ Клиент согласился в кабинете ${esc(r.at)} · ${esc(r.phone)}${r.bot_uid ? " · Telegram " + r.bot_uid : ""} · ${r.lang === "uz" ? "на узбекском" : "на русском"} · код ${esc(r.hash)}</div>
+        <pre style="white-space:pre-wrap;font:13px/1.5 inherit;font-family:inherit;max-height:55vh;overflow:auto;background:var(--soft,#f4f4f5);padding:12px;border-radius:12px;margin:0 0 10px">${esc(r.text)}</pre>
+        <button class="btn btn-main" style="width:100%" id="is-cancel">Закрыть</button>`);
+      $("is-cancel").onclick = invSheetClose; } catch (e) { toast(e.message); }
   });
   document.querySelectorAll("[data-icn]").forEach(b => b.onclick = () => {
     const x = (c.inst || []).find(i => i.id === +b.dataset.icn); if (!x) return;
@@ -10927,6 +11864,54 @@ function exchScan() {
   };
   $("is-cancel").onclick = () => { stop(); invSheetClose(); };
   $("is-ok").onclick = () => { const v = $("xs-c").value.replace(/\D/g, ""); if (v.length < 6) return toast("Введите 6 цифр"); show(v); };
+}
+/* RADI Invest: ERP → карточка клиента → «Инвестиции» → «＋ Добавить» (деньги уже получены; дата начала — можно задним числом) */
+function invAddSheet(c) {
+  const I = c.invest, st = (data.invest_cfg && data.invest_cfg.settings) || {}, curs = (data.invest_cfg && data.invest_cfg.currencies) || [{key: "UZS", sign: "сум"}];
+  const kinds = [["mudaraba", "📈 В торговлю (Мудараба)"], ["murabaha", "🤝 Рассрочка (Мурабаха)"]].filter(k => I.kinds[k[0]] !== false);
+  if (!kinds.length) return toast("Все виды инвестиций выключены в настройках");
+  let K = kinds[0][0], cur = curs[0].key, term = null, paid = 0;
+  const terms = () => K === "murabaha" ? I.mur_terms : I.terms;
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  invSheet(`<h3>💰 Новая инвестиция</h3><div class="hint" style="font-size:12.5px;margin-bottom:10px">${esc(c.name || "")} · деньги уже получены — инвестиция сразу начнёт работать с даты начала</div>
+    <div class="f-lbl">Вид</div><div class="chips" id="ia-k"></div>
+    <div class="f-lbl" style="margin-top:10px">Валюта</div><div class="chips" id="ia-c"></div>
+    <div class="f-lbl" style="margin-top:10px">Сумма</div><input id="ia-a" inputmode="decimal" autocomplete="off" placeholder="Сумма">
+    <div class="f-lbl" style="margin-top:6px">Срок, мес.</div><div class="chips" id="ia-t"></div>
+    <div class="f-lbl" style="margin-top:10px">Дата начала</div><input id="ia-d" type="date" value="${today}" max="${today}">
+    <div id="ia-pc-w" class="hidden"><div class="f-lbl" style="margin-top:10px">Уже выплачено</div>
+      <div style="display:flex;align-items:center;gap:10px"><button type="button" class="btn btn-soft btn-sm" id="ia-pc-m">−</button><b id="ia-pc" style="font-size:18px;min-width:24px;text-align:center">0</b>
+        <button type="button" class="btn btn-soft btn-sm" id="ia-pc-p">＋</button><span class="hint" id="ia-pc-of"></span></div>
+      <div class="hint" style="font-size:12px;margin-top:4px">Эти выплаты сразу будут ✅ получены — без подтверждения</div></div>
+    <div class="inv-calc" id="ia-r" style="margin-top:10px"></div>${sheetBtns("Добавить")}`);
+  const num = () => +String($("ia-a").value).replace(/[^\d.,]/g, "").replace(",", ".") || 0;
+  const draw = () => {
+    if (!terms().includes(term)) term = terms().includes(12) ? 12 : terms()[0];
+    $("ia-k").innerHTML = kinds.map(([k, t]) => `<button type="button" class="${k === K ? "on" : ""}" data-k="${k}">${t}</button>`).join("");
+    $("ia-c").innerHTML = curs.map(x => `<button type="button" class="${x.key === cur ? "on" : ""}" data-c="${x.key}">${esc(x.sign)}</button>`).join("");
+    $("ia-t").innerHTML = terms().map(t => `<button type="button" class="${t === term ? "on" : ""}" data-t="${t}">${t}</button>`).join("");
+    $("ia-k").querySelectorAll("button").forEach(b => b.onclick = () => { K = b.dataset.k; draw(); });
+    $("ia-c").querySelectorAll("button").forEach(b => b.onclick = () => { cur = b.dataset.c; draw(); });
+    $("ia-t").querySelectorAll("button").forEach(b => b.onclick = () => { term = +b.dataset.t; draw(); });
+    paid = Math.min(paid, term); $("ia-pc").textContent = paid; $("ia-pc-of").textContent = "из " + term; $("ia-pc-w").classList.toggle("hidden", K !== "murabaha");
+    const a = num(), cfg = data.invest_cfg || {}, sm2 = n => invSum(n, cur);
+    let r = "";
+    if (a && K === "murabaha") {
+      const prev = invKind; invKind = "murabaha"; const p = murPct(a, cur); invKind = prev;
+      r = p === null ? '<span style="color:var(--orange)">Проверьте сумму</span>'
+        : `Наценка ${pctS(p)}% в мес. · ${pctS(Math.round(p * term * 100) / 100)}% за срок<br>Вернуть: <b>${sm2(a * (1 + p * term / 100))}</b> · по <b>${sm2(a * (1 + p * term / 100) / term)}</b> в месяц`;
+    } else if (a) r = `Ожидаемая доля прибыли: <b>${sm2(a * cfg.annual_min / 100 * term / 12)} – ${sm2(a * cfg.annual_max / 100 * term / 12)}</b>`;
+    $("ia-r").innerHTML = r || '<span class="hint">Введите сумму</span>';
+  };
+  $("ia-a").oninput = draw; draw();
+  $("ia-pc-m").onclick = () => { paid = Math.max(0, paid - 1); draw(); };
+  $("ia-pc-p").onclick = () => { paid = Math.min(term, paid + 1); draw(); };
+  $("is-cancel").onclick = invSheetClose;
+  $("is-ok").onclick = async () => {
+    if (!num()) return toast("Введите сумму");
+    try { const r = await cpost({action: "inv_add", id: c.id, itype: K, currency: cur, amount: String(num()), months: term, start: $("ia-d").value, paid_count: K === "murabaha" ? paid : 0});
+      toast(r.msg); if (r.ok) { invSheetClose(); cliTab = "inv"; shopClient(); } } catch (e) { toast(e.message); }
+  };
 }
 function instSheet(c) {
   const types = shopS.pay_types.filter(t => t.active && t.kind === "nasiya"), pctD = c.bonus_pct_default || 29;
@@ -11414,7 +12399,9 @@ async function shopReport(kind) {
       ${kv("Бонусы", sm(r.bonus))}${kv("Продано товаров, шт.", r.units)}${kv("Выдано в долг (не в выручке)", `<span style="color:var(--red)">${sm(r.debt)}</span>`)}${kv("Погашено долгов", `<span style="color:var(--green)">${sm(r.repaid)}</span>`)}${kv("Возвратов", r.returns)}</div>
     ${r.by_pay.length ? `<div class="card"><b>💳 По оплатам</b>${bars(r.by_pay)}</div>` : ""}
     ${r.by_point.length ? `<div class="card"><b>🏪 По магазинам</b>${bars(r.by_point)}</div>` : ""}
-    ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}`;
+    ${r.by_day.length > 1 ? `<div class="card"><b>📅 По дням</b>${bars(r.by_day)}</div>` : ""}
+    ${r.tiers ? `<div class="card"><b>💎 Уровни клиентов</b>${kv("Обменов Plus выдано (покупок Plus)", r.tiers.plus_given)}${kv("Обменов Plus сделано", r.tiers.plus_used)}
+      <div class="hint" style="margin:10px 0 2px">Начислено кэшбэка (баллов) по уровням</div>${r.tiers.cash.map(([k, v, n]) => kv(esc(k) + ` <small class="hint">${n} покуп.</small>`, sm(v))).join("")}</div>` : ""}`;
   if (kind === "sellers") h = r.items.length ? r.items.map((x, i) => `<div class="card"><div class="inv-top"><b style="font-size:16px">${i + 1}. ${esc(x.name)}</b><b class="tx-a">${sm(x.total)}</b></div>
       <div class="pmeta" style="margin-top:6px"><span>${x.count} продаж · ср. чек ${sm(x.avg)}</span><span>${x.clients} клиентов</span></div>
       ${x.repaid ? `<div class="hint" style="font-size:12.5px;color:var(--green)">💳 в том числе погашения долгов ${sm(x.repaid)}</div>` : ""}
@@ -11579,7 +12566,7 @@ function helpSheet() {
 }
 /* --- настройки: список разделов (как в BILLZ) → раздел --- */
 let setSec = null;
-const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP", exch: "Дни обмена", cf: "Поля клиента"};
+const SET_SECS = {profile: "Профиль", ui: "Интерфейс", shops: "Магазины", money: "Валюты и оплаты", loyalty: "Баллы лояльности", promo: "Промокоды", tags: "Этикетка", xpbot: "XUPING Bonus из ERP", exch: "Рассрочки и обмен", cf: "Поля клиента"};
 /* Настройки → «🗂 Поля клиента»: списки значений 4 полей; группы BILLZ, которые программа не разложила сама — владелец относит к полю */
 async function cfSettings(back, r) {
   $("sh-title").textContent = "Поля клиента";
@@ -11602,14 +12589,20 @@ async function cfSettings(back, r) {
 }
 /* Настройки → «🔁 Дни обмена»: в какие дни клиент может взять QR обмена (по умолчанию только пятница) — только владелец */
 async function exchDaysSettings(back) {
-  $("sh-title").textContent = "Дни обмена";
+  $("sh-title").textContent = "Рассрочки и обмен";
   let r; try { r = await api("/api/shop/settings", {action: "exch_days_get"}); } catch (e) { $("shop-body").innerHTML = back + `<div class="card empty">${esc(e.message)}</div>`; return; }
   if (shopSub !== "set" || setSec !== "exch") return;
   const NM = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"], sel = new Set(r.days || [4]);
-  $("shop-body").innerHTML = back + `<div class="card"><h3>🔁 Дни обмена</h3>
+  $("shop-body").innerHTML = back + `<div class="card"><div class="sw-row" style="border:0;padding-top:0"><div><b>🚀 Наворот режим в рассрочках</b>
+        <div class="hint" style="font-size:12.5px">У клиента в кабинете договор открывается с вкладками Инфо · Обмен · Бонус · Rozilik (доп. соглашение с согласием). Выключено — простой список, как раньше. Договор, где режим включён или выключен вручную (карточка клиента → Рассрочки), остаётся как вы поставили.</div></div>
+        <label class="sw"><input type="checkbox" id="nav-all" ${shopS.settings.nav_mode ? "checked" : ""}><span></span></label></div></div>
+    <div class="card"><h3>🔁 Дни обмена</h3>
       <div class="hint" style="font-size:13px;margin:-4px 0 10px">В эти дни клиент в кабинете XUPING Bonus может взять QR-код обмена (1 обмен в день). Для теста можно включить ещё день, потом снять.</div>
       ${NM.map((n, i) => `<label class="sw-row" style="cursor:pointer"><b>${n}</b><span class="sw"><input type="checkbox" data-xd="${i}" ${sel.has(i) ? "checked" : ""}><span></span></span></label>`).join("")}
       <button class="btn btn-main" style="width:100%;margin-top:12px" id="xd-save">Сохранить</button></div>`;
+  $("nav-all").onchange = e => api("/api/shop/settings", {action: "settings", nav_mode: e.target.checked})
+    .then(x => { toast(x.ok ? (e.target.checked ? "🚀 Наворот режим включён для всех договоров" : "Наворот режим выключен (кроме включённых вручную)") : x.msg); if (x.ok) shopS.settings.nav_mode = e.target.checked; else e.target.checked = !e.target.checked; })
+    .catch(er => { toast(er.message); e.target.checked = !e.target.checked; });
   $("xd-save").onclick = () => { const days = [...document.querySelectorAll("[data-xd]")].filter(x => x.checked).map(x => +x.dataset.xd);
     api("/api/shop/settings", {action: "exch_days", days}).then(x => { toast(x.msg); if (x.ok) exchDaysSettings(back); }).catch(e => toast(e.message)); };
   if ($("set-back")) $("set-back").onclick = () => { setSec = null; renderShop(); };
@@ -11701,7 +12694,7 @@ function shopSettings() {
         ${set ? row("money", "💵", "Валюты и оплаты", "Валюты · Тип оплат") : ""}</div>` : ""}
       ${set ? `<div class="card set-list">${row("loyalty", "🎁", "Баллы лояльности", "% · оплата баллами · сгорание")}${row("promo", "🏷", "Промокоды", `${(S.promos || []).length} шт.`)}</div>
       <div class="card set-list">${row("tags", "🖨", "Этикетка (ценник)", "Расположение · Размер · Жирность")}</div>` : ""}
-      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}${row("exch", "🔁", "Дни обмена", "когда клиент может взять QR обмена")}${row("cf", "🗂", "Поля клиента", "Город · Тип магазина · Чей клиент · Тип оплаты")}</div>` : ""}`;
+      ${own ? `<div class="card set-list">${row("xpbot", "📲", "XUPING Bonus из ERP", "Все клиенты XUPING — кабинет из RADI ERP")}${row("exch", "🚀", "Рассрочки и обмен", "Наворот режим · дни обмена")}${row("cf", "🗂", "Поля клиента", "Город · Тип магазина · Чей клиент · Тип оплаты")}</div>` : ""}`;
     document.querySelectorAll("[data-ss]").forEach(b => b.onclick = () => {
       if (b.dataset.ss === "staff") { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); return; }
       setSec = b.dataset.ss; renderShop(); window.scrollTo(0, 0); });
@@ -11741,6 +12734,9 @@ function shopSettings() {
       <div class="two"><div><div class="f-lbl" style="margin-top:0">% по умолчанию</div><input id="ss-pct" inputmode="decimal" value="${st.loyalty_pct}"></div>
         <div><div class="f-lbl" style="margin-top:0">Оплата баллами до, %</div><input id="ss-lim" inputmode="decimal" value="${st.spend_limit_pct}"></div></div>
       <div class="f-lbl">Сгорание: через сколько дней без покупок (0 — не сгорают)</div><input id="ss-exp" inputmode="numeric" value="${st.loyalty_expire_days}">
+      ${S.company === 1 ? `<div class="f-lbl">💎 Кэшбэк уровня Plus, % (личный % клиента — главнее)</div><input id="ss-plus" inputmode="decimal" value="${st.plus_pct ?? 30}">` : ""}
+      ${S.company === 1 ? `<div class="f-lbl">🥈 Минимум покупок для Silver, UZS (0 — выключено)</div><input id="ss-silver" inputmode="numeric" value="${st.silver_min ? sm(st.silver_min) : ""}" placeholder="например 10 000 000">
+      <div class="hint" style="font-size:12px;margin:4px 2px 0">Клиент Bronza набрал эту сумму покупок за всё время — у него само включается «🥈 Повышение до Silver» и приходит сообщение в боте. Выключить можно вручную в карточке.</div>` : ""}
       <div class="sw-row" style="border-top:1px solid var(--line)"><div><b>ERP — основной для клиентов</b><div class="hint" style="font-size:12px">«Спасибо за покупку» и баллы в кабинете клиента — из ERP. На тестовый месяц оставьте выключенным.</div></div>
         <label class="sw"><input type="checkbox" id="ss-live" ${st.client_live ? "checked" : ""}><span></span></label></div>
       <button class="btn btn-main" style="width:100%;margin-top:10px" id="ss-save">Сохранить</button></div>`;
@@ -11762,7 +12758,7 @@ function shopSettings() {
   if ($("sp-edit")) $("sp-edit").onclick = () => { shopCoPage = S.company; shopSub = "company"; shopSubPrev = "set"; renderShop(); window.scrollTo(0, 0); };
   if ($("fx-save")) $("fx-save").onclick = () => post({action: "fx", USD: $("fx-usd").value, CNY: $("fx-cny").value});
   if ($("ss-save")) $("ss-save").onclick = () => post({action: "settings", loyalty_pct: $("ss-pct").value, spend_limit_pct: $("ss-lim").value,
-    loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked});
+    loyalty_expire_days: $("ss-exp").value, client_live: $("ss-live").checked, ...($("ss-silver") ? {silver_min: snum($("ss-silver").value)} : {}), ...($("ss-plus") ? {plus_pct: $("ss-plus").value} : {})});
   if ($("pt-list")) {  // «💳 Типы оплаты»: одна таблица, «＋ Добавить», одна кнопка «Сохранить»
     const KIND = {normal: "Обычная", nasiya: "❄︎ Рассрочка (замороженный бонус)", debt: "📝 В долг"};
     const pt = S.pay_types.map(t => ({id: t.id, icon: t.icon || "💳", title: t.title, kind: t.kind, active: !!t.active}));
@@ -11969,7 +12965,7 @@ $("as-save").onclick = () => {
 const MS_KIND = {delete: "удаление", contact: "контакт/ссылка", edit: "редактирование", ttl: "исчезающее", other: "другое"};
 // Приложение RADI Chat (вход по номеру) передаёт аккаунт — показываем только его номер.
 const MS_ME = (() => { const q = new URLSearchParams(location.search); return {tg: q.get("me_tg") || "", phone: q.get("me_phone") || ""}; })();
-const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты"};
+const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты", sessions: "🔐 Активные сессии"};
 let msAdd = null;          // подключение номера: {id}
 let msPage = {num: 0, sub: ""};  // открытый номер и раздел ("" — меню номера; general — «Общие»)
 let msLocked = false;      // приложение: только свой номер, без списка
@@ -11987,7 +12983,7 @@ function msgrRender(r) {
   msDraw();
 }
 function msGo(num, sub) {
-  msPage = {num: num || 0, sub: sub || ""};
+  msPage = {num: num || 0, sub: sub || ""}; window._msSel = null; window._msShow = 0;
   msgrApi({}); window.scrollTo(0, 0);
 }
 function msDraw() {
@@ -12007,7 +13003,7 @@ function msDraw() {
   if (onNum) {
     $("ms-title").textContent = msPage.sub ? MS_SUBS[msPage.sub] : "📞 " + n.title;
     $("ms-sub").textContent = msPage.sub ? n.title + " · " + n.phone : n.phone + " · " + (n.ready ? "подключён" : "подключение не завершено");
-    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats}[msPage.sub] || msDrawNum)(r, n);
+    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats, sessions: msDrawSessions}[msPage.sub] || msDrawNum)(r, n);
     return;
   }
   $("ms-title").textContent = "📱 RADI Chat";
@@ -12030,7 +13026,7 @@ function msDrawHome(r) {
       const s = st[String(n.id)] || {};
       return `<button class="card row-btn" data-ms-open="${n.id}" style="margin:0 0 8px;padding:14px 12px !important">
         <span class="ri">${n.ready ? "📞" : "⏳"}</span>
-        <span class="rt"><b>${esc(n.title)}</b><span style="font-weight:500">${esc(n.phone)} · ${s.managers || 0} менедж. · ${s.chats || 0} чатов${n.ready ? "" : " · не завершено"}</span></span>
+        <span class="rt"><b>${esc(n.title)}</b><span style="font-weight:500">${esc(n.phone)} · ${s.managers || 0} менедж. · ${s.chats || 0} чатов${n.ready ? "" : " · не завершено"}</span>${s.err ? `<span style="display:block;font-weight:600;color:#ffb35c;font-size:12px">⚠️ Чаты не загружаются: ${esc(s.err)}</span>` : ""}</span>
         <span class="ra">›</span></button>`; }).join("")
     : `<div class="hint">${r.numbers_enabled ? "Пока ни одного номера" : "⚠️ На сервере нет TG_API_ID / TG_API_HASH — добавьте их в Railway → Variables"}</div>`;
   document.querySelectorAll("[data-ms-open]").forEach(b => b.onclick = () => msGo(Number(b.dataset.msOpen), ""));
@@ -12039,7 +13035,7 @@ function msDrawHome(r) {
 /* --- страница номера: меню разделов --- */
 function msDrawNum(r, n) {
   const c = r.num_cfg || {}, st = (r.num_stats || {})[String(n.id)] || {};
-  const stg = c.stages || {}, F = r.funnels || [];
+  const stg = c.stages || {}, F = c.funnels || r.funnels || [];
   const mg = (c.managers || []).map(m => m.name);
   const row = (sub, ic, t, s) => `<button class="card row-btn" data-ms-sub="${sub}"><span class="ri">${ic}</span><span class="rt"><b>${t}</b><span style="font-weight:500">${esc(s)}</span></span><span class="ra">›</span></button>`;
   $("ms-root").innerHTML =
@@ -12047,9 +13043,13 @@ function msDrawNum(r, n) {
     row("mgr", "👥", "Менеджеры", mg.length ? mg.join(", ") : "пока нет — добавьте") +
     row("robot", "🤖", "Робот-распределитель", (r.assign_modes || {})[c.assign_mode] || "") +
     row("chats", "💬", "Чаты", `${st.chats || 0} чатов`) +
+    row("sessions", "🔐", "Активные сессии", "все входы в этот Telegram-аккаунт: где, когда, кто") +
     `<div class="card" style="margin-top:6px"><div id="ms-ren-box" style="display:flex;gap:8px;align-items:center">
         <span style="flex:1"><b>✏️ Название номера</b><div class="hint" style="font-size:12px">видно сотруднику в профиле приложения</div></span>
         <button class="btn btn-soft" id="ms-ren" style="padding:8px 12px">Изменить</button></div>
+      <div id="ms-pw-box" style="display:flex;gap:8px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <span style="flex:1"><b>🔑 Облачный пароль</b><div class="hint" style="font-size:12px">если сменили пароль в Telegram или вход менеджера пишет «пароль не принят»</div></span>
+        <button class="btn btn-soft" id="ms-pw" style="padding:8px 12px">Обновить</button></div>
       ${msLocked ? "" : `<button class="btn btn-soft" id="ms-num-del" style="width:100%;margin-top:12px;color:var(--red)">🗑 Удалить номер</button>`}</div>`;
   document.querySelectorAll("[data-ms-sub]").forEach(b => b.onclick = () => msGo(n.id, b.dataset.msSub));
   $("ms-ren").onclick = () => {
@@ -12061,6 +13061,17 @@ function msDrawNum(r, n) {
     $("ms-ren-ok").onclick = save; inp.onkeydown = e => { if (e.key === "Enter") save(); };
     $("ms-ren-no").onclick = () => msDraw();
   };
+  $("ms-pw").onclick = () => {
+    const box = $("ms-pw-box");
+    box.style.flexWrap = "wrap";
+    box.innerHTML = `<div class="hint" style="width:100%;font-size:12px">Введите текущий облачный пароль этого Telegram-аккаунта (Настройки → Конфиденциальность → Облачный пароль). Сервер проверит его в Telegram и сохранит зашифрованным.</div>
+      <input id="ms-pw-in" type="password" autocomplete="new-password" style="flex:1;margin:0;min-width:0" placeholder="Облачный пароль">
+      <button class="btn btn-main" id="ms-pw-ok" style="padding:8px 14px">✓</button><button class="btn btn-soft" id="ms-pw-no" style="padding:8px 12px">✕</button>`;
+    const inp = $("ms-pw-in"); inp.focus();
+    const save = () => { if (!inp.value) return toast("Введите пароль"); $("ms-pw-ok").disabled = true; toast("Проверяю в Telegram…"); msgrApi({action: "num_cloudpw", number_id: n.id, password: inp.value}).then(() => { if ($("ms-pw-ok")) $("ms-pw-ok").disabled = false; }); };
+    $("ms-pw-ok").onclick = save; inp.onkeydown = e => { if (e.key === "Enter") save(); };
+    $("ms-pw-no").onclick = () => msDraw();
+  };
   if ($("ms-num-del")) $("ms-num-del").onclick = async () => {
     if (!await msConfirm("Удалить рабочий номер с сервера? Новые входы на него будут невозможны.")) return;
     msPage = {num: 0, sub: ""}; msgrApi({action: "num_remove", number_id: n.id});
@@ -12069,16 +13080,22 @@ function msDrawNum(r, n) {
 
 /* --- 🗂 Воронки и этапы номера --- */
 function msDrawStages(r, n) {
-  const c = r.num_cfg || {}, F = r.funnels || [];
+  const c = r.num_cfg || {}, F = c.funnels || r.funnels || [];
   const others = (r.numbers || []).filter(x => x.id !== n.id);
   $("ms-root").innerHTML = `<div class="card">
       <div class="hint" style="margin-bottom:10px">У каждой воронки этого номера — свои этапы (до 10). В приложении у менеджеров этого номера этапы — вкладками.</div>
-      <div class="quick" id="fs-tabs" style="margin:0 0 10px">${F.map((f, i) => `<button data-fs="${i + 1}">${esc(f)}</button>`).join("")}</div>
+      <div style="display:flex;gap:6px;align-items:center;margin:0 0 10px"><div class="quick" id="fs-tabs" style="margin:0;flex:1">${F.map((f, i) => `<button data-fs="${i + 1}">${esc(f)}</button>`).join("")}</div>
+        <button class="btn btn-soft" id="fs-ren" title="Переименовать воронки" style="padding:8px 11px;flex:none">✏️</button></div>
+      <div id="fs-ren-box" class="hidden" style="margin:0 0 12px;padding:10px;border:1px solid var(--line);border-radius:12px">
+        <b>✏️ Названия воронок</b><div class="hint" style="font-size:12px;margin:2px 0 8px">Только у этого номера. Менеджеры увидят новые названия вкладок в приложении.</div>
+        ${F.map((f, i) => `<input class="fs-fn" value="${esc(f)}" maxlength="20" placeholder="Воронка ${i + 1}" style="width:100%;margin:0 0 6px">`).join("")}
+        <div style="display:flex;gap:6px"><button class="btn btn-main" id="fs-ren-ok" style="flex:1">💾 Сохранить названия</button>
+          <button class="btn btn-soft" id="fs-ren-def" style="flex:none;padding:8px 10px" title="Вернуть стандартные">↺</button></div></div>
       <div id="fs-list"></div>
       <button class="btn btn-soft" id="fs-add" style="width:100%;margin-bottom:8px">➕ Добавить этап</button>
       <button class="btn btn-main" id="fs-save" style="width:100%">💾 Сохранить этапы</button></div>
     ${others.length ? `<div class="card"><b>📋 Скопировать этапы с другого номера</b>
-      <div class="hint" style="font-size:12px;margin:4px 0 8px">Все три воронки заменятся этапами выбранного номера</div>
+      <div class="hint" style="font-size:12px;margin:4px 0 8px">Все три воронки (этапы и названия) заменятся как у выбранного номера</div>
       <select id="fs-copy-from" style="width:100%;margin-bottom:8px">${others.map(x => `<option value="${x.id}">📞 ${esc(x.title)}</option>`).join("")}</select>
       <button class="btn btn-soft" id="fs-copy" style="width:100%">📋 Скопировать</button></div>` : ""}`;
   let cur = window._fsFunnel || 1;
@@ -12091,6 +13108,9 @@ function msDrawStages(r, n) {
     if (v.length >= 10) return toast("Максимум 10 этапов");
     v.push(""); fsRender(v);
   };
+  $("fs-ren").onclick = () => $("fs-ren-box").classList.toggle("hidden");
+  $("fs-ren-ok").onclick = () => msgrApi({action: "set_funnels", number_id: n.id, names: [...document.querySelectorAll(".fs-fn")].map(x => x.value.trim())});
+  $("fs-ren-def").onclick = () => { const D = r.funnels || []; document.querySelectorAll(".fs-fn").forEach((x, i) => x.value = D[i] || ""); };
   $("fs-save").onclick = () => {
     const names = [...$("fs-list").querySelectorAll(".fs-in")].map(x => x.value.trim()).filter(Boolean);
     if (!names.length) return toast("Нужен хотя бы один этап");
@@ -12119,14 +13139,14 @@ function fsRender(stages) {
 /* --- 👥 Менеджеры номера: логин и пароль, телефоны, доступы --- */
 function msDrawMgr(r, n) {
   const c = r.num_cfg || {}, CM = r.contacts_modes || {};
-  const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)"];
+  const SEE = ["не видит чужие чаты", "видит чужие чаты (только чтение)", "👑 новый менеджер — видит все чаты"];
   const ids = (c.managers || []).map(m => m.uid);
   const card = uid => {
     const x = (r.staff || []).find(s => s.uid === uid) || {uid, name: "#" + uid, perms: {}};
     const lg = (r.logins || []).find(l => l.staff_uid === uid);
     const ses = ((r.sessions || []).find(g => g.staff_uid === uid) || {funnels: []}).funnels.filter(f => f.number_id === n.id);
     return `<details style="padding:10px 0;border-bottom:1px solid var(--line)">
-      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">${lg ? "логин: " + esc(lg.login) : "без логина"} · 📱 ${ses.length}${x.custom ? " · свои доступы" : ""}</span></summary>
+      <summary><b>${esc(x.name)}</b> <span class="hint" style="font-size:12px">${lg ? "логин: " + esc(lg.login) : "без логина"} · 📱 ${ses.length}${x.custom ? " · свои доступы" : ""}${x.see_others === 2 ? " · 👑 все чаты" : ""}</span></summary>
       <div style="padding:8px 0 2px">
         <div class="hint" style="font-size:12px;margin-bottom:4px">🔑 Вход</div>
         <input data-ml-login="${uid}" value="${esc(lg ? lg.login : "")}" placeholder="Логин (латиница)" autocomplete="off" autocapitalize="none" style="margin-bottom:6px">
@@ -12142,6 +13162,7 @@ function msDrawMgr(r, n) {
         ${msPermList(r).map(([k, t]) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0">
           <span style="flex:1">${esc(t)}</span><label class="sw"><input type="checkbox" data-sp="${uid}" data-k="${k}" ${x.perms[k] ? "checked" : ""}><span></span></label></div>`).join("")}
         <select data-see="${uid}" style="width:100%;margin:6px 0">${SEE.map((t, i) => `<option value="${i}" ${x.see_others === i ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="hint" style="font-size:12px;margin:-2px 0 6px">👑 Новый менеджер — для первого менеджера на номере: видит все чаты номера (и старые, и новые, в любой папке) и пишет во все. Скрыть отдельные чаты — раздел «Чаты». Когда появится второй менеджер — поставьте ему обычный режим и включите «Робот».</div>
         <div class="hint" style="font-size:12px">📇 Контакты и поиск</div>
         <select data-cm="${uid}" style="width:100%;margin:4px 0 8px"><option value="">как в шаблоне (${esc(CM[(r.assign || {}).contacts_mode] || "")})</option>${Object.entries(CM).map(([k, t]) => `<option value="${k}" ${x.contacts_own === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
         <div style="display:flex;gap:8px"><button class="btn btn-main" data-sp-save="${uid}" style="flex:1">💾 Сохранить доступы</button>
@@ -12219,26 +13240,127 @@ function msDrawRobot(r, n) {
   };
 }
 
-/* --- 💬 Чаты номера: кому назначен --- */
+/* --- 💬 Чаты номера: кому назначен, скрыть, массово --- */
 function msDrawChats(r, n) {
   const c = r.num_cfg || {}, mine = (c.managers || []).map(m => m.uid);
   const staff = [...(r.staff || [])].sort((a, b) => (mine.includes(b.uid) ? 1 : 0) - (mine.includes(a.uid) ? 1 : 0));
   const opts = `<option value="0">— свободный —</option>` + staff.map(x => `<option value="${x.uid}">${mine.includes(x.uid) ? "👥 " : ""}${esc(x.name)}</option>`).join("");
-  const q = window._msQ || "";
+  const q = window._msQ || "", flt = window._msF || "all";
+  const all = r.chats || [];
+  // воронки номера — для групп и каналов (в приложении группы показываются в своей воронке, без этапов)
+  const FN = c.funnels || r.funnels || [], STG = c.stages || {};
+  const fsOpts = FN.map((f, i) => `<option value="${i + 1}:1">🗂 ${esc(f)}</option>`).join("");
+  // личные чаты: воронка и этап (в приложении у личных чатов этапы — вкладки)
+  const fsFull = FN.map((f, i) => `<optgroup label="${esc(f)}">${(STG[String(i + 1)] || ["Новый"]).map((st, j) =>
+    `<option value="${i + 1}:${j + 1}">${esc(f)} → ${esc(st)}</option>`).join("")}</optgroup>`).join("");
+  const kindOf = ch => ch.kind || (ch.group ? "group" : "user");
+  const FLT = {all: () => true, user: ch => kindOf(ch) === "user", bot: ch => kindOf(ch) === "bot",
+    channel: ch => kindOf(ch) === "channel", group: ch => kindOf(ch) === "group",
+    free: ch => !ch.staff_uid && !ch.hidden, hidden: ch => ch.hidden};
+  const list = all.filter(FLT[flt] || FLT.all);
+  const cnt = k => all.filter(FLT[k]).length;
+  const SHOW = window._msShow || 300, shown = list.slice(0, SHOW);  // длинный список — частями, чтобы телефон не тормозил
+  const sel = window._msSel instanceof Set ? window._msSel : (window._msSel = new Set());  // выбор не теряется при «Показать ещё»
+  const tab = (k, t) => `<button class="btn ${flt === k ? "btn-main" : "btn-soft"}" data-msf="${k}" style="flex:none;padding:7px 10px;font-size:13px;white-space:nowrap">${t}</button>`;
   $("ms-root").innerHTML = `<div class="card">
-      <input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0 0 8px">
-      <div class="hint" style="font-size:12px;margin-bottom:4px">Группы и каналы по умолчанию не видит никто — назначьте их здесь</div>
-      <div id="ms-chats">${(r.chats || []).length ? r.chats.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)">
-        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ch.name)}</b>
-          <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span></span>
-        <select data-as-peer="${ch.peer}" style="width:46%;margin:0">${opts}</select></div>`).join("") : `<div class="hint">Чатов пока нет</div>`}</div></div>`;
+      <div style="display:flex;gap:8px;margin:0 0 8px"><input id="ms-q" placeholder="Поиск клиента или группы" style="margin:0;flex:1">
+        <button class="btn btn-soft" id="ms-dlg-ref" title="Обновить список сейчас" style="padding:8px 12px;flex:none">🔄</button></div>
+      <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">${[["all", "Все"], ["user", "👤 Личные"], ["bot", "🤖 Боты"],
+        ["channel", "📢 Каналы"], ["group", "👥 Группы"], ["free", "Свободные"], ["hidden", "🙈 Скрытые"]].map(([k, t]) => tab(k, `${t} ${cnt(k)}`)).join("")}</div>
+      <div class="hint" style="font-size:12px;margin-bottom:6px">Отметьте чаты галочками — и назначьте их менеджеру или скройте разом. Скрытые чаты не видит ни один менеджер; вы видите их здесь и можете вернуть.</div>
+      <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px"><input type="checkbox" id="ms-all" style="width:auto;margin:0"> выбрать все (${list.length})</label>
+      <div id="ms-chats">${list.length ? shown.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);${ch.hidden ? "opacity:.55" : ""}">
+        <input type="checkbox" data-ms-pick="${ch.peer}" ${sel.has(ch.peer) ? "checked" : ""} style="width:auto;margin:0;flex:none">
+        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ch.hidden ? "🙈 " : ""}${ch.kind === "bot" ? "🤖 " : ""}${esc(ch.name)}</b>
+          <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span>
+          ${ch.group ? `<select data-fs-peer="${ch.peer}" title="Воронка" style="width:100%;margin:4px 0 0;padding:5px 8px;font-size:12px">${fsOpts}</select>`
+            : ch.kind !== "bot" ? `<select data-fs-peer="${ch.peer}" data-fs-full="1" title="Воронка и этап" style="width:100%;margin:4px 0 0;padding:5px 8px;font-size:12px">${fsFull}</select>` : ""}</span>
+        <select data-as-peer="${ch.peer}" style="width:38%;margin:0">${opts}</select>
+        <button class="btn btn-soft" data-ms-hide="${ch.peer}" data-on="${ch.hidden ? 0 : 1}" title="${ch.hidden ? "Вернуть" : "Скрыть"}" style="padding:7px 9px;flex:none">${ch.hidden ? "👁" : "🙈"}</button></div>`).join("") : `<div class="hint">Чатов нет</div>`}</div>
+      ${list.length > SHOW ? `<button class="btn btn-soft" id="ms-more" style="width:100%;margin-top:10px">⬇️ Показать ещё (показано ${SHOW} из ${list.length})</button>` : ""}</div>
+    <div id="ms-bulk" style="display:none;position:sticky;bottom:8px;z-index:5" class="card">
+      <div style="font-size:13px;margin-bottom:6px">Выбрано: <b id="ms-bn">0</b></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <select id="ms-bwho" style="flex:1 1 150px;margin:0">${opts}</select>
+        <button class="btn btn-main" id="ms-bassign" style="flex:1 1 110px">👤 Назначить</button>
+        <button class="btn btn-soft" id="ms-bhide" style="flex:1 1 90px">🙈 Скрыть</button>
+        <button class="btn btn-soft" id="ms-bshow" style="flex:1 1 90px">👁 Вернуть</button></div>
+      <div class="hint" style="font-size:12px;margin-top:8px">Переместить выбранные в воронку (у групп и каналов этап не важен):</div>
+      <div style="display:flex;gap:6px;margin-top:4px"><select id="ms-bfs" style="flex:1;margin:0;min-width:0">${fsFull}</select>
+        <button class="btn btn-soft" id="ms-bfs-go" style="flex:none">🗂 Переместить</button></div>
+      <button class="btn btn-soft" id="ms-bdel" style="width:100%;margin-top:8px;color:var(--red)">🗑 Удалить выбранные чаты</button></div>`;
   $("ms-q").value = q;
   let t = null;
-  $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
+  $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; window._msShow = 0; window._msSel = null; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
+  document.querySelectorAll("[data-msf]").forEach(b => b.onclick = () => { window._msF = b.dataset.msf; window._msShow = 0; window._msSel = null; msDrawChats(r, n); });
+  if ($("ms-more")) $("ms-more").onclick = () => { window._msShow = SHOW + 500; const y = window.scrollY; msDrawChats(r, n); window.scrollTo(0, y); };
+  $("ms-dlg-ref").onclick = () => { $("ms-dlg-ref").disabled = true; $("ms-dlg-ref").textContent = "⏳"; msgrApi({action: "dialogs_refresh"}); };
   document.querySelectorAll("[data-as-peer]").forEach(sel => {
-    const ch = r.chats.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
+    const ch = all.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
     sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value)});
   });
+  document.querySelectorAll("[data-fs-peer]").forEach(sel => {
+    const ch = all.find(x => String(x.peer) === sel.dataset.fsPeer), v = (ch && ch.fs) || [1, 1];
+    sel.value = v[0] + ":" + (sel.dataset.fsFull ? v[1] : 1); if (!sel.value) sel.value = v[0] + ":1";
+    sel.onchange = () => { const [f, st] = sel.value.split(":").map(Number); msgrApi({action: "chat_funnel", peers: [Number(sel.dataset.fsPeer)], funnel: f, stage: st}); };
+  });
+  document.querySelectorAll("[data-ms-hide]").forEach(b => b.onclick = () => msgrApi({action: "hide", peers: [Number(b.dataset.msHide)], on: b.dataset.on === "1"}));
+  const picks = () => [...sel];  // «выбрать все» — весь список, в том числе ещё не показанные
+  const upd = () => { const k = sel.size; $("ms-bulk").style.display = k ? "" : "none"; $("ms-bn").textContent = k; };
+  document.querySelectorAll("[data-ms-pick]").forEach(x => x.onchange = () => { const p = Number(x.dataset.msPick); x.checked ? sel.add(p) : sel.delete(p); upd(); });
+  $("ms-all").onchange = () => { const on = $("ms-all").checked; sel.clear(); if (on) list.forEach(ch => sel.add(ch.peer));
+    document.querySelectorAll("[data-ms-pick]").forEach(x => x.checked = on); upd(); };
+  const bulk = body => { const P = picks(); window._msSel = null; msgrApi(Object.assign({peers: P}, body)); };
+  $("ms-bassign").onclick = () => bulk({action: "assign_many", staff_uid: Number($("ms-bwho").value)});
+  $("ms-bhide").onclick = () => bulk({action: "hide", on: true});
+  $("ms-bshow").onclick = () => bulk({action: "hide", on: false});
+  $("ms-bfs-go").onclick = () => { const [f, st] = $("ms-bfs").value.split(":").map(Number);
+    const B = new Set(all.filter(x => x.kind === "bot").map(x => x.peer)), P = picks().filter(p => !B.has(p));
+    if (!P.length) return toast("Ботов в воронки не переносят");
+    window._msSel = null; msgrApi({action: "chat_funnel", peers: P, funnel: f, stage: st}); };
+  $("ms-bdel").onclick = async () => {
+    const P = picks(); if (!P.length) return;
+    if (!await msConfirm(`Удалить ${P.length} чат(ов)? Отменить нельзя.\n• Личные — у нас и у менеджеров (у клиента останутся).\n• Из групп и каналов аккаунт выйдет.\n• История в CRM сохранится.`)) return;
+    window._msSel = null; msgrApi({action: "delete_chats", peers: P});
+  };
+  $("ms-all").checked = list.length > 0 && sel.size === list.length; upd();
+}
+
+/* --- 🔐 Активные сессии рабочего аккаунта --- */
+function msDrawSessions(r, n) {
+  const S = r.num_sessions;
+  if (!S) { $("ms-root").innerHTML = `<div class="card hint">Загружаю…</div>`; return; }
+  if (!S.ok) { $("ms-root").innerHTML = `<div class="card hint">⚠️ ${esc(S.error || "Не удалось получить сессии")}</div>`; return; }
+  const ic = a => /desktop|windows|mac|linux|web/i.test(a.platform + a.app + a.device) ? "💻" : "📱";
+  const place = a => [a.region, a.country].filter(Boolean).join(", ");
+  const dm = d => d ? `${d.slice(8, 10)}.${d.slice(5, 7)} ${d.slice(11, 16)}` : "—";
+  const row = a => `<div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)">
+      <span style="font-size:24px;width:30px;text-align:center;flex:none">${a.kind === "server" ? "🖥" : ic(a)}</span>
+      <span style="flex:1;min-width:0"><b>${esc([a.device, a.app && (a.app + (a.app_version ? " " + a.app_version : ""))].filter(Boolean).join(" · ") || "Устройство")}</b>
+        <div class="hint" style="font-size:12px;line-height:1.4">${esc([place(a), a.ip].filter(Boolean).join(" · "))}${a.kind === "server" ? "" : `<br>вошёл ${esc(dm(a.created))} · был в сети ${esc(dm(a.active))}`}</div>
+        ${a.kind === "server" ? `<span class="pill" style="background:#2a2f63;color:#a9b8ff">🛡 сервер RADI</span>`
+          : a.kind === "manager" ? `<span class="pill" style="background:#1f4d33;color:#8ff0b0">👤 ${esc(a.staff || "RADI Chat")}</span>`
+          : `<span class="pill" style="background:#4a3d12;color:#ffd970">❔ не RADI Chat</span>`}
+        ${a.new ? `<span class="pill" style="background:#5a1f2a;color:#ff9aa8">⚠️ новый вход</span>` : ""}</span>
+      ${a.kind === "server" ? "" : `<button class="btn btn-soft" data-sk="${esc(a.hash)}" style="padding:8px 10px;color:var(--red);flex:none">🚪 Завершить</button>`}</div>`;
+  const grp = (k, t) => { const L = S.items.filter(a => a.kind === k); return L.length ? `<div class="card"><div class="hint" style="font-size:12px">${t}</div>${L.map(row).join("")}</div>` : ""; };
+  const others = S.items.filter(a => a.kind === "other").length;
+  $("ms-root").innerHTML = `<div class="hint" style="margin:0 2px 8px">Все входы в этот Telegram-аккаунт. Чужой вход — нажмите «🚪 Завершить».</div>` +
+    grp("server", "ЭТОТ СЕРВЕР (завершать нельзя — перестанет работать)") +
+    grp("manager", "ТЕЛЕФОНЫ МЕНЕДЖЕРОВ (RADI Chat)") +
+    grp("other", "ДРУГИЕ ВХОДЫ") +
+    (others ? `<button class="btn btn-main" id="ms-sk-all" style="width:100%">🚪 Завершить все другие входы (${others})</button>
+      <div class="hint" style="font-size:12px;margin:6px 2px 0">Телефоны менеджеров и сервер не трогаются</div>` : "") +
+    `<button class="btn btn-soft" id="ms-sk-ref" style="width:100%;margin-top:10px">🔄 Обновить</button>`;
+  document.querySelectorAll("[data-sk]").forEach(b => b.onclick = async () => {
+    if (!await msConfirm("Завершить этот вход? Устройство выйдет из аккаунта.")) return;
+    msgrApi({action: "sess_kick", hash: b.dataset.sk});
+  });
+  if ($("ms-sk-all")) $("ms-sk-all").onclick = async () => {
+    if (!await msConfirm(`Завершить все другие входы (${others})? Телефоны менеджеров и сервер останутся.`)) return;
+    msgrApi({action: "sess_kick_others"});
+  };
+  $("ms-sk-ref").onclick = () => msgrApi({});
 }
 
 /* --- ⚙️ Общие --- */
@@ -12280,7 +13402,7 @@ $("ms-save").onclick = () => {
 };
 
 async function msgrApi(body) {
-  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : ""}, body);
+  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : "", sessions: msPage.sub === "sessions"}, body);
   if (RC_APP && (MS_ME.tg || MS_ME.phone)) Object.assign(b, {me_tg: MS_ME.tg, me_phone: MS_ME.phone});
   try { const r = await api("/api/msgr/admin", b); msgrRender(r); if (r.msg) toast(r.msg); return r; } catch (e) { toast(e.message); }
 }
@@ -12936,6 +14058,12 @@ function erpFastStart() {
 function erpBg() { if (!document.hidden && view === "shop" && shopS && Date.now() - lastTouch > 20000) loadShop(true); }
 if (IS_APP && APP === "team" && !appToken.get()) location.replace("/?app=erp");  // вход в RADI Team — только из RADI ERP
 else if (IS_APP) { if (appToken.get()) { if (ERP_APP) erpFastStart(); else teamFastStart(); load(true); setInterval(ERP_APP ? erpBg : bgLoad, 30000); } else appLogin(); }
+else if (!tg.initData && window.Telegram && Telegram.WebApp && Telegram.WebApp.platform !== "unknown") (async () => {
+  // открыт кнопкой «👛 Hamyon» нижнего меню: вход по сохранённому номеру, иначе — один раз попросить номер
+  if (!clTok.get()) { const v = await clCloud(); if (v) try { localStorage.setItem(CLK, v); } catch (e) {} }
+  if (!clTok.get()) return clPhoneScreen();
+  load(true); setInterval(bgLoad, 30000);
+})();
 else if (!tg.initData) hideSplash(), $("loading").innerHTML = "Kabinetni bot ichidagi tugma orqali oching: pastdagi «🏠» tugmasini bosing va " +
   "kelgan xabardagi «🏠 Kabinetni ochish» tugmasini bosing yoki maydon chap tomonidagi «Kabinet» tugmasini bosing.<br><br>" +
   "Откройте кабинет через бота: нажмите «🏠» внизу, затем «🏠 Открыть кабинет» в сообщении бота — или кнопку «Kabinet» слева от поля ввода.<br><br>" +

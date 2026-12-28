@@ -55,7 +55,7 @@ def _init() -> None:
 def tiers_for(client_tier: str) -> tuple:
     """Клиент видит только свой раздел: Bronza — только Bronza; Silver и Gold — Silver.
     Чужой раздел в ответ сервера не попадает вообще (ни фото, ни ссылки)."""
-    return ("silver",) if client_tier in ("silver", "gold") else ("bronza",)
+    return ("silver",) if client_tier in ("silver", "gold") else ("bronza",)  # Plus — раздел Bronza (супер низкая цена — только Silver)
 
 
 _init()

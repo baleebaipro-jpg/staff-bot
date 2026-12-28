@@ -144,12 +144,14 @@ CLIENT_ACCESS = "erp"  # вход в XUPING Bonus — номер есть в RAD
 CLIENT_BILLZ = False   # бот клиентов не ходит в BILLZ (всё из RADI ERP); True — как было раньше
 BILLZ_SYNC = False     # фоновая связь с BILLZ выключена (в BILLZ больше не пробивают): проверка продаж каждые 30 с,
                        # копия продаж BILLZ в ERP, ежедневная копия клиентов BILLZ, авто-загрузка истории. True — как раньше
+BILLZ_OFF = True       # с 26.12.2026 связь с BILLZ отключена полностью: работаем только с R-Kassa (RADI ERP).
+                       # Всё, что уже скачано из BILLZ (клиенты, история, долги, каталог), остаётся. False — как раньше
 # «🥈 Стать Silver» — клиентам Bronza в мини-приложении и в боте: ссылка на бот подписки (пусто — блока нет)
 SILVER_UPGRADE_URL = "https://t.me/xupinguzbekistan_bot"
 SILVER_UPGRADE_SOON = True  # True — кнопка видна, но не работает: «Tez orada ⏳» (False — ведёт в бот подписки)
-# Подписка Silver / Gold (бот подписки на другом сервере выдаёт ссылку в канал и удаляет, когда срок кончился):
-# XUPING Bonus — админ каналов; в канале → статус, удалили → статус ниже (subs.py). Gold — найдётся по названию «gold».
-SUB_CHANNELS = {"silver": -1004354596254, "gold": None}  # XUPING (Silver Tarif), XP (Gold Plan)
+# Подписка Plus / Silver (бот подписки на другом сервере выдаёт ссылку в канал и удаляет, когда срок кончился):
+# XUPING Bonus — админ каналов; в канале → статус, удалили → статус ниже (subs.py). Канал «XP ( Gold Plan)» — это Plus.
+SUB_CHANNELS = {"silver": -1004354596254, "plus": -1003767331358}  # XUPING (Silver Tarif), XP ( Gold Plan) = Plus
 CLIENT_DEFAULT_MANAGER = 6658459389  # Omina Sadikova — общий менеджер (окно «Канал» без покупок, если своего нет)
 CLIENT_CHANNEL_MIN_PURCHASES = 1  # с какой суммы покупок (сум) открывается канал
 CLIENT_CHANNEL_LINK_HOURS = 24
@@ -186,8 +188,9 @@ ADMIN_NAMES = {
 # когда клиент набирает эту сумму. None — только вручную.
 CLIENT_TIERS = {
     "bronza": {"title": "Bronza", "emoji": "🥉", "min_purchases": 0},
+    "plus":   {"title": "Plus",   "emoji": "💎", "min_purchases": None},
     "silver": {"title": "Silver", "emoji": "🥈", "min_purchases": None},
-    "gold":   {"title": "Gold",   "emoji": "🥇", "min_purchases": None},
+    # "gold" — будущий статус выше Silver (пока нет; бывшие Gold — теперь Plus, subs.migrate_gold)
 }
 
 # ============ BILLZ (ERP) ============

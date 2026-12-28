@@ -154,6 +154,22 @@ T = {
         "ru": "🔒 Этот бот — только для клиентов XUPING.\nВход — по личной ссылке от нашего магазина. Попросите ссылку у нашего менеджера 💜",
         "en": "🔒 This bot is for XUPING clients only.\nAccess is via a personal link from our store. Ask our manager for the link 💜",
     },
+    "btn_hamyon": {"uz": "👛 Hamyon", "ru": "👛 Hamyon", "en": "👛 Hamyon"},
+    "silver_open": {
+        "uz": "🥈 Sizda Silver darajasiga o'tish imkoniyati paydo bo'ldi!\nMaxsus narxlar, shaxsiy menejer va yopiq takliflar ✨",
+        "ru": "🥈 Теперь вы можете перейти на Silver!\nСпециальные цены, личный менеджер и закрытые предложения ✨",
+        "en": "🥈 You can now upgrade to Silver!\nSpecial prices, a personal manager and private offers ✨",
+    },
+    "silver_open_btn": {"uz": "🥈 Silver bo'lish", "ru": "🥈 Стать Silver", "en": "🥈 Become Silver"},
+    "hamyon_start": {
+        "uz": "👋 Assalomu alaykum! XUPING Hamyon'ga xush kelibsiz 💜\nBonuslaringiz, xaridlaringiz va qarzingiz — hamyonda.\nOchish uchun «👛 Hamyon» tugmasini bosing 👇",
+        "ru": "👋 Здравствуйте! Добро пожаловать в XUPING Hamyon 💜\nВаши бонусы, покупки и долг — в кошельке.\nНажмите «👛 Hamyon», чтобы открыть 👇",
+        "en": "👋 Hello! Welcome to XUPING Hamyon 💜\nYour bonuses, purchases and debt are in the wallet.\nTap «👛 Hamyon» to open it 👇",
+    },
+    "hamyon_msg": {"uz": "👛 Hamyoningiz: bonuslar, xaridlar va qarz — bir joyda 👇",
+                   "ru": "👛 Ваш кошелёк: бонусы, покупки и долг — в одном месте 👇",
+                   "en": "👛 Your wallet: bonuses, purchases and debt — all in one place 👇"},
+    "hamyon_btn": {"uz": "👛 Hamyonni ochish", "ru": "👛 Открыть Hamyon", "en": "👛 Open Hamyon"},
     "btn_manager": {"uz": "👤 Menejerim", "ru": "👤 Мой менеджер", "en": "👤 My manager"},
     "btn_silver": {"uz": "🥈 Silver bo'lish", "ru": "🥈 Стать Silver", "en": "🥈 Become Silver"},
     "silver_offer": {
@@ -175,9 +191,9 @@ T = {
     "silver_already": {"uz": "🥈 Siz allaqachon {tier} darajasidasiz ✨", "ru": "🥈 У вас уже уровень {tier} ✨",
                        "en": "🥈 You already have {tier} ✨"},
     "manager_locked": {
-        "uz": "👤 Shaxsiy menejer — Silver va Gold mijozlari uchun.\nSizning statusingiz: {tier}. Silver statusiga o'tganingizda shaxsiy menejeringiz paydo bo'ladi ✨",
-        "ru": "👤 Личный менеджер — для клиентов Silver и Gold.\nВаш статус: {tier}. Как только вы перейдёте на Silver, у вас появится личный менеджер ✨",
-        "en": "👤 A personal manager is available for Silver and Gold clients.\nYour status: {tier}. Once you reach Silver, you'll get your own personal manager ✨",
+        "uz": "👤 Shaxsiy menejer — Silver mijozlari uchun.\nSizning statusingiz: {tier}. Silver statusiga o'tganingizda shaxsiy menejeringiz paydo bo'ladi ✨",
+        "ru": "👤 Личный менеджер — для клиентов Silver.\nВаш статус: {tier}. Как только вы перейдёте на Silver, у вас появится личный менеджер ✨",
+        "en": "👤 A personal manager is available for Silver clients.\nYour status: {tier}. Once you reach Silver, you'll get your own personal manager ✨",
     },
     "close_btn": {"uz": "Yopish", "ru": "Закрыть", "en": "Close"},
     "post_mgr_btn": {

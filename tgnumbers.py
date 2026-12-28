@@ -19,7 +19,9 @@ import os
 import threading
 import time
 
+import config
 import core
+from zoneinfo import ZoneInfo
 
 API_ID = int(os.getenv("TG_API_ID", "0") or 0)
 API_HASH = os.getenv("TG_API_HASH", "").strip()
@@ -221,6 +223,84 @@ def _session(nid: int):
     return (_dec(r["session_enc"]), _dec(r["password_enc"] or "")) if r else (None, None)
 
 
+# ---------- список чатов рабочего аккаунта (для кабинета RADI Chat) ----------
+
+def dialogs(nid: int, limit=None) -> list:
+    """Чаты аккаунта номера (через серверную сессию): личные (без ботов) и группы / каналы, включая архив.
+    limit=None — все, сколько есть; число — только последние (быстрая догрузка новых).
+    peer — как в приложении: человек — его id, группа / канал — минус id. Не читает и не меняет сообщения.
+    Ошибка (номер не подключён, сессия завершена) — исключение с понятным текстом."""
+    session, _pw = _session(nid)
+    if not session:
+        raise RuntimeError("номер не подключён на сервере")
+
+    async def go():
+        cl = _client(session)
+        await cl.connect()
+        out = []
+        try:
+            if not await cl.is_user_authorized():
+                raise RuntimeError("вход сервера в аккаунт завершён — переподключите номер")
+            async for d in cl.iter_dialogs(limit=limit):
+                e = d.entity
+                if d.is_user:
+                    if getattr(e, "is_self", False) or getattr(e, "deleted", False) or e.id == 777000:
+                        continue
+                    name = " ".join(x for x in (getattr(e, "first_name", "") or "", getattr(e, "last_name", "") or "") if x).strip()
+                    out.append({"peer": e.id, "title": name or getattr(e, "phone", "") or str(e.id),
+                                "username": getattr(e, "username", "") or "",
+                                "kind": "bot" if getattr(e, "bot", False) else "user"})  # боты — только для вкладки «🤖 Боты» в кабинете
+                else:
+                    out.append({"peer": -e.id, "title": getattr(e, "title", "") or str(e.id), "username": "",
+                                "kind": "channel" if d.is_channel and not d.is_group else "group"})
+                out[-1]["last"] = d.date.astimezone(ZoneInfo(config.TIMEZONE)).strftime(core.FMT) if d.date else ""
+        finally:
+            await cl.disconnect()
+        return out
+
+    return _run(go(), timeout=600 if limit is None else 120)
+
+
+def delete_dialogs(nid: int, peers) -> dict:
+    """Удалить чаты из рабочего аккаунта (кабинет → номер → Чаты → 🗑): личные — история только у нас
+    (у клиента переписка остаётся), группы и каналы — аккаунт выходит (сами группы не удаляются)."""
+    session, _pw = _session(nid)
+    if not session:
+        return {"ok": False, "error": "номер не подключён на сервере", "done": 0}
+    want = {int(p) for p in (peers or []) if str(p).lstrip("-").isdigit() and int(p)}
+
+    async def go():
+        cl = _client(session)
+        cl.flood_sleep_threshold = 300  # много чатов подряд — Telegram просит подождать, ждём сами
+        await cl.connect()
+        done, fail = 0, []
+        try:
+            if not await cl.is_user_authorized():
+                raise RuntimeError("вход сервера в аккаунт завершён — переподключите номер")
+            left = set(want)
+            async for d in cl.iter_dialogs():
+                key = d.entity.id if d.is_user else -d.entity.id
+                if key not in left:
+                    continue
+                left.discard(key)
+                try:
+                    await cl.delete_dialog(d.entity, revoke=False)
+                    done += 1
+                except Exception as e:  # noqa: BLE001
+                    fail.append(f"{key}: {e}")
+                await asyncio.sleep(0.4)
+                if not left:
+                    break
+        finally:
+            await cl.disconnect()
+        return {"ok": True, "done": done, "failed": fail, "not_found": len(left)}
+
+    try:
+        return _run(go(), timeout=1800)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "done": 0}
+
+
 # ---------- вход телефона по ключу ----------
 
 def accept_login_token(nid: int, token_b64: str) -> dict:
@@ -246,6 +326,52 @@ def accept_login_token(nid: int, token_b64: str) -> dict:
         return {"ok": False, "error": f"Telegram не подтвердил вход: {e}"}
 
 
+def set_cloud_password(nid: int, password: str) -> dict:
+    """Обновить сохранённый облачный пароль номера (если его сменили в Telegram).
+    Сначала проверяем в Telegram через серверную сессию: неверный пароль не сохраняется."""
+    session, _old = _session(nid)
+    if not session:
+        return {"ok": False, "error": "Рабочий номер не подключён на сервере."}
+    password = password or ""
+    from telethon.password import compute_check
+    from telethon.tl.functions.account import GetPasswordRequest, GetPasswordSettingsRequest
+
+    async def go():
+        cl = _client(session)
+        await cl.connect()
+        try:
+            pwd = await cl(GetPasswordRequest())
+            if not pwd.has_password:
+                return "none"
+            if not password:
+                return "empty"
+            try:
+                await cl(GetPasswordSettingsRequest(password=compute_check(pwd, password)))
+            except Exception as e:  # noqa: BLE001
+                bad = type(e).__name__ == "PasswordHashInvalidError" or "PASSWORD_HASH_INVALID" in str(e)
+                return "bad" if bad else f"err:{e}"
+            return "ok"
+        finally:
+            await cl.disconnect()
+
+    try:
+        res = _run(go())
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Telegram не ответил: {e}"}
+    if res == "empty":
+        return {"ok": False, "error": "Введите облачный пароль."}
+    if res == "bad":
+        return {"ok": False, "error": "Пароль неверный — Telegram его не принял. Проверьте раскладку и большие буквы."}
+    if res.startswith("err:"):
+        if "FLOOD" in res:
+            return {"ok": False, "error": "Слишком много попыток — Telegram просит подождать. Попробуйте позже."}
+        return {"ok": False, "error": "Не удалось проверить пароль: " + res[4:]}
+    store = "" if res == "none" else password
+    with core.db() as c:
+        c.execute("UPDATE msgr_numbers SET password_enc=? WHERE id=?", (_enc(store), nid))
+    return {"ok": True, "none": res == "none"}
+
+
 def srp_check(nid: int, params: dict) -> dict:
     """Облачный пароль за телефон: из параметров account.getPassword считаем A и M1 (пароль остаётся на сервере)."""
     _s, password = _session(nid)
@@ -255,8 +381,8 @@ def srp_check(nid: int, params: dict) -> dict:
     from telethon.tl.types import PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
     from telethon.tl.types.account import Password
 
-    def b(k):
-        v = params.get(k) or ""
+    def b(k):  # телефоны шлют base64url (- и _); обычный b64decode их молча выбрасывал → «пароль неверный»
+        v = (params.get(k) or "").replace("-", "+").replace("_", "/")
         return base64.b64decode(v + "=" * (-len(v) % 4))
 
     try:
@@ -270,6 +396,33 @@ def srp_check(nid: int, params: dict) -> dict:
                 "M1": base64.b64encode(chk.M1).decode()}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"SRP: {e}"}
+
+
+def authorizations(nid: int) -> list:
+    """Все входы (сессии) в Telegram-аккаунт номера — для кабинета: «🔐 Активные сессии»."""
+    session, _pw = _session(nid)
+    if not session:
+        return []
+    from telethon.tl.functions.account import GetAuthorizationsRequest
+    tz = ZoneInfo(config.TIMEZONE)
+
+    def ts(d):
+        return d.astimezone(tz).strftime(core.FMT) if d else ""
+
+    async def go():
+        cl = _client(session)
+        await cl.connect()
+        try:
+            res = await cl(GetAuthorizationsRequest())
+        finally:
+            await cl.disconnect()
+        return [{"hash": str(a.hash), "current": bool(a.current), "device": a.device_model or "", "platform": a.platform or "",
+                 "system": a.system_version or "", "app": a.app_name or "", "app_version": a.app_version or "",
+                 "created": ts(a.date_created), "active": ts(a.date_active), "ip": a.ip or "",
+                 "country": a.country or "", "region": a.region or "", "official": bool(a.official_app)}
+                for a in res.authorizations]
+
+    return _run(go(), timeout=60)
 
 
 def reset_authorization(nid: int, auth_hash: str) -> bool:

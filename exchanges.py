@@ -51,6 +51,28 @@ def init() -> None:
         for col in ("exch_total", "exch_used", "bonus_got"):
             if col not in cols:
                 c.execute(f"ALTER TABLE shop_sales ADD COLUMN {col} INTEGER DEFAULT 0")
+        if "exch_plus" not in cols:  # обмен уровня Plus (1 — дан Plus, 2 — отменён: клиент вышел из Plus)
+            c.execute("ALTER TABLE shop_sales ADD COLUMN exch_plus INTEGER DEFAULT 0")
+        if "tier_at" not in cols:  # уровень клиента в момент покупки (отчёт: кэшбэк по уровням)
+            c.execute("ALTER TABLE shop_sales ADD COLUMN tier_at TEXT")
+        if "nav_mode" not in cols:  # «🚀 Наворот режим» у договора: NULL — как в настройках, 1 / 0 — включён / выключен вручную
+            c.execute("ALTER TABLE shop_sales ADD COLUMN nav_mode INTEGER")
+
+
+def nav_on(v) -> bool:
+    """«🚀 Наворот режим» договора (вкладки Инфо / Обмен / Бонус / Rozilik): вручную у договора — главнее общего выключателя."""
+    if v is not None:
+        return bool(v)
+    import shop
+    return bool(shop.settings().get("nav_mode"))
+
+
+def set_nav(uid: int, sale_id: int, on: bool):
+    if not _owner(uid):
+        return False, "Только владелец."
+    with core.db() as c:
+        n = c.execute("UPDATE shop_sales SET nav_mode=? WHERE id=?", (1 if on else 0, int(sale_id))).rowcount
+    return (True, "🚀 Наворот режим " + ("включён" if on else "выключен")) if n else (False, "Договор не найден.")
 
 
 DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
@@ -96,7 +118,29 @@ def qr_text(code: str) -> str:
     return "RADIX-" + code
 
 
+def plus_sync(c, cid: int, co: int) -> bool:
+    """Клиент не Plus (вышел из канала Plus) — неиспользованные обмены Plus отменяются. True — клиент сейчас Plus."""
+    import erp_clients
+    if erp_clients.is_plus(c, cid, co):
+        return True
+    c.execute("UPDATE shop_sales SET exch_total=COALESCE(exch_used, 0), exch_plus=2 WHERE client_id=? AND company_id=? "
+              "AND exch_plus=1 AND COALESCE(exch_used, 0) < COALESCE(exch_total, 0)", (cid, co))
+    return False
+
+
+def plus_sync_all() -> int:
+    """Раз в день (shop.daily): у кого есть неиспользованные обмены Plus — проверить, Plus ли ещё."""
+    init()
+    n = 0
+    with core.db() as c:
+        for (cid, co) in c.execute("SELECT DISTINCT client_id, company_id FROM shop_sales WHERE exch_plus=1 "
+                                   "AND COALESCE(exch_used, 0) < COALESCE(exch_total, 0)").fetchall():
+            n += 0 if plus_sync(c, cid, co) else 1
+    return n
+
+
 def _contracts(c, cid: int, co: int) -> list:
+    plus_sync(c, cid, co)
     return [dict(r) for r in c.execute(
         "SELECT id, contract, created_at, COALESCE(exch_total, 0) AS total, COALESCE(exch_used, 0) AS used FROM shop_sales "
         "WHERE client_id=? AND company_id=? AND status='ok' AND COALESCE(exch_total, 0) > 0 ORDER BY created_at, id", (cid, co))]
