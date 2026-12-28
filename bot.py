@@ -1261,6 +1261,8 @@ def _periodic_sync() -> list:
         import followup
         followup.tick()  # обратная связь с клиентом на следующий день после покупки
         shop.daily()  # ERP: напоминания о разморозке бонусов, сгорание баллов
+        import bonus_week
+        bonus_week.tick()  # XUPING Bonus: каждую субботу в 11:00 — напоминание о баллах и бонусах
         erp.start_purchase_watch()  # «спасибо за покупку» — проверка продаж каждые 30 с (запускается один раз)
     except Exception:
         logging.exception("Ошибка запланированных постов")
@@ -1404,7 +1406,9 @@ async def outbox_loop(app: Application, client_app: Application = None) -> None:
                         markup = cabinet_button(i18n.t(cl.get("lang"), "open_cabinet_btn"))
                     elif m.get("markup"):
                         markup = InlineKeyboardMarkup([[
-                            InlineKeyboardButton(t, url=d[4:]) if d.startswith("url:") else InlineKeyboardButton(t, callback_data=d)
+                            InlineKeyboardButton(t, url=d[4:]) if d.startswith("url:")
+                            else InlineKeyboardButton(t, web_app=WebAppInfo(url=config.WEBAPP_URL)) if d == "webapp"  # кабинет (initData)
+                            else InlineKeyboardButton(t, callback_data=d)
                             for t, d in row] for row in json.loads(m["markup"])])
                     sender = _bot_for(m, app, client_app)
                     if (m.get("photo") or "").startswith("doc:"):  # файл (выгрузка): путь на диске

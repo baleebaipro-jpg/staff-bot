@@ -110,6 +110,9 @@
   в XUPING — `shop_client_co.loyalty_pct` (company 1), пусто — общий `shop.settings()["loyalty_pct"]`; 0 — плашки нет.
   Личный % вырос (RADI ERP → карточка клиента, `erp_clients.set_pct`, только XUPING) — клиенту в XUPING Bonus «🎉 Кэшбэк вырос: 2% → 5%»
   с кнопкой кабинета (`erp_testbot.notify_cashback_up`, outbox markup `client_cab`). Понижение и смена общего % — без сообщения.
+- **Субботнее напоминание о бонусах** (`bonus_week.py`, `tick` из фоновой проверки): суббота 11:00, один раз (flag `bonus_week:<дата>`),
+  всем клиентам XUPING в боте (`xp_bot_uid`, step=done) с баллами или замороженными бонусами (компания 1): баллы, замороженный, ближайшая
+  разморозка, «потратьте на следующую покупку»; кнопки «👛 Hamyonni ochish» (outbox markup `"webapp"`) и «✍️ Menejerga yozish» (`managers.client_contact`).
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).
