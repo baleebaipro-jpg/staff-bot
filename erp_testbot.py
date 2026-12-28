@@ -1064,6 +1064,16 @@ html.xp .xu-p b.q0{background:linear-gradient(180deg,#f6c39b,#a8673c);color:#3b1
 html.xp .xu-p b.q2{background:linear-gradient(180deg,#fff,#aab2bd);color:#23272e;opacity:1;box-shadow:0 0 12px rgba(226,232,240,.55)}
 html.xp .xu-p b.on{opacity:1;box-shadow:0 0 0 1.5px rgba(196,181,253,.95)}
 html.xp .xu-a{flex:none;font-size:26px;color:#c4b5fd}
+/* главная: крупное приветствие */
+html.xp .xgr{padding:14px 4px 18px}
+html.xp .xg-nm{font-size:38px;font-weight:800;letter-spacing:-.035em;line-height:1.15;overflow-wrap:anywhere}
+html.xp .xg-t{padding:4px 2px 4px 0;background:linear-gradient(100deg,#ffffff 35%,#e9d8ff 70%,#f1d9a0);-webkit-background-clip:text;background-clip:text;color:transparent}
+html.xp .xg-w{display:inline-block;transform-origin:70% 70%;animation:xWave 2.6s ease-in-out infinite}
+@keyframes xWave{0%,60%,100%{transform:rotate(0)}10%,30%{transform:rotate(16deg)}20%,40%{transform:rotate(-8deg)}}
+html.xp .xg-s{font-size:15px;color:var(--sub);margin-top:4px}
+html.xp .xg-row{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;margin-top:12px}
+html.xp .xg-row>*{white-space:nowrap}html.xp .xg-row .tier{margin:0;padding:4px 11px;font-size:13px;cursor:pointer}
+html.xp .xg-row .xcb{padding:4px 10px;font-size:12.5px}
 /* главная: карта баллов как настоящая золотая карта */
 html.xp .xgcard{position:relative;overflow:hidden;aspect-ratio:1.586;border-radius:18px;margin:0 0 14px;padding:18px 20px;box-sizing:border-box;cursor:pointer;color:#3a2708;
  background:linear-gradient(135deg,#fff3d6,#e7c983 40%,#c79a4b 70%,#f1d9a0);box-shadow:0 22px 44px rgba(0,0,0,.6),0 2px 6px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.6)}
@@ -1333,6 +1343,12 @@ function bindSlider() {
 }
 const XGC = {uz: ["Karta egasi", "A'zo"], ru: ["Владелец карты", "С нами с"]};
 XGC.en = XGC.ru;
+function xGreet(t, first) {  // главная XUPING: крупное «Salom, Имя! 👋», ниже — «Shaxsiy hamyon», статус и кэшбэк
+  const sub = {uz: "Shaxsiy hamyoningiz", ru: "Ваш личный кошелёк", en: "Your personal wallet"}[lang] || "Shaxsiy hamyoningiz";
+  return `<div class="xgr"><div class="xg-nm"><span class="xg-t">${esc(t.hi.replace("{n}", first || D.name || ""))}</span> <span class="xg-w">👋</span></div>
+    <div class="xg-s">${sub}</div><div class="xg-row">${D.tier ? `<span class="tier t-${D.tier.key}" data-goxt="tier">${D.tier.emoji} ${esc(D.tier.title)}</span>` : ""}
+    ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div></div>`;
+}
 function xCard(t) {  // карта баллов XUPING — как настоящая золотая карта: логотип, чип, бесконтакт, номер (последние цифры телефона), владелец
   const n = m(D.points), fs = n.length <= 7 ? 34 : n.length <= 10 ? 29 : 25, g = XGC[lang] || XGC.uz;
   const last = String(D.phone || "").replace(/\D/g, "").slice(-4) || "0000";
@@ -1670,6 +1686,7 @@ function render() {
     <div style="min-width:0"><div class="hi">${esc(t.hi.replace("{n}", first))} 👋</div><div class="nm">${esc(D.name || "RADI")}</div>${D.tier || D.cashback ? `<div class="xtrow">${D.tier ? `<div class="tier t-${D.tier.key}" ${XP ? 'data-goxt="tier"' : ""}>${D.tier.emoji} ${esc(D.tier.title)}</div>` : ""}${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>` : ""}
      <div class="ph">${esc(D.phone)}</div><div class="bd">${I.cake}${t.bd}: ${esc(D.birth)}</div>
      <div class="seg">${["uz", "ru", "en"].map(k => `<button data-l="${k}" class="${k === lang ? "on" : ""}">${XP ? {uz: "🇺🇿 ", ru: "🇷🇺 ", en: "🇬🇧 "}[k] : ""}${k.toUpperCase()}</button>`).join("")}</div></div></div>
+   ${XP ? xGreet(t, first) : ""}
    ${XP ? "" : slider(t)}
    ${XP ? xCard(t) + xpUp() : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
