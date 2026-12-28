@@ -113,6 +113,9 @@
 - **Субботнее напоминание о бонусах** (`bonus_week.py`, `tick` из фоновой проверки): суббота 11:00, один раз (flag `bonus_week:<дата>`),
   всем клиентам XUPING в боте (`xp_bot_uid`, step=done) с баллами или замороженными бонусами (компания 1): баллы, замороженный, ближайшая
   разморозка, «потратьте на следующую покупку»; кнопки «👛 Hamyonni ochish» (outbox markup `"webapp"`) и «✍️ Menejerga yozish» (`managers.client_contact`).
+- **«🚀 Statusni oshirish»** под таблицей на вкладке статуса (Bronza; `me_data` → `up_url` = `SILVER_UPGRADE_URL`, работает всегда, без «Tez orada»).
+  **Еженедельное напоминание** (`status_week.py`, `tick`): понедельник с 14:00, один раз (flag `status_week:<дата>`), всем клиентам в боте (step=done),
+  кроме Silver / Gold — «статус можно повысить в Hamyon» с кнопкой «👛 Hamyonni ochish».
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).

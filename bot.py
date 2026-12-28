@@ -1263,6 +1263,8 @@ def _periodic_sync() -> list:
         shop.daily()  # ERP: напоминания о разморозке бонусов, сгорание баллов
         import bonus_week
         bonus_week.tick()  # XUPING Bonus: каждую субботу в 11:00 — напоминание о баллах и бонусах
+        import status_week
+        status_week.tick()  # XUPING Bonus: каждый понедельник с 14:00 — «статус можно повысить в Hamyon»
         erp.start_purchase_watch()  # «спасибо за покупку» — проверка продаж каждые 30 с (запускается один раз)
     except Exception:
         logging.exception("Ошибка запланированных постов")
