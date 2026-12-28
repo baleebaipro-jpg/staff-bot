@@ -10561,7 +10561,7 @@ function sellClient() {
     $("cs-cap").textContent = q ? (items.length ? "Найдено" : "") : "Недавние клиенты";
     $("cs-res").innerHTML = items.length ? items.map(x => `<button class="cs-row" data-cpick="${esc(x.phone)}">
         <span class="cl-ava">${esc((x.name || "?").trim().slice(0, 1).toUpperCase())}</span>
-        <span class="cs-t"><b>${esc(x.name || "Без имени")}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
+        <span class="cs-t"><b>${esc(x.name || "Без имени")}${x.tier ? ` <span class="cl-bd t-${x.tier}">${(CLI_TIERS.find(t => t[0] === x.tier) || [, x.tier])[1]}</span>` : ""}</b><span>${phFlag(x.phone)}${esc(x.phone)}</span></span>
         <span class="cs-r">${x.points ? `<span class="cs-p">${sm(x.points)}</span>` : ""}<small class="cs-bot ${x.in_bot ? "on" : ""}">${x.in_bot ? "в боте" : "не в боте"}</small></span><span class="cs-chev">›</span></button>`).join("")
       : `<div class="empty">${q ? (digits.length >= 9 ? "Такого клиента ещё нет — нажмите «Добавить нового клиента»" : "Никого не нашли") : "Клиентов пока нет"}</div>`;
     document.querySelectorAll("[data-cpick]").forEach(b => b.onclick = () => pick(b.dataset.cpick));
