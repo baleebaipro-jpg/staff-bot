@@ -281,6 +281,22 @@ def _money(v, lang) -> str:
     return f"{int(round(v or 0)):,}".replace(",", " ") + " " + T[lang]["cur"]
 
 
+def _months6(rows, month: str, net) -> list:
+    """[{"m": "2026-12", "sum": …, "n": …}] — 6 месяцев по порядку, последний — текущий."""
+    y, mo = int(month[:4]), int(month[5:7])
+    keys = []
+    for i in range(5, -1, -1):
+        k = (mo - 1 - i) % 12 + 1
+        keys.append(f"{y + (mo - 1 - i) // 12}-{k:02d}")
+    out = {k: {"m": k, "sum": 0, "n": 0} for k in keys}
+    for r in rows:
+        k = (r["created_at"] or "")[:7]
+        if k in out:
+            out[k]["sum"] += net(r)
+            out[k]["n"] += 1 if r["status"] == "ok" else 0
+    return [out[k] for k in keys]
+
+
 def _date(s) -> str:
     s = str(s or "")
     return f"{s[8:10]}.{s[5:7]}.{s[:4]}" if len(s) >= 10 else s
@@ -767,6 +783,8 @@ def me_data(uid: int, main: bool = False) -> dict:
            "total": sum(net(r) for r in rows), "count": sum(1 for r in rows if r["status"] == "ok"),
            "month": sum(net(r) for r in rows if r["created_at"][:7] == month),
            "month_count": sum(1 for r in rows if r["status"] == "ok" and r["created_at"][:7] == month),
+           # главная XUPING: аналитика покупок — суммы и количество за последние 6 месяцев (текущий — последний)
+           "months": _months6(rows, month, net),
            "sales": [{"id": r["id"], "date": _date(r["created_at"]), "time": r["created_at"][11:16], "sum": net(r),
                       "ret": r["status"] == "return", "point": r.get("point") or "", "loyalty": r["loyalty_amount"] or 0,
                       "items": items.get(r["id"], []), "url": _url(r["rtoken"]),
@@ -1064,16 +1082,40 @@ html.xp .xu-p b.q0{background:linear-gradient(180deg,#f6c39b,#a8673c);color:#3b1
 html.xp .xu-p b.q2{background:linear-gradient(180deg,#fff,#aab2bd);color:#23272e;opacity:1;box-shadow:0 0 12px rgba(226,232,240,.55)}
 html.xp .xu-p b.on{opacity:1;box-shadow:0 0 0 1.5px rgba(196,181,253,.95)}
 html.xp .xu-a{flex:none;font-size:26px;color:#c4b5fd}
-/* главная: крупное приветствие */
-html.xp .xgr{padding:14px 4px 18px}
-html.xp .xg-nm{font-size:38px;font-weight:800;letter-spacing:-.035em;line-height:1.15;overflow-wrap:anywhere}
+/* главная: приветствие как на макете — слева «Salom, Имя! 👋», справа кошелёк; ниже строка «Hamyon» со статусом */
+html.xp .xgr{display:flex;align-items:center;gap:8px;padding:10px 2px 14px}
+html.xp .xg-l{flex:1;min-width:0}
+html.xp .xg-nm{font-size:31px;font-weight:800;letter-spacing:-.035em;line-height:1.15;overflow-wrap:anywhere}
 html.xp .xg-t{padding:4px 2px 4px 0;background:linear-gradient(100deg,#ffffff 35%,#e9d8ff 70%,#f1d9a0);-webkit-background-clip:text;background-clip:text;color:transparent}
 html.xp .xg-w{display:inline-block;transform-origin:70% 70%;animation:xWave 2.6s ease-in-out infinite}
 @keyframes xWave{0%,60%,100%{transform:rotate(0)}10%,30%{transform:rotate(16deg)}20%,40%{transform:rotate(-8deg)}}
 html.xp .xg-s{font-size:15px;color:var(--sub);margin-top:4px}
-html.xp .xg-row{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;margin-top:12px}
-html.xp .xg-row>*{white-space:nowrap}html.xp .xg-row .tier{margin:0;padding:4px 11px;font-size:13px;cursor:pointer}
-html.xp .xg-row .xcb{padding:4px 10px;font-size:12.5px}
+html.xp .xg-r{position:relative;flex:none;width:118px;padding-top:22px}
+html.xp .xg-wal{width:118px;height:auto;display:block;filter:drop-shadow(0 10px 18px rgba(0,0,0,.5));animation:xFloat 4s ease-in-out infinite}
+@keyframes xFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+html.xp .xg-chip{position:absolute;top:0;right:0;z-index:2;display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;
+ background:rgba(30,24,52,.85);border:1px solid rgba(196,181,253,.35);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+html.xp .xg-chip svg{width:14px;height:14px}
+html.xp .xg-st{display:flex;align-items:center;gap:10px;padding:12px;margin:0 0 14px}
+html.xp .xg-ic{flex:none;width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:linear-gradient(135deg,#a78bfa,#6d28d9)}
+html.xp .xg-ic svg{width:24px;height:24px}
+html.xp .xg-tt{flex:1;min-width:0;display:flex;flex-direction:column}html.xp .xg-tt b{font-size:16px}html.xp .xg-tt span{font-size:12.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html.xp .xg-pl{display:flex;gap:6px;flex:none}html.xp .xg-pl>*{white-space:nowrap}
+html.xp .xg-pl .tier{margin:0;padding:4px 9px;font-size:12px;cursor:pointer}html.xp .xg-pl .xcb{padding:4px 8px;font-size:11.5px}
+/* главная: аналитика покупок */
+html.xp .xan{padding:16px 16px 14px;margin:0 0 14px;cursor:pointer}
+html.xp .xan-h{display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:700}html.xp .xan-ar{color:#c4b5fd;font-size:22px}
+html.xp .xan-cap{margin-top:10px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--sub)}
+html.xp .xan-num{font-size:30px;font-weight:800;letter-spacing:-.02em;margin-top:2px}html.xp .xan-num small{font-size:14px;font-weight:500;color:var(--sub)}
+html.xp .xan-sub{font-size:13px;color:var(--sub);margin-top:2px}html.xp .xan-sub b.up{color:#4ade80}html.xp .xan-sub b.dn{color:#fb7185}
+html.xp .xan-bars{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;align-items:end;height:130px;margin:14px 0 10px}
+html.xp .xan-bars .xb{height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px}
+html.xp .xan-bars i{width:100%;max-width:30px;border-radius:8px 8px 4px 4px;background:linear-gradient(180deg,rgba(167,139,250,.55),rgba(109,40,217,.35))}
+html.xp .xan-bars .on i{background:linear-gradient(180deg,#f6dc9a,#c9963f);box-shadow:0 0 14px rgba(241,217,160,.45)}
+html.xp .xan-bars em{font-style:normal;font-size:9.5px;color:var(--sub);white-space:nowrap}html.xp .xan-bars .on em{color:#f1d9a0;font-weight:700}
+html.xp .xan-bars span{font-size:11px;color:var(--sub)}html.xp .xan-bars .on span{color:#fff;font-weight:700}
+html.xp .xan-ft{display:grid;grid-template-columns:1fr 1fr;gap:10px;border-top:1px solid var(--line);padding-top:12px}
+html.xp .xan-ft div{display:flex;flex-direction:column}html.xp .xan-ft span{font-size:11.5px;color:var(--sub)}html.xp .xan-ft b{font-size:15px;margin:2px 0}
 /* главная: карта баллов как настоящая золотая карта */
 html.xp .xgcard{position:relative;overflow:hidden;aspect-ratio:1.586;border-radius:18px;margin:0 0 14px;padding:18px 20px;box-sizing:border-box;cursor:pointer;color:#3a2708;
  background:linear-gradient(135deg,#fff3d6,#e7c983 40%,#c79a4b 70%,#f1d9a0);box-shadow:0 22px 44px rgba(0,0,0,.6),0 2px 6px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.6)}
@@ -1343,11 +1385,50 @@ function bindSlider() {
 }
 const XGC = {uz: ["Karta egasi", "A'zo"], ru: ["Владелец карты", "С нами с"]};
 XGC.en = XGC.ru;
-function xGreet(t, first) {  // главная XUPING: крупное «Salom, Имя! 👋», ниже — «Shaxsiy hamyon», статус и кэшбэк
-  const sub = {uz: "Shaxsiy hamyoningiz", ru: "Ваш личный кошелёк", en: "Your personal wallet"}[lang] || "Shaxsiy hamyoningiz";
-  return `<div class="xgr"><div class="xg-nm"><span class="xg-t">${esc(t.hi.replace("{n}", first || D.name || ""))}</span> <span class="xg-w">👋</span></div>
-    <div class="xg-s">${sub}</div><div class="xg-row">${D.tier ? `<span class="tier t-${D.tier.key}" data-goxt="tier">${D.tier.emoji} ${esc(D.tier.title)}</span>` : ""}
-    ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div></div>`;
+const WALLET3D = `<svg viewBox="0 0 160 140" class="xg-wal"><defs>
+ <linearGradient id="wl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b07a4f"/><stop offset=".55" stop-color="#8a5634"/><stop offset="1" stop-color="#5e3820"/></linearGradient>
+ <linearGradient id="wf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c48d5f"/><stop offset="1" stop-color="#94603b"/></linearGradient>
+ <linearGradient id="wc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset=".5" stop-color="#f2c24b"/><stop offset="1" stop-color="#b9851d"/></linearGradient>
+ <linearGradient id="wp" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#5b21b6"/></linearGradient>
+ <linearGradient id="wk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe08a"/><stop offset="1" stop-color="#c8901f"/></linearGradient>
+ <radialGradient id="wg" cx=".5" cy=".55" r=".5"><stop offset="0" stop-color="#8b5cf6" stop-opacity=".55"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient></defs>
+ <ellipse cx="84" cy="78" rx="78" ry="62" fill="url(#wg)"/>
+ <rect x="52" y="22" width="58" height="40" rx="6" fill="url(#wp)" transform="rotate(-12 81 42)"/>
+ <circle cx="98" cy="30" r="18" fill="url(#wc)" stroke="#a87412" stroke-width="2"/><text x="98" y="37" text-anchor="middle" font-size="20" font-weight="800" fill="#8a5a0a">$</text>
+ <rect x="34" y="42" width="104" height="74" rx="14" fill="url(#wl)"/>
+ <path d="M34 56 q0-14 14-14 h76 q14 0 14 14 v6 H34z" fill="url(#wf)" opacity=".9"/>
+ <rect x="96" y="64" width="46" height="30" rx="10" fill="#6d4027" stroke="#c48d5f" stroke-width="2"/><circle cx="112" cy="79" r="5" fill="url(#wk)"/>
+ <path d="M40 48 h92" stroke="#e8c39a" stroke-width="1.5" stroke-dasharray="3 3" opacity=".7"/>
+ <path d="M38 110 h96" stroke="#e8c39a" stroke-width="1.5" stroke-dasharray="3 3" opacity=".5"/>
+ <path d="M26 84 v-10 a14 14 0 0 1 28 0 v10" fill="none" stroke="url(#wk)" stroke-width="7"/>
+ <rect x="18" y="82" width="44" height="38" rx="8" fill="url(#wk)" stroke="#a87412" stroke-width="1.5"/>
+ <circle cx="40" cy="98" r="5" fill="#6b4a0c"/><rect x="38" y="100" width="4" height="10" rx="2" fill="#6b4a0c"/></svg>`;
+function xGreet(t, first) {  // главная XUPING: «Salom, Имя! 👋», «Shaxsiy hamyon», кошелёк справа; ниже — строка «Hamyon» со статусом и кэшбэком
+  const sub = {uz: "Shaxsiy hamyon", ru: "Личный кошелёк", en: "Personal wallet"}[lang] || "Shaxsiy hamyon";
+  const st = {uz: "Hamyon holati", ru: "Статус кошелька", en: "Wallet status"}[lang] || "Hamyon holati";
+  return `<div class="xgr"><div class="xg-l"><div class="xg-nm"><span class="xg-t">${esc(t.hi.replace("{n}", first || D.name || ""))}</span>&nbsp;<span class="xg-w">👋</span></div>
+    <div class="xg-s">${sub}</div></div><div class="xg-r">${WALLET3D}<span class="xg-chip">${WALLET} Hamyon</span></div></div>
+   ${D.tier || D.cashback ? `<div class="card xg-st"><div class="xg-ic">${WALLET}</div><div class="xg-tt"><b>Hamyon</b><span>${st}</span></div>
+    <div class="xg-pl">${D.tier ? `<span class="tier t-${D.tier.key}" data-goxt="tier">${D.tier.emoji} ${esc(D.tier.title)}</span>` : ""}
+    ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div></div>` : ""}`;
+}
+const XMON = {uz: ["Yan", "Fev", "Mar", "Apr", "May", "Iyun", "Iyul", "Avg", "Sen", "Okt", "Noy", "Dek"], ru: ["Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"]};
+XMON.en = XMON.ru;
+const XAN = {uz: {h: "Xaridlar tahlili", m: "Shu oy", vs: "o'tgan oyga nisbatan", avg: "O'rtacha chek", all: "Jami", n: "ta xarid", c: "so'm"},
+  ru: {h: "Аналитика покупок", m: "Этот месяц", vs: "к прошлому месяцу", avg: "Средний чек", all: "Всего", n: "покупок", c: "сум"}};
+XAN.en = XAN.ru;
+function xStats(t) {  // главная XUPING: аналитика покупок — этот месяц, изменение к прошлому, средний чек, столбики за 6 месяцев
+  const x = XAN[lang] || XAN.uz, mn = XMON[lang] || XMON.uz, M = D.months || [];
+  if (!M.length) return "";
+  const cur = M[M.length - 1], prev = M[M.length - 2] || {sum: 0}, mx = Math.max(1, ...M.map(v => v.sum));
+  const ch = prev.sum > 0 ? Math.round((cur.sum - prev.sum) / prev.sum * 100) : null;
+  const avg = D.count ? Math.round(D.total / D.count) : 0;
+  const k = v => v >= 1e6 ? (v / 1e6).toFixed(v >= 1e7 ? 0 : 1).replace(".0", "").replace(".", ",") + (lang === "uz" ? " mln" : " млн") : v >= 1e3 ? Math.round(v / 1e3) + (lang === "uz" ? " ming" : " тыс") : String(v);
+  return `<div class="card xan" data-goxt="buy"><div class="xan-h"><span>📊 ${x.h}</span><span class="xan-ar">›</span></div>
+    <div class="xan-cap">${x.m}</div><div class="xan-num">${m(cur.sum)} <small>${x.c}</small></div>
+    <div class="xan-sub">${cur.n} ${x.n}${ch === null ? "" : ` · <b class="${ch >= 0 ? "up" : "dn"}">${ch >= 0 ? "▲" : "▼"} ${Math.abs(ch)}%</b> ${x.vs}`}</div>
+    <div class="xan-bars">${M.map((v, i) => `<div class="xb${i === M.length - 1 ? " on" : ""}"><em>${v.sum ? k(v.sum) : ""}</em><i style="height:${v.sum ? Math.max(6, Math.round(v.sum / mx * 100)) : 3}%"></i><span>${mn[+v.m.slice(5) - 1]}</span></div>`).join("")}</div>
+    <div class="xan-ft"><div><span>${x.all}</span><b>${m(D.total)} ${x.c}</b><span>${D.count} ${x.n}</span></div><div><span>${x.avg}</span><b>${m(avg)} ${x.c}</b></div></div></div>`;
 }
 function xCard(t) {  // карта баллов XUPING — как настоящая золотая карта: логотип, чип, бесконтакт, номер (последние цифры телефона), владелец
   const n = m(D.points), fs = n.length <= 7 ? 34 : n.length <= 10 ? 29 : 25, g = XGC[lang] || XGC.uz;
@@ -1691,7 +1772,7 @@ function render() {
    ${XP ? xCard(t) + xpUp() : `<div class="card bonus tap" data-v="bonus"><div class="ic">${I.gift}</div><div class="cap">${t.pts}</div>
     <div class="num">${m(D.points)} <small>${t.cur}</small></div>${D.frozen ? `<div class="mini">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
     <div class="more">${t.more}<span>›</span></div></div>`}
-   <div class="g2"><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
+   ${XP ? xStats(t) : ""}<div class="g2"${XP ? ' style="display:none"' : ""}><div class="card"><div class="ic">${I.bag}</div><div class="cap">${t.total}</div><div class="num">${m(D.total)}</div><div class="mini">${t.cur} · ${D.count} ${t.n}</div></div>
     <div class="card"><div class="ic">${I.cal}</div><div class="cap">${t.month}</div><div class="num">${m(D.month)}</div><div class="mini">${D.month_count ? t.cur + " · " + D.month_count + " " + t.n : t.none_m}</div></div></div>
    ${D.debt ? `<div class="card bonus dcard tap" data-v="debt"><div class="ic">${I.bill}</div><div class="cap">${t.debt}</div>
      <div class="num">${m(D.debt)} <small>${t.cur}</small></div>
