@@ -296,7 +296,10 @@ def _bot_tails(c) -> set:
     return out
 
 
-PLUS_KEYS = ("gold", "plus")  # уровень Plus (бывший Gold)
+def plus_keys() -> tuple:
+    """Статус Plus — только "plus". Gold — отдельный будущий статус выше Silver (не Plus).
+    Переходное: пока в config.CLIENT_TIERS нет "plus" (сессия XUPING Bonus ещё не перевела gold → plus) — Plus = "gold"."""
+    return ("plus",) if "plus" in config.CLIENT_TIERS else ("gold",)
 
 
 def tier_one(c, r) -> str:
@@ -323,7 +326,7 @@ def is_plus(c, cid, co=None) -> bool:
     if (shop.company() if co is None else co) != 1 or not cid:
         return False
     r = c.execute("SELECT * FROM shop_clients WHERE id=?", (int(cid),)).fetchone()
-    return bool(r) and tier_one(c, r) in PLUS_KEYS
+    return bool(r) and tier_one(c, r) in plus_keys()
 
 
 def _tier_of(r, bot, store) -> str:
@@ -963,7 +966,7 @@ def client(uid: int, cid: int):
             px = c.execute("SELECT id, created_at, COALESCE(exch_total, 0) AS t, COALESCE(exch_used, 0) AS u FROM shop_sales "
                            "WHERE client_id=? AND company_id=1 AND status='ok' AND exch_plus=1", (int(cid),)).fetchall()
             mon = core.now().strftime("%Y-%m")
-            plus = {"on": tier in PLUS_KEYS, "pct": shop.plus_pct(),
+            plus = {"on": tier in plus_keys(), "pct": shop.plus_pct(),
                     "left": sum(max(0, x["t"] - x["u"]) for x in px if not exchanges.expired(x["created_at"])),
                     "month_given": sum(1 for x in px if x["created_at"][:7] == mon),
                     "month_used": c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE e.client_id=? "
@@ -1623,7 +1626,8 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
             d1 = day_to or day_from or core.now().strftime("%Y-%m-%d")
             used = c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE s.exch_plus>=1 AND e.company_id=1 "
                              "AND e.day BETWEEN ? AND ?", (d0, d1)).fetchone()[0]
-        names = {"plus": "💎 Plus", "gold": "💎 Plus", "silver": "🥈 Silver", "bronza": "🥉 Bronza"}
+        names = {"plus": "💎 Plus", "gold": "🥇 Gold" if "plus" in config.CLIENT_TIERS else "💎 Plus", "silver": "🥈 Silver",
+                 "bronza": "🥉 Bronza"}
         agg = {}
         for r in ok:
             k = names.get((tat.get(r["id"]) or (None,))[0] or "", "— без уровня (раньше)")

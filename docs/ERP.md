@@ -1085,7 +1085,9 @@ R-Kassa → Управление → Настройки → Баллы → **«�
 
 ## Уровень Plus (бывший Gold): 30% кэшбэка и обмен на каждую покупку
 
-Plus — статус `gold` (или `plus`) клиента XUPING (`erp_clients.PLUS_KEYS`, `is_plus`, `tier_one` — статус одного клиента).
+Plus — статус `plus` клиента XUPING (`erp_clients.plus_keys()`, `is_plus`, `tier_one` — статус одного клиента). Gold — отдельный
+будущий статус выше Silver, НЕ Plus. Переходное: пока в `config.CLIENT_TIERS` нет `plus` — Plus = `gold` (до перевода gold → plus).
+Порядок: Bronza → Plus → Silver (→ Gold).
 Статус выдаёт сессия XUPING Bonus (подписка на канал); ERP только читает его. Bronza и Silver — без изменений (общий %).
 - **Кэшбэк:** `settings.plus_pct` (30, Настройки → Баллы лояльности «💎 Кэшбэк уровня Plus»). `shop.client_pct`: свой % клиента →
   Plus → общий. В продаже: `find_client` отдаёт 30%, `create_sale` сам ставит 30%, если стоит общий % (личный % — главнее).
