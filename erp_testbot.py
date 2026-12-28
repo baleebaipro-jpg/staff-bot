@@ -992,12 +992,12 @@ html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99
 html.xp .xtp{font-size:14px;padding:4px 0;color:#ddd6fe}
 html.xp .xlock{text-align:center;padding:40px 20px;margin-top:10px}html.xp .xle{font-size:58px;margin-bottom:10px}html.xp .xlock b{font-size:20px}
 html.xp .xls{display:inline-block;margin:10px 0;padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-weight:700;font-size:14px}
-html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xcmp{padding:6px 12px}html.xp .xcr{display:grid;grid-template-columns:1fr 62px 62px 62px;align-items:center;gap:3px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13.5px;line-height:1.3}
-html.xp .xcr:last-child{border-bottom:0}html.xp .xcr span{display:flex;gap:7px;align-items:flex-start}html.xp .xcr em{font-style:normal;flex:none}
-html.xp .xcr>div{text-align:center;padding:5px 0;border-radius:9px}html.xp .xcr>div.on,html.xp .xchd b.on{background:rgba(139,92,246,.2)}
-html.xp .xcr i{font-style:normal;font-weight:800}html.xp .xcr i.yes{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#34d399,#059669);color:#fff;font-size:13px}
-html.xp .xcr i.no{color:#f87171;opacity:.75;font-size:15px}html.xp .xcr i.tx{font-size:11.5px;color:#fde68a;white-space:nowrap}
-html.xp .xchd{position:sticky;top:0}html.xp .xchd b{text-align:center;font-size:12.5px;padding:7px 0;border-radius:9px}
+html.xp .xlk{opacity:.75;cursor:default}html.xp .fi.xin{background:linear-gradient(135deg,#34d399,#059669)}html.xp .xcmp{padding:4px 10px}html.xp .xcr{display:grid;grid-template-columns:1fr 50px 50px 58px;align-items:center;gap:2px;padding:6px 0;border-bottom:1px solid var(--line);font-size:12.5px;line-height:1.25}
+html.xp .xcr:last-child{border-bottom:0}html.xp .xcr span{display:flex;gap:6px;align-items:center}html.xp .xcr em{font-style:normal;flex:none;font-size:14px}
+html.xp .xcr>div{text-align:center;padding:3px 0;border-radius:8px}html.xp .xcr>div.on,html.xp .xchd b.on{background:rgba(139,92,246,.2)}
+html.xp .xcr i{font-style:normal;font-weight:800}html.xp .xcr i.yes{display:inline-grid;place-items:center;width:19px;height:19px;border-radius:6px;background:linear-gradient(135deg,#34d399,#059669);color:#fff;font-size:11.5px}
+html.xp .xcr i.no{color:#f87171;opacity:.75;font-size:13px}html.xp .xcr i.tx{font-size:10.5px;color:#fde68a;white-space:nowrap;letter-spacing:-.02em}
+html.xp .xchd b{text-align:center;font-size:12px;padding:6px 0;border-radius:8px}
 html.xp .xchd b.l0{color:#f0b27a}html.xp .xchd b.l1{color:#c4b5fd}html.xp .xchd b.l2{color:#e2e8f0}
 html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
 html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
@@ -1335,8 +1335,8 @@ function bindNav() {
 }
 // Вкладка статуса — инфо-страница: статус клиента, сравнение уровней, вопросы и ответы, менеджер, кнопка
 const XT3 = [  // таблица статусов от руководителя: Bronza · Plus · Silver (1 — есть, 0 — нет, иначе текст)
-  ["🛍", "Minimal xarid 500 000 so'm", "Минимальная покупка 500 000 сум", [1, 0, 0]],
-  ["🚀", "Statusga o'tish (jami xaridlar)", "Доступ к повышению (сумма покупок)", ["0", "1 000 000", "15 000 000"]],
+  ["🛍", "Minimal xarid 500 000", "Мин. покупка 500 000", [1, 0, 0]],
+  ["🚀", "Statusga o'tish", "Доступ к повышению", ["0", "1 mln", "15 mln"]],
   ["🔁", "Mahsulot almashtirish", "Обмен продукции", [0, 1, 1]],
   ["🔥", "Super chegirmalar", "Супер скидки", [0, 1, 1]],
   ["💰", "Keshbek", "Кэшбэк", [0, "30%", "3%"]],
@@ -1348,16 +1348,18 @@ const XT3 = [  // таблица статусов от руководителя:
 const XL = {
  uz: {your: "Sizning statusingiz", what: "Statuslar nima beradi?", faq: "Ko'p beriladigan savollar", lv: ["Bronza", "Plus", "Silver"], sum: "so'm",
   q: [["Status nima?", "Status — XUPING mijozi darajasi: Bronza, Plus yoki Silver. Daraja qancha yuqori bo'lsa, shuncha ko'p imkoniyat."],
-   ["Statusni qanday oshirish mumkin?", "Xaridlaringiz jami 1 000 000 so'mga yetsa — Plus, 15 000 000 so'mga yetsa — Silver darajasiga o'tish imkoniyati ochiladi."],
+   ["Statusni qanday oshirish mumkin?", "Xaridlaringiz jami 1 mln so'mga yetsa — Plus, 15 mln so'mga yetsa — Silver darajasiga o'tish imkoniyati ochiladi."],
    ["Keshbek nima?", "Har xariddan summaning bir qismi bonus ball bo'lib qaytadi. Ballarni keyingi xaridda ishlatish mumkin."],
+   ["Nega Silver'da keshbek kamroq?", "Silver mijozlari uchun narxlar eng past — chegirma narxning o'zida. Shuning uchun keshbek 3%."],
    ["Mahsulot almashtirish qanday ishlaydi?", "Plus va Silver mijozlari xarid qilingan mahsulotni almashtirishi mumkin — shartlarni menejeringizdan so'rang."],
    ["Bo'lib to'lash kimga mumkin?", "Bo'lib to'lash (rassrochka) — Silver mijozlari uchun."],
    ["«XUPING 1000» kursi nima?", "Silver mijozlari uchun maxsus kurs — batafsil menejeringiz aytib beradi."]],
   mgrq: "Savol bormi? Menejeringizga yozing"},
  ru: {your: "Ваш статус", what: "Что дают статусы?", faq: "Частые вопросы", lv: ["Bronza", "Plus", "Silver"], sum: "сум",
   q: [["Что такое статус?", "Статус — уровень клиента XUPING: Bronza, Plus или Silver. Чем выше уровень, тем больше возможностей."],
-   ["Как повысить статус?", "Когда сумма ваших покупок достигнет 1 000 000 сум — откроется переход на Plus, 15 000 000 сум — на Silver."],
+   ["Как повысить статус?", "Когда сумма ваших покупок достигнет 1 млн сум — откроется переход на Plus, 15 млн сум — на Silver."],
    ["Что такое кэшбэк?", "С каждой покупки часть суммы возвращается бонусными баллами. Баллы можно потратить на следующую покупку."],
+   ["Почему у Silver кэшбэк меньше?", "Для Silver самые низкие цены — скидка уже в цене. Поэтому кэшбэк 3%."],
    ["Как работает обмен продукции?", "Клиенты Plus и Silver могут обменять купленное изделие — условия уточните у менеджера."],
    ["Кому доступна рассрочка?", "Продажа в рассрочку — для клиентов Silver."],
    ["Что такое курс «XUPING 1000»?", "Специальный курс для клиентов Silver — подробнее расскажет менеджер."]],
@@ -1366,7 +1368,7 @@ XL.en = XL.ru;
 function xTier(t) {
   const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, silver: 2}[k];
   const li = lang === "uz" ? 1 : 2;
-  const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(v)}</i>`;
+  const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(lang === "ru" ? String(v).replace("mln", "млн") : v)}</i>`;
   return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>
      ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
    ${silverUp(t)}
