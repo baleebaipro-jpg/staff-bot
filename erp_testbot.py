@@ -1050,6 +1050,20 @@ html.xp .xup{position:relative;overflow:hidden;display:block;width:100%;margin:1
  color:#2a2f38;background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);box-shadow:0 0 0 1px rgba(255,255,255,.6),0 8px 24px rgba(196,181,253,.35);animation:xUpP 2.2s ease-in-out infinite}
 @keyframes xUpP{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
 html.xp .xup:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.85),transparent);animation:xShine 3.2s ease-in-out infinite}
+html.xp .xupc{position:relative;overflow:hidden;display:flex;align-items:center;gap:14px;margin:0 0 12px;padding:16px;border-radius:22px;cursor:pointer;
+ background:linear-gradient(135deg,rgba(139,92,246,.32),rgba(30,22,58,.92) 55%,rgba(226,232,240,.14));border:1px solid rgba(196,181,253,.45);
+ box-shadow:0 0 28px rgba(139,92,246,.25),var(--shadow)}
+html.xp .xupc .xsh{position:absolute;top:0;bottom:0;left:0;width:40%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.16),transparent);animation:xShine 4s ease-in-out infinite;pointer-events:none}
+html.xp .xu-r{flex:none;width:54px;height:54px;border-radius:16px;display:grid;place-items:center;font-size:28px;background:linear-gradient(135deg,#ffffff,#c9d0db 60%,#8f98a6);
+ box-shadow:0 6px 18px rgba(196,181,253,.35),inset 0 1px 0 rgba(255,255,255,.8);animation:xUpP 2.4s ease-in-out infinite}
+html.xp .xu-b{flex:1;min-width:0}html.xp .xu-t{font-size:17px;font-weight:800;letter-spacing:-.01em}
+html.xp .xu-s{font-size:12.5px;color:var(--sub);line-height:1.35;margin:3px 0 9px}
+html.xp .xu-p{display:flex;align-items:center;gap:5px}html.xp .xu-p i{flex:1;height:2px;border-radius:2px;background:linear-gradient(90deg,rgba(255,255,255,.15),rgba(255,255,255,.4))}
+html.xp .xu-p b{font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;opacity:.55}
+html.xp .xu-p b.q0{background:linear-gradient(180deg,#f6c39b,#a8673c);color:#3b1a08}html.xp .xu-p b.q1{background:linear-gradient(180deg,#fbe3c8,#c99a6e);color:#4a2a10}
+html.xp .xu-p b.q2{background:linear-gradient(180deg,#fff,#aab2bd);color:#23272e;opacity:1;box-shadow:0 0 12px rgba(226,232,240,.55)}
+html.xp .xu-p b.on{opacity:1;box-shadow:0 0 0 1.5px rgba(196,181,253,.95)}
+html.xp .xu-a{flex:none;font-size:26px;color:#c4b5fd}
 html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
 html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
 html.xp .xfaq summary:after{content:"+";position:absolute;right:2px;top:10px;font-size:22px;color:#a78bfa;transition:.2s}html.xp .xfaq details[open] summary:after{transform:rotate(45deg)}
@@ -1312,8 +1326,18 @@ function xpAva() {
 }
 function toast(m) { const d = document.createElement("div"); d.className = "toast"; d.textContent = m; document.body.appendChild(d); setTimeout(() => d.remove(), 3200); }
 // Канал, Квитанции, Новости — как в XUPING Bonus
+const XUP = {uz: ["Statusingizni oshiring", "Keshbek, mahsulot almashtirish, shaxsiy menejer va nasiyaga sotish — qanday olishni bilib oling"],
+  ru: ["Повысьте свой статус", "Кэшбэк, обмен продукции, личный менеджер и рассрочка — узнайте, как получить"]};
+XUP.en = XUP.ru;
+function xpUp() {  // главная XUPING: «🚀 Statusingizni oshiring» — Bronza и Plus, нажатие — вкладка статуса
+  const k = D.tier && D.tier.key;
+  if (k !== "bronza" && k !== "plus") return "";
+  const x = XUP[lang] || XUP.uz, ki = {bronza: 0, plus: 1}[k];
+  return `<div class="xupc" id="xup2"><i class="xsh"></i><div class="xu-r">🚀</div><div class="xu-b"><div class="xu-t">${x[0]}</div><div class="xu-s">${x[1]}</div>
+    <div class="xu-p">${["Bronza", "Plus", "Silver"].map((l, i) => `<b class="q${i}${i === ki ? " on" : ""}">${l}</b>`).join("<i></i>")}</div></div><div class="xu-a">›</div></div>`;
+}
 function xpExtra(t) {
-  return (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
+  return xpUp() + (D.channel ? `<div class="card lnk" id="xp-ch"><div class="fi">📢</div><div style="min-width:0"><b>${t.ch}</b><span>${t.ch_s}</span></div><div class="ar">›</div></div>` : "")
     // RADI Invest: раздел «Инвестиции» — только клиентам, кому руководитель включил (экран инвестиций в основном кабинете)
     + (D.invest && !XP ? `<div class="card lnk" id="xp-inv"><div class="fi">💼</div><div style="min-width:0"><b>${t.inv}</b><span>${t.inv_s}</span></div><div class="ar">›</div></div>` : "")
     + `<div class="card lnk" data-v="rc"><div class="fi">🧾</div><div style="min-width:0"><b>${t.rc}</b><span>${D.receipts ? D.receipts + " " + t.rc_n : t.rc_s}</span></div><div class="ar">›</div></div>`;
@@ -1470,6 +1494,7 @@ function bindTab(t) {
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
+  if (document.getElementById("xup2")) document.getElementById("xup2").onclick = () => { haptic(); xtab = "tier"; render(); window.scrollTo(0, 0); };
   if (document.getElementById("xup")) document.getElementById("xup").onclick = () => { haptic(); open(D.up_url); };
 }
 function silverUp(t) {
@@ -1649,6 +1674,7 @@ function buyList(t) {
 `;
 }
 function bindMain(t) {
+  if (document.getElementById("xup2")) document.getElementById("xup2").onclick = () => { haptic(); xtab = "tier"; render(); window.scrollTo(0, 0); };
   const A = document.getElementById("app");
   A.querySelectorAll("[data-u]").forEach(b => b.onclick = () => open(b.dataset.u));
   A.querySelectorAll("[data-v]").forEach(b => b.onclick = () => go(b.dataset.v));
