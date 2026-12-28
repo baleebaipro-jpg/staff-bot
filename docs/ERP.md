@@ -1104,3 +1104,10 @@ Plus — статус `plus` клиента XUPING (`erp_clients.plus_keys()`, `
 
 Продажа → «Клиент»: у имени — метка статуса (Bronza / Plus / Silver, `cl-bd t-<tier>`): недавние — `tier` из `erp_clients.clients`,
 поиск — `shop.search_clients` (`erp_clients.tier_one`, только XUPING).
+
+## Статус клиента вручную (владелец)
+
+R-Kassa → карточка клиента (XUPING) → «Данные» → «Статус ✎» (или плашка статуса на «Дашборде») → Bronza / Plus / Silver
+(`tierSheet` → `/api/shop/clients` action `tier` → `erp_clients.set_tier`, только владелец). Меняет статус в ERP и в XUPING Bonus
+(`core.set_client_tier` — сообщение клиенту). Plus — сразу 30% и обмены; снят Plus — обмены Plus отменяются (`plus_sync`).
+Вход / выход из канала (`subs.py`) потом снова меняет статус.

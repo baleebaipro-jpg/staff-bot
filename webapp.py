@@ -1645,8 +1645,11 @@ def api_shop_clients(uid, data):
         ok, msg = ec.set_trial(uid, int(data.get("id") or 0), bool(data.get("on")))
         return jsonify(ok=ok, msg=msg)
     if a == "tier":  # статус Bronza / Silver / Gold — один и в ERP, и в боте XUPING Bonus, и в кабинете (только владелец)
-        # решение владельца: статус меняется только по подписке на каналы Silver / Gold (subs.py), вручную в ERP — нет
-        return jsonify(ok=False, msg="Статус меняется сам — по подписке на каналы Silver / Gold.")
+        # владелец может сменить вручную (R-Kassa → карточка → «Данные» → Статус); вход / выход из канала потом снова меняет его
+        if shop.company() != 1:
+            return jsonify(ok=False, msg="Статусы — только у клиентов XUPING.")
+        ok, msg = ec.set_tier(uid, int(data.get("id") or 0), str(data.get("tier") or ""))
+        return jsonify(ok=ok, msg=msg)
     if a == "debt_stats":
         return jsonify(ec.debt_stats(uid, data.get("f") or None, data.get("q") or ""))
     if a == "debts":
@@ -11465,7 +11468,7 @@ function clientForm(c) { clientEdit(c, {}); }
 const TIER_E = {bronza: "🥉", plus: "💎", silver: "🥈", gold: "🥇"};
 const sdTier = (c, w) => !c || !c.tier_erp ? "" : `<span class="cl-bd t-${c.tier_erp.key} sd-tier sd-${w}" title="Статус клиента — по подписке на каналы">${c.tier_erp.emoji} ${esc(c.tier_erp.title)}</span>`;
 function tierSheet(c, after) {  // статус клиента: меняется сразу и в боте XUPING Bonus, и в кабинете → Клиенты
-  invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение.</div>
+  invSheet(`<h3>🏅 Статус клиента</h3><div class="hint" style="font-size:12.5px;margin:-6px 0 10px">Тот же статус — в боте XUPING Bonus и в кабинете → Клиенты. Клиенту придёт сообщение. Plus — сразу 30% кэшбэка и обмены. Вход или выход из канала потом снова меняет статус.</div>
     ${c.tiers.map(t => `<button class="card row-btn" data-tr="${t.key}" style="padding:14px 16px !important">
       <span class="rt"><b style="font-size:15px">${t.emoji} ${esc(t.title)}</b></span>${t.key === c.tier.key ? '<span class="ra">✓</span>' : ""}</button>`).join("")}
     <button class="btn btn-soft" style="width:100%" id="is-cancel">Отмена</button>`);
@@ -11607,7 +11610,7 @@ async function shopClient() {
   let body = "";
   if (cliTab === "dash") body = `<div class="cc-two">
       <div class="card cc-box"><b>Статус и менеджер</b><div class="cc-pills">
-        <button class="cc-pill tier-${c.tier.key}" id="cc-tier" disabled title="Статус меняется сам — по подписке на каналы Silver / Gold">${c.tier.emoji} ${esc(c.tier.title)}</button>
+        <button class="cc-pill tier-${c.tier.key}" id="cc-tier" ${owner && shopS.company === 1 ? "" : "disabled"} title="Статус: по подписке на каналы; владелец может сменить вручную">${c.tier.emoji} ${esc(c.tier.title)}</button>
         <button class="cc-pill" id="cc-mgr" ${owner ? "" : "disabled"}>👤 ${c.manager ? esc(c.manager) : "менеджер не назначен"}</button></div>
         ${owner && shopS.company === 1 ? `<div class="cc-silv"><span>🥈 Повышение до Silver<small class="hint">клиент получит сообщение и кнопку в бот подписки</small></span><label class="sw"><input type="checkbox" id="rk-silver" ${c.silver_offer ? "checked" : ""}><span></span></label></div>` : ""}</div>
       <div class="card cc-box"><b>Метки</b><div class="cc-pills">${(c.tags || []).map(t => `<span class="cc-pill off">${esc(t)}</span>`).join("") || '<span class="hint">нет</span>'}</div></div></div>
@@ -11626,7 +11629,7 @@ async function shopClient() {
       ${c.invest ? tile("Инвестиции", Object.keys(c.invest.invested).length ? sumM(c.invest.invested) : "0 UZS",
         {sub: c.invest.items.length ? c.invest.items.length + " шт · к выплате " + sumM(c.invest.payout) : "нет — добавить ›", click: "cc-inv"}) : ""}</div>
     ${canB ? `<button class="btn btn-soft" style="width:100%;margin-top:4px" id="cc-bfix">🧊 Исправить бонус</button>` : ""}`;
-  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${CF().keys.map(([k, t, ic]) => kv(ic + " " + t, (c.cf || {})[k] ? esc(c.cf[k]) : '<span class="hint">—</span>')).join("")}${kv("Клиент с", c.since || "—")}${kv("Статус", esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("Бот RADI", botYes((c.bots || {}).radi))}${kv("Бот XUPING", botYes((c.bots || {}).xuping))}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
+  if (cliTab === "data") body = `<div class="card">${kv("Имя", esc(c.name || "—"))}${kv("Телефон", phFlag(c.phone) + esc(c.phone))}${c.phone2 ? kv("Второй номер", phFlag(c.phone2) + esc(c.phone2)) : ""}${c.gender ? kv("Пол", c.gender === "f" ? "Женщина" : "Мужчина") : ""}${kv("Дата рождения", c.birth ? "🎂 " + birthText(c.birth) : '<span style="color:var(--red)">не указана</span>')}${CF().keys.map(([k, t, ic]) => kv(ic + " " + t, (c.cf || {})[k] ? esc(c.cf[k]) : '<span class="hint">—</span>')).join("")}${kv("Клиент с", c.since || "—")}${kv("Статус", owner && shopS.company === 1 ? `<button class="cl-bd t-${c.tier.key}" id="cc-tier-set" style="border:0;cursor:pointer;font:inherit;font-weight:700">${c.tier.emoji} ${esc(c.tier.title)} ✎</button>` : esc(c.tier.title))}${kv("Менеджер", esc(c.manager || "—"))}${kv("Бот RADI", botYes((c.bots || {}).radi))}${kv("Бот XUPING", botYes((c.bots || {}).xuping))}${owner ? kv("XUPING Bonus из ERP (пробно)", `<label class="sw"><input type="checkbox" id="cc-trial" ${c.erp_trial ? "checked" : ""}><span></span></label>`) : ""}</div>`;
   if (cliTab === "hist") {
     const payT = h => (h.pays || []).filter(pp => pp.amount).map(pp => pp.title);
     const allPay = [...new Set((c.history || []).flatMap(payT))];  // Карта, Наличные, Uzum Nasiya, Anor, IMANUM, Alif …
@@ -11734,6 +11737,7 @@ async function shopClient() {
     shopClient().then(() => { const el = [...document.querySelectorAll("[data-ch]")].find(x => x.dataset.ch === k); if (el) el.scrollIntoView({block: "center", behavior: "smooth"}); }); });
   document.querySelectorAll("[data-cnd]").forEach(b => b.onclick = () => tg.showConfirm("Удалить заметку?", ok => ok &&
     cpost({action: "note_del", nid: +b.dataset.cnd}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message))));
+  ["cc-tier", "cc-tier-set"].forEach(id => { if ($(id) && owner && shopS.company === 1) $(id).onclick = () => tierSheet(c); });  // статус вручную (владелец)
   if ($("cc-mgr") && owner) $("cc-mgr").onclick = () => managerSheet(c.manager_id, v =>
     cpost({action: "save", id: c.id, name: c.name, phone: c.phone, phone2: c.phone2, birth: c.birth, gender: c.gender, note: c.note, manager_id: v})
       .then(r => { toast(r.ok ? "Менеджер сохранён" : r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)));
