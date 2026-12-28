@@ -296,7 +296,7 @@ def _bot_tails(c) -> set:
     return out
 
 
-PLUS_KEYS = ("gold", "plus")  # уровень Plus (бывший Gold)
+PLUS_KEYS = ("plus",)  # уровень Plus (бывшие Gold переведены в "plus"; Gold — будущий отдельный статус выше Silver)
 
 
 def tier_one(c, r) -> str:
@@ -1623,7 +1623,7 @@ def report(uid: int, kind: str, day_from: str = None, day_to: str = None, point_
             d1 = day_to or day_from or core.now().strftime("%Y-%m-%d")
             used = c.execute("SELECT COUNT(*) FROM shop_exch e JOIN shop_sales s ON s.id=e.sale_id WHERE s.exch_plus>=1 AND e.company_id=1 "
                              "AND e.day BETWEEN ? AND ?", (d0, d1)).fetchone()[0]
-        names = {"plus": "💎 Plus", "gold": "💎 Plus", "silver": "🥈 Silver", "bronza": "🥉 Bronza"}
+        names = {"plus": "💎 Plus", "gold": "🥇 Gold", "silver": "🥈 Silver", "bronza": "🥉 Bronza"}
         agg = {}
         for r in ok:
             k = names.get((tat.get(r["id"]) or (None,))[0] or "", "— без уровня (раньше)")

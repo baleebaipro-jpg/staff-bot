@@ -1,5 +1,5 @@
 """XUPING Bonus: раз в неделю (понедельник с 14:00) — напоминание клиентам, что статус можно повысить в Hamyon:
-вкладка статуса → кнопка «🚀 Statusni oshirish» под таблицей. Получают клиенты в боте (step=done), кроме Silver и Gold."""
+вкладка статуса → кнопка «🚀 Statusni oshirish» под таблицей. Получают клиенты в боте (step=done), кроме Silver."""
 import logging
 
 import core

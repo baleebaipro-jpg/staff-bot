@@ -87,12 +87,12 @@
   плашка статуса в шапке тоже ведёт сюда; таблица статусов руководителя Bronza · Plus · Silver — `XT3`, вопросы — `XL`, uz / ru) · «Xaridlar» (`xBuy`: статистика, «💳 Bo'lib to'lash» → `inst`, список покупок `buyList`) ·
   «Profil» (`xProf`: номер, день рождения, язык, «💼 Investitsiyalar» — `D.invest`, иначе «🔒 Tez orada ochiladi»). Кабинет RADI — без вкладок.
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
-- **Статусы:** `config.CLIENT_TIERS` (bronza / silver / gold); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
+- **Статусы:** `config.CLIENT_TIERS` — по важности Bronza → 💎 Plus → Silver (`bronza` / `plus` / `silver`; бывшие Gold один раз переведены в Plus — `subs.migrate_gold`; Gold — будущий статус выше Silver, пока нет); `core.tier_of`, `core.set_client_tier` (уведомляет клиента),
   `core.set_store_tier` (по BILLZ id, таблица `store_tiers`). **Статус — только по подписке на каналы** (`subs.py`): ручной смены нет
   (кабинет → Клиенты и карточка — только показ, `/api/set_tier` → 403, `config.TIER_BY_SUBS_ONLY`). Сообщение о смене — всегда в XUPING Bonus (via=client).
 - **Подписка через каналы** (`subs.py`): бот подписки (@xupinguzbekistan_bot, другой сервер) выдаёт ссылку в канал и удаляет
-  по окончании. XUPING Bonus — админ каналов `config.SUB_CHANNELS` (Silver «XUPING (Silver Tarif)»; Gold «XP (Gold Plan)» — находится
-  по названию «gold», flag `sub_channels`). Вход / выход (`subs.on_update`, group −99) → статус Gold → Silver → Bronza везде:
+  по окончании. XUPING Bonus — админ каналов `config.SUB_CHANNELS` (Silver «XUPING (Silver Tarif)»; Plus «XP ( Gold Plan)» −1003767331358).
+  Вход / выход (`subs.on_update`, group −99) → статус Silver → Plus → Bronza везде:
   `core.set_client_tier` + `shop_clients.tier`. До регистрации — `subs_pending`, ставится в `client_menu`. Подгонка тех, кто уже
   в канале, — `subs.sync_loop` (один раз на канал, только повышение). Админы канала (creator / administrator) — не подписчики, статус
   им не меняется. `/subs` в боте сотрудников — состояние.
@@ -113,9 +113,9 @@
 - **Субботнее напоминание о бонусах** (`bonus_week.py`, `tick` из фоновой проверки): суббота 11:00, один раз (flag `bonus_week:<дата>`),
   всем клиентам XUPING в боте (`xp_bot_uid`, step=done) с баллами или замороженными бонусами (компания 1): баллы, замороженный, ближайшая
   разморозка, «потратьте на следующую покупку»; кнопки «👛 Hamyonni ochish» (outbox markup `"webapp"`) и «✍️ Menejerga yozish» (`managers.client_contact`).
-- **«🚀 Statusni oshirish»** под таблицей на вкладке статуса (Bronza; `me_data` → `up_url` = `SILVER_UPGRADE_URL`, работает всегда, без «Tez orada»).
+- **«🚀 Statusni oshirish»** под таблицей на вкладке статуса (Bronza и Plus; `me_data` → `up_url` = `SILVER_UPGRADE_URL`, работает всегда, без «Tez orada»).
   **Еженедельное напоминание** (`status_week.py`, `tick`): понедельник с 14:00, один раз (flag `status_week:<дата>`), всем клиентам в боте (step=done),
-  кроме Silver / Gold — «статус можно повысить в Hamyon» с кнопкой «👛 Hamyonni ochish».
+  кроме Silver — «статус можно повысить в Hamyon» с кнопкой «👛 Hamyonni ochish».
 - **«👤 Мой менеджер»:** `managers.py`, только Silver / Gold; менеджер назначается в карточке клиента в кабинете.
   Ссылка «Написать» — RADI TEAM → карточка сотрудника → «🔗 Ссылка для клиентов» (`managers.set_link`, таблица `manager_links`,
   `/api/emp_link`; главнее ника рабочего аккаунта; пусто — как раньше: ник рабочего аккаунта / `EMPLOYEES[...]['username']`).

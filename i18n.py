@@ -191,9 +191,9 @@ T = {
     "silver_already": {"uz": "🥈 Siz allaqachon {tier} darajasidasiz ✨", "ru": "🥈 У вас уже уровень {tier} ✨",
                        "en": "🥈 You already have {tier} ✨"},
     "manager_locked": {
-        "uz": "👤 Shaxsiy menejer — Silver va Gold mijozlari uchun.\nSizning statusingiz: {tier}. Silver statusiga o'tganingizda shaxsiy menejeringiz paydo bo'ladi ✨",
-        "ru": "👤 Личный менеджер — для клиентов Silver и Gold.\nВаш статус: {tier}. Как только вы перейдёте на Silver, у вас появится личный менеджер ✨",
-        "en": "👤 A personal manager is available for Silver and Gold clients.\nYour status: {tier}. Once you reach Silver, you'll get your own personal manager ✨",
+        "uz": "👤 Shaxsiy menejer — Silver mijozlari uchun.\nSizning statusingiz: {tier}. Silver statusiga o'tganingizda shaxsiy menejeringiz paydo bo'ladi ✨",
+        "ru": "👤 Личный менеджер — для клиентов Silver.\nВаш статус: {tier}. Как только вы перейдёте на Silver, у вас появится личный менеджер ✨",
+        "en": "👤 A personal manager is available for Silver clients.\nYour status: {tier}. Once you reach Silver, you'll get your own personal manager ✨",
     },
     "close_btn": {"uz": "Yopish", "ru": "Закрыть", "en": "Close"},
     "post_mgr_btn": {
