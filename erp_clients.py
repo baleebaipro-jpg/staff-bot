@@ -446,7 +446,8 @@ def set_tier(uid: int, cid: int, tier: str):
         if not r:
             return False, "Клиент не найден."
         t = shop._tail(r["phone"])
-        bot = c.execute("SELECT user_id FROM clients WHERE phone LIKE ?", ("%" + t,)).fetchone() if t else None
+        bs = [x for x in c.execute("SELECT user_id, phone FROM clients WHERE phone LIKE ?", ("%" + t,)) if shop._tail(x["phone"]) == t] if t else []
+        bot = bs[-1] if bs else None  # как в tier_one: последняя запись с этим номером
         bz = None
         try:
             bz = c.execute("SELECT id FROM billz_clients WHERE phone_tail=? LIMIT 1", (t,)).fetchone() if t else None
