@@ -1064,6 +1064,25 @@ html.xp .xu-p b.q0{background:linear-gradient(180deg,#f6c39b,#a8673c);color:#3b1
 html.xp .xu-p b.q2{background:linear-gradient(180deg,#fff,#aab2bd);color:#23272e;opacity:1;box-shadow:0 0 12px rgba(226,232,240,.55)}
 html.xp .xu-p b.on{opacity:1;box-shadow:0 0 0 1.5px rgba(196,181,253,.95)}
 html.xp .xu-a{flex:none;font-size:26px;color:#c4b5fd}
+/* главная: карта баллов как настоящая золотая карта */
+html.xp .xgcard{position:relative;overflow:hidden;aspect-ratio:1.586;border-radius:18px;margin:0 0 14px;padding:18px 20px;box-sizing:border-box;cursor:pointer;color:#3a2708;
+ background:linear-gradient(135deg,#fff3d6,#e7c983 40%,#c79a4b 70%,#f1d9a0);box-shadow:0 22px 44px rgba(0,0,0,.6),0 2px 6px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.6)}
+html.xp .xgcard:active{transform:scale(.985)}
+html.xp .xgcard .gsh{position:absolute;top:0;bottom:0;left:0;width:40%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);animation:xShine 5s ease-in-out infinite;pointer-events:none}
+html.xp .xgcard .gin{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;justify-content:space-between}
+html.xp .xgcard .grow{display:flex;align-items:center;gap:12px}html.xp .xgcard .gsp{justify-content:space-between}html.xp .xgcard .gend{align-items:flex-end}
+html.xp .xgcard .glogo{height:22px;width:120px;background:#3a2708;-webkit-mask:url(/static/radi-erp-logo.png) left center/contain no-repeat;mask:url(/static/radi-erp-logo.png) left center/contain no-repeat}
+html.xp .xgcard .gnfc{width:22px;height:22px;flex:none}
+html.xp .xgcard .gchip{flex:none;width:42px;height:32px;border-radius:7px;position:relative;background:linear-gradient(135deg,#f4f6f8,#aeb4bd 50%,#e6e9ed);box-shadow:inset 0 0 0 1px rgba(0,0,0,.25)}
+html.xp .xgcard .gchip:before{content:"";position:absolute;inset:6px 0;border-top:1px solid rgba(0,0,0,.3);border-bottom:1px solid rgba(0,0,0,.3)}
+html.xp .xgcard .gchip:after{content:"";position:absolute;inset:0 14px;border-left:1px solid rgba(0,0,0,.3);border-right:1px solid rgba(0,0,0,.3)}
+html.xp .xgcard .gpts{font-size:11px;letter-spacing:.14em;text-transform:uppercase;opacity:.7;white-space:nowrap}
+html.xp .xgcard .gnum{font-weight:700;letter-spacing:-.01em;line-height:1.05;white-space:nowrap}html.xp .xgcard .gnum small{font-size:13px;font-weight:500;opacity:.8;margin-left:4px}
+html.xp .xgcard .gpan{font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:15px;letter-spacing:.18em;opacity:.85;white-space:nowrap}
+html.xp .xgcard .gfz{font-size:12.5px;font-weight:600;color:#1f5f86;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html.xp .xgcard .glab{font-size:8px;letter-spacing:.14em;text-transform:uppercase;opacity:.55;margin-bottom:2px}
+html.xp .xgcard .ghold{font-size:13px;letter-spacing:.1em;text-transform:uppercase;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html.xp .xgcard .gmore{font-size:13px;font-weight:600;white-space:nowrap}
 html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
 html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
 html.xp .xfaq summary:after{content:"+";position:absolute;right:2px;top:10px;font-size:22px;color:#a78bfa;transition:.2s}html.xp .xfaq details[open] summary:after{transform:rotate(45deg)}
@@ -1312,12 +1331,19 @@ function bindSlider() {
   timer = setInterval(() => { if (document.hidden) return; const i = (at() + 1) % n; trk.scrollTo({left: i * step(), behavior: "smooth"}); }, 4500);
   trk.addEventListener("touchstart", () => clearInterval(timer), {passive: true, once: true});
 }
-function xCard(t) {
-  const n = m(D.points), fs = n.length <= 7 ? 44 : n.length <= 10 ? 36 : 30;
-  return `<div class="xcard" data-v="bonus"><i class="xsh"></i><i class="xf"></i><i class="xd t"></i><i class="xd l"></i><i class="xd r"></i><div class="xart"></div>
-   <div class="xb"><div class="xlogo"></div><div class="xcap"><span class="xwal">${WALLET}</span>${t.pts}</div><div class="xnum" style="font-size:${fs}px">${n} <small>${t.cur}</small></div>
-    ${D.frozen ? `<div class="xfz">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : ""}
-    <div class="xbot"><div class="xmore">${t.more}<span>›</span></div><div class="xname">${esc(D.name || "")}</div></div></div></div>`;
+const XGC = {uz: ["Karta egasi", "A'zo"], ru: ["Владелец карты", "С нами с"]};
+XGC.en = XGC.ru;
+function xCard(t) {  // карта баллов XUPING — как настоящая золотая карта: логотип, чип, бесконтакт, номер (последние цифры телефона), владелец
+  const n = m(D.points), fs = n.length <= 7 ? 34 : n.length <= 10 ? 29 : 25, g = XGC[lang] || XGC.uz;
+  const last = String(D.phone || "").replace(/\D/g, "").slice(-4) || "0000";
+  const yrs = (D.sales || []).map(x => String(x.date || "").slice(-4)).filter(y => /^\d{4}$/.test(y)).sort();
+  const nfc = '<svg class="gnfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 8.5a5 5 0 0 1 0 7"/><path d="M11.5 6a8.5 8.5 0 0 1 0 12"/><path d="M15 3.5a12 12 0 0 1 0 17"/></svg>';
+  return `<div class="xgcard" data-v="bonus"><i class="gsh"></i><div class="gin">
+    <div class="grow gsp"><div class="glogo"></div>${nfc}</div>
+    <div class="grow"><div class="gchip"></div><div style="min-width:0"><div class="gpts">${t.pts}</div><div class="gnum" style="font-size:${fs}px">${n}<small>${t.cur}</small></div></div></div>
+    ${D.frozen ? `<div class="gfz">❄︎ ${m(D.frozen)} ${t.frz} · ${t.till} ${D.frozen_until}</div>` : `<div class="gpan">••••&nbsp;&nbsp;••••&nbsp;&nbsp;••••&nbsp;&nbsp;${last}</div>`}
+    <div class="grow gsp gend"><div style="min-width:0"><div class="glab">${g[0]}</div><div class="ghold">${esc(D.name || "")}</div></div>
+     ${yrs.length ? `<div style="text-align:right"><div class="glab">${g[1]}</div><div class="ghold">${yrs[0]}</div></div>` : `<div class="gmore">${t.more} ›</div>`}</div></div></div>`;
 }
 function xpAva() {
   const ini = '<div class="ini lg"><img src="/static/radi-erp-logo.png" alt="RADI"></div>';
