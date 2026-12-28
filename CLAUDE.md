@@ -82,8 +82,9 @@
   только что получил тот же номер: `got_contact` молча запоминает `contact_seen` и удаляет карточку) → токен в `localStorage`
   + `CloudStorage` (`xp_cl`); в запросах вместо initData — `cl:<токен>` (`webapp.telegram_user_id`, `erp_testbot.check_any`).
   На карте баллов кабинета ERP — иконка кошелька (`WALLET`).
-  **4 вкладки внизу кабинета** (`erp_testbot.py`, только XUPING / `XP`; `xtab`, `xNav`, `bindNav`): «Asosiy» (шапка, карта баллов, плитки, долг,
-  канал, квитанции, новости) · статус (название по статусу клиента; `xTier`: статус, кэшбэк, «Silver bo'lish», менеджер, канал, «Imkoniyatlar»;
+  **4 вкладки внизу кабинета** (`erp_testbot.py`, только XUPING / `XP`; `xtab`, `xNav`, `bindNav`): «Asosiy» (`xGreet`: «Salom, Имя! 👋» + кошелёк `WALLET3D`,
+  строка «Hamyon» со статусом и кэшбэком; золотая карта баллов `xCard` / `.xgcard`; «🚀 Statusingizni oshiring» `xpUp` — Bronza и Plus → вкладка статуса;
+  аналитика покупок `xStats` — `me_data.months` за 6 мес.; долг, канал, квитанции, новости; старая шапка скрыта) · статус (название по статусу клиента; `xTier`: статус, кэшбэк, «Silver bo'lish», менеджер, канал, «Imkoniyatlar»;
   плашка статуса в шапке тоже ведёт сюда; таблица статусов руководителя Bronza · Plus · Silver — `XT3`, вопросы — `XL`, uz / ru) · «Xaridlar» (`xBuy`: статистика, «💳 Bo'lib to'lash» → `inst`, список покупок `buyList`) ·
   «Profil» (`xProf`: номер, день рождения, язык, «💼 Investitsiyalar» — `D.invest`, иначе «🔒 Tez orada ochiladi»). Кабинет RADI — без вкладок.
   Старые кнопки (Кабинет, Бонусы, Канал, Долг, Silver) по-прежнему обрабатываются и обновляют меню.
