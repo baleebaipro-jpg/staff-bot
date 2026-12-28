@@ -75,6 +75,9 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_chat_funnel(
                 staff_uid INTEGER, peer INTEGER, idx INTEGER, stage INTEGER DEFAULT 1, at TEXT,
                 PRIMARY KEY(staff_uid, peer));
+            CREATE TABLE IF NOT EXISTS msgr_num_chat_funnel(
+                number_id INTEGER, peer INTEGER, idx INTEGER, stage INTEGER DEFAULT 1, at TEXT,
+                PRIMARY KEY(number_id, peer));
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
                            ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode"),
@@ -549,27 +552,72 @@ def num_stats() -> dict:
     return {str(n): {"managers": len(num_managers(n)), "chats": len(number_peers(n)), "err": dialogs_error(n)} for n in ids}
 
 
-def chat_funnels(staff_uid: int) -> dict:
+def _num_chat_rows(nid) -> list:
+    """Воронка / этап чатов, выставленные руководителем в кабинете для всего номера."""
+    if not nid:
+        return []
+    with core.db() as c:
+        return c.execute("SELECT peer, idx, stage FROM msgr_num_chat_funnel WHERE number_id=?", (int(nid),)).fetchall()
+
+
+def chat_funnels(staff_uid: int, nid=0) -> dict:
+    """peer → воронка у менеджера: что выставил руководитель для номера, поверх — что менеджер переносил сам."""
+    out = {str(r["peer"]): int(r["idx"] or 1) for r in _num_chat_rows(nid)}
     with core.db() as c:
         rows = c.execute("SELECT peer, idx FROM msgr_chat_funnel WHERE staff_uid=?", (int(staff_uid or 0),)).fetchall()
-    return {str(r["peer"]): int(r["idx"] or 1) for r in rows}
+    out.update({str(r["peer"]): int(r["idx"] or 1) for r in rows})
+    return out
 
 
-def chat_stages(staff_uid: int) -> dict:
+def chat_stages(staff_uid: int, nid=0) -> dict:
+    out = {str(r["peer"]): int(r["stage"] or 1) for r in _num_chat_rows(nid)}
     with core.db() as c:
         rows = c.execute("SELECT peer, stage FROM msgr_chat_funnel WHERE staff_uid=?", (int(staff_uid or 0),)).fetchall()
-    return {str(r["peer"]): int(r["stage"] or 1) for r in rows}
+    out.update({str(r["peer"]): int(r["stage"] or 1) for r in rows})
+    return out
 
 
 def _set_chat(me: int, peer: int, funnel: int, stage: int) -> None:
     funnel = _clamp_funnel(funnel)
     stage = max(1, min(STAGE_MAX, int(stage or 1)))
+    with core.db() as c:  # строка хранится и для 1 / 1 — иначе сработала бы воронка, выставленная руководителем
+        c.execute("INSERT OR REPLACE INTO msgr_chat_funnel(staff_uid, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
+                  (me, peer, funnel, stage, _now()))
+
+
+def set_num_chat_funnel(nid: int, peers, funnel: int, stage: int = 1) -> int:
+    """Руководитель (кабинет → номер → Чаты) ставит чаты в воронку / этап — у всех менеджеров этого номера.
+    Личные переносы менеджеров для этих чатов сбрасываются, чтобы сразу было видно выбранное."""
+    nid = int(nid or 0)
+    if not nid:
+        return 0
+    funnel = _clamp_funnel(funnel)
+    stage = max(1, min(STAGE_MAX, int(stage or 1)))
+    mgrs = num_managers(nid)
+    n = 0
     with core.db() as c:
-        if funnel <= 1 and stage <= 1:
-            c.execute("DELETE FROM msgr_chat_funnel WHERE staff_uid=? AND peer=?", (me, peer))
-        else:
-            c.execute("INSERT OR REPLACE INTO msgr_chat_funnel(staff_uid, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
-                      (me, peer, funnel, stage, _now()))
+        for p in (peers or [])[:20000]:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                continue
+            if not p:
+                continue
+            if funnel <= 1 and stage <= 1:
+                c.execute("DELETE FROM msgr_num_chat_funnel WHERE number_id=? AND peer=?", (nid, p))
+            else:
+                c.execute("INSERT OR REPLACE INTO msgr_num_chat_funnel(number_id, peer, idx, stage, at) VALUES(?, ?, ?, ?, ?)",
+                          (nid, p, funnel, stage, _now()))
+            if mgrs:
+                c.execute(f"DELETE FROM msgr_chat_funnel WHERE peer=? AND staff_uid IN ({','.join('?' * len(mgrs))})",
+                          (p, *mgrs))
+            n += 1
+    return n
+
+
+def num_chat_funnels(nid) -> dict:
+    """Для кабинета: peer → [воронка, этап], выставленные руководителем для номера."""
+    return {r["peer"]: [int(r["idx"] or 1), int(r["stage"] or 1)] for r in _num_chat_rows(nid)}
 
 
 def set_chat_funnel(dev: dict, peer: int, funnel: int) -> dict:
@@ -592,7 +640,7 @@ def set_chat_stage(dev: dict, peer: int, stage: int) -> dict:
     if not staff_perms(me)["perms"].get("move_stage"):
         return {"ok": False, "error": "Переносить клиентов запрещено руководителем."}
     peer = int(peer or 0)
-    cur = chat_funnels(me).get(str(peer), 1)
+    cur = chat_funnels(me, (dev or {}).get("number_id")).get(str(peer), 1)
     _set_chat(me, peer, cur, stage)
     return {"ok": True, "stage": max(1, min(STAGE_MAX, int(stage or 1)))}
 
@@ -999,8 +1047,8 @@ def assignments_for(dev: dict) -> dict:
             "hidden": sorted(hidden),
             "funnels": funnels((dev or {}).get("number_id")),  # 3 воронки (названия — свои у номера)
             "stages": s["stages"],                  # этапы по воронкам: {"1":[...],"2":[...],"3":[...]}
-            "chat_funnels": chat_funnels(me),       # peer -> номер воронки (1..3)
-            "chat_stages": chat_stages(me)}         # peer -> номер этапа внутри воронки (1..10)
+            "chat_funnels": chat_funnels(me, (dev or {}).get("number_id")),  # peer -> номер воронки (1..3)
+            "chat_stages": chat_stages(me, (dev or {}).get("number_id"))}         # peer -> номер этапа внутри воронки (1..10)
 
 
 def hidden_peers() -> set:
@@ -1267,6 +1315,7 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
             rows = sorted(list(rows) + extra, key=lambda x: x["last"] or "", reverse=True)
         assigned = {r["peer"]: r["staff_uid"] for r in c.execute("SELECT peer, staff_uid FROM msgr_assign")}
     hidden = hidden_peers()
+    nf = num_chat_funnels(number_id) if number_id else {}
     out = []
     groups = sorted(groups, key=lambda g: g["seen"] or "", reverse=True)  # новые группы — сверху
     for g in groups:  # группы и каналы — сверху: по умолчанию их не видит никто
@@ -1275,14 +1324,15 @@ def chats_admin(q: str = "", limit: int = 100000, number_id: int = 0) -> list:
         who = assigned.get(g["peer"])
         out.append({"peer": g["peer"], "name": ("📢 " if g["kind"] == "channel" else "👥 ") + (g["title"] or str(g["peer"])),
                     "username": "", "last": "", "staff_uid": who or 0, "staff": core.name(who) if who else "", "group": True,
-                    "hidden": g["peer"] in hidden})
+                    "hidden": g["peer"] in hidden, "fs": nf.get(g["peer"], [1, 1])})
     for r in rows:
         name = r["name"] or str(r["chat_id"])
         if q and q not in f"{name} {r['un'] or ''}".lower():
             continue
         who = assigned.get(r["chat_id"])
         out.append({"peer": r["chat_id"], "name": name, "username": r["un"] or "", "last": (r["last"] or "")[:16],
-                    "staff_uid": who or 0, "staff": core.name(who) if who else "", "hidden": r["chat_id"] in hidden})
+                    "staff_uid": who or 0, "staff": core.name(who) if who else "", "hidden": r["chat_id"] in hidden,
+                    "fs": nf.get(r["chat_id"], [1, 1])})
         if len(out) >= limit:
             break
     return out

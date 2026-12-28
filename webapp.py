@@ -464,6 +464,10 @@ def api_msgr_admin(uid, data):
     if a == "assign_many":  # массово: выбранные чаты → менеджеру (0 — свободные)
         n = msgr.assign_many(data.get("peers") or [], int(data.get("staff_uid") or 0))
         msg = f"✅ Назначено чатов: {n}" if data.get("staff_uid") else f"Свободных чатов: {n}"
+    if a == "chat_funnel":  # воронка / этап чатов номера — у всех его менеджеров
+        n = msgr.set_num_chat_funnel(int(data.get("num") or 0), data.get("peers") or [], int(data.get("funnel") or 1),
+                                     int(data.get("stage") or 1))
+        msg = f"🗂 В воронке: {n} чат(ов). Телефоны обновятся в течение 5 минут."
     if a == "dialogs_refresh":  # «🔄 Обновить сейчас» в чатах номера
         msgr.refresh_dialogs(int(data.get("num") or 0), force=True, wait=True)
         er = msgr.dialogs_error(int(data.get("num") or 0))
@@ -13075,6 +13079,9 @@ function msDrawChats(r, n) {
   const opts = `<option value="0">— свободный —</option>` + staff.map(x => `<option value="${x.uid}">${mine.includes(x.uid) ? "👥 " : ""}${esc(x.name)}</option>`).join("");
   const q = window._msQ || "", flt = window._msF || "all";
   const all = r.chats || [];
+  // воронки номера — для групп и каналов (в приложении группы показываются в своей воронке, без этапов)
+  const FN = c.funnels || r.funnels || [];
+  const fsOpts = FN.map((f, i) => `<option value="${i + 1}:1">🗂 ${esc(f)}</option>`).join("");
   const list = all.filter(ch => flt === "hidden" ? ch.hidden : flt === "free" ? (!ch.staff_uid && !ch.hidden) : true);
   const nh = all.filter(ch => ch.hidden).length;
   const SHOW = window._msShow || 300, shown = list.slice(0, SHOW);  // длинный список — частями, чтобы телефон не тормозил
@@ -13089,7 +13096,8 @@ function msDrawChats(r, n) {
       <div id="ms-chats">${list.length ? shown.map(ch => `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);${ch.hidden ? "opacity:.55" : ""}">
         <input type="checkbox" data-ms-pick="${ch.peer}" ${sel.has(ch.peer) ? "checked" : ""} style="width:auto;margin:0;flex:none">
         <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ch.hidden ? "🙈 " : ""}${esc(ch.name)}</b>
-          <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span></span>
+          <span class="hint" style="font-size:12px">${ch.username ? "@" + esc(ch.username) + " · " : ""}${esc(ch.last)}</span>
+          ${ch.group ? `<select data-fs-peer="${ch.peer}" title="Воронка" style="width:100%;margin:4px 0 0;padding:5px 8px;font-size:12px">${fsOpts}</select>` : ""}</span>
         <select data-as-peer="${ch.peer}" style="width:38%;margin:0">${opts}</select>
         <button class="btn btn-soft" data-ms-hide="${ch.peer}" data-on="${ch.hidden ? 0 : 1}" title="${ch.hidden ? "Вернуть" : "Скрыть"}" style="padding:7px 9px;flex:none">${ch.hidden ? "👁" : "🙈"}</button></div>`).join("") : `<div class="hint">Чатов нет</div>`}</div>
       ${list.length > SHOW ? `<button class="btn btn-soft" id="ms-more" style="width:100%;margin-top:10px">⬇️ Показать ещё (показано ${SHOW} из ${list.length})</button>` : ""}</div>
@@ -13099,7 +13107,10 @@ function msDrawChats(r, n) {
         <select id="ms-bwho" style="flex:1 1 150px;margin:0">${opts}</select>
         <button class="btn btn-main" id="ms-bassign" style="flex:1 1 110px">👤 Назначить</button>
         <button class="btn btn-soft" id="ms-bhide" style="flex:1 1 90px">🙈 Скрыть</button>
-        <button class="btn btn-soft" id="ms-bshow" style="flex:1 1 90px">👁 Вернуть</button></div></div>`;
+        <button class="btn btn-soft" id="ms-bshow" style="flex:1 1 90px">👁 Вернуть</button></div>
+      <div class="hint" style="font-size:12px;margin-top:8px">Воронка для выбранных групп и каналов:</div>
+      <div style="display:flex;gap:6px;margin-top:4px"><select id="ms-bfs" style="flex:1;margin:0">${fsOpts}</select>
+        <button class="btn btn-soft" id="ms-bfs-go" style="flex:none">🗂 В воронку</button></div></div>`;
   $("ms-q").value = q;
   let t = null;
   $("ms-q").oninput = () => { clearTimeout(t); t = setTimeout(() => { window._msQ = $("ms-q").value; window._msShow = 0; window._msSel = null; msgrApi({}).then(() => { const i = $("ms-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 400); };
@@ -13109,6 +13120,11 @@ function msDrawChats(r, n) {
   document.querySelectorAll("[data-as-peer]").forEach(sel => {
     const ch = all.find(x => String(x.peer) === sel.dataset.asPeer); sel.value = String(ch ? ch.staff_uid : 0);
     sel.onchange = () => msgrApi({action: "assign", peer: Number(sel.dataset.asPeer), staff_uid: Number(sel.value)});
+  });
+  document.querySelectorAll("[data-fs-peer]").forEach(sel => {
+    const ch = all.find(x => String(x.peer) === sel.dataset.fsPeer), v = (ch && ch.fs) || [1, 1];
+    sel.value = v[0] + ":1";
+    sel.onchange = () => { const [f, st] = sel.value.split(":").map(Number); msgrApi({action: "chat_funnel", peers: [Number(sel.dataset.fsPeer)], funnel: f, stage: st}); };
   });
   document.querySelectorAll("[data-ms-hide]").forEach(b => b.onclick = () => msgrApi({action: "hide", peers: [Number(b.dataset.msHide)], on: b.dataset.on === "1"}));
   const picks = () => [...sel];  // «выбрать все» — весь список, в том числе ещё не показанные
@@ -13120,6 +13136,10 @@ function msDrawChats(r, n) {
   $("ms-bassign").onclick = () => bulk({action: "assign_many", staff_uid: Number($("ms-bwho").value)});
   $("ms-bhide").onclick = () => bulk({action: "hide", on: true});
   $("ms-bshow").onclick = () => bulk({action: "hide", on: false});
+  $("ms-bfs-go").onclick = () => { const f = Number($("ms-bfs").value.split(":")[0]);
+    const G = new Set(all.filter(x => x.group).map(x => x.peer)), P = picks().filter(p => G.has(p));
+    if (!P.length) return toast("Среди выбранных нет групп и каналов");
+    window._msSel = null; msgrApi({action: "chat_funnel", peers: P, funnel: f, stage: 1}); };
   $("ms-all").checked = list.length > 0 && sel.size === list.length; upd();
 }
 
