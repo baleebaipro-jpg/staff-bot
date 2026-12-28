@@ -244,11 +244,12 @@ def dialogs(nid: int, limit=None) -> list:
             async for d in cl.iter_dialogs(limit=limit):
                 e = d.entity
                 if d.is_user:
-                    if getattr(e, "bot", False) or getattr(e, "is_self", False) or getattr(e, "deleted", False) or e.id == 777000:
+                    if getattr(e, "is_self", False) or getattr(e, "deleted", False) or e.id == 777000:
                         continue
                     name = " ".join(x for x in (getattr(e, "first_name", "") or "", getattr(e, "last_name", "") or "") if x).strip()
                     out.append({"peer": e.id, "title": name or getattr(e, "phone", "") or str(e.id),
-                                "username": getattr(e, "username", "") or "", "kind": "user"})
+                                "username": getattr(e, "username", "") or "",
+                                "kind": "bot" if getattr(e, "bot", False) else "user"})  # боты — только для вкладки «🤖 Боты» в кабинете
                 else:
                     out.append({"peer": -e.id, "title": getattr(e, "title", "") or str(e.id), "username": "",
                                 "kind": "channel" if d.is_channel and not d.is_group else "group"})
