@@ -1344,7 +1344,7 @@ const XT3 = [  // таблица статусов от руководителя:
   ["🏷", "Super past narx", "Супер низкая цена", [0, 0, 1]],
   ["👤", "Shaxsiy menejer", "Личный менеджер", [0, 0, 1]],
   ["🎓", "«XUPING 1000» kursi", "Курс «XUPING 1000»", [0, 0, 1]],
-  ["💳", "Bo'lib to'lash", "Продажа в рассрочку", [0, 0, 1]]];
+  ["💳", "Nasiyaga sotish", "Продажа в рассрочку", [0, 0, 1]]];
 const XL = {
  uz: {your: "Sizning statusingiz", what: "Statuslar nima beradi?", faq: "Ko'p beriladigan savollar", lv: ["Bronza", "Plus", "Silver"], sum: "so'm",
   q: [["Status nima?", "Status — XUPING mijozi darajasi: Bronza, Plus yoki Silver. Daraja qancha yuqori bo'lsa, shuncha ko'p imkoniyat."],
@@ -1352,7 +1352,7 @@ const XL = {
    ["Keshbek nima?", "Har xariddan summaning bir qismi bonus ball bo'lib qaytadi. Ballarni keyingi xaridda ishlatish mumkin."],
    ["Nega Silver'da keshbek kamroq?", "Silver mijozlari uchun narxlar eng past — chegirma narxning o'zida. Shuning uchun keshbek 3%."],
    ["Mahsulot almashtirish qanday ishlaydi?", "Plus va Silver mijozlari xarid qilingan mahsulotni almashtirishi mumkin — shartlarni menejeringizdan so'rang."],
-   ["Bo'lib to'lash kimga mumkin?", "Bo'lib to'lash (rassrochka) — Silver mijozlari uchun."],
+   ["Nasiyaga sotish kimga mumkin?", "Nasiyaga sotish — Silver mijozlari uchun."],
    ["«XUPING 1000» kursi nima?", "Silver mijozlari uchun maxsus kurs — batafsil menejeringiz aytib beradi."]],
   mgrq: "Savol bormi? Menejeringizga yozing"},
  ru: {your: "Ваш статус", what: "Что дают статусы?", faq: "Частые вопросы", lv: ["Bronza", "Plus", "Silver"], sum: "сум",
