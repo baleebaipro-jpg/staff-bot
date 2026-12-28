@@ -793,6 +793,8 @@ def me_data(uid: int, main: bool = False) -> dict:
             soon = bool(getattr(config, "SILVER_UPGRADE_SOON", False)) and not erp_clients.silver_offer(cid)  # выключатель в карточке
             res["upgrade"] = "" if soon else config.SILVER_UPGRADE_URL
             res["upgrade_soon"] = soon
+        if tk == "bronza" and getattr(config, "SILVER_UPGRADE_URL", ""):  # вкладка статуса: «🚀 Statusni oshirish» под таблицей — всегда работает
+            res["up_url"] = config.SILVER_UPGRADE_URL
     if cl and main:  # «💰 Кэшбэк N%»: личный % клиента в XUPING (shop_client_co.loyalty_pct), пусто — общий из настроек ERP
         try:
             import shop
@@ -1014,6 +1016,10 @@ html.xp .xchd b.l0{background:linear-gradient(180deg,#f6c39b,#c07a4a 55%,#8e4f2a
 html.xp .xchd b.l1{background:linear-gradient(180deg,#fbe3c8,#e2b48a 55%,#b9835a);color:#5a2f12}html.xp .xchd b.l1:after{animation-delay:.4s}
 html.xp .xchd b.l2{background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);color:#2a2f38}html.xp .xchd b.l2:after{animation-delay:.8s}
 html.xp .xchd b.on{box-shadow:0 0 0 2px rgba(196,181,253,.9),0 0 16px rgba(139,92,246,.6),inset 0 1px 0 rgba(255,255,255,.7)}
+html.xp .xup{position:relative;overflow:hidden;display:block;width:100%;margin:14px 0 4px;padding:16px;border:0;border-radius:16px;font:inherit;font-size:16px;font-weight:800;
+ color:#2a2f38;background:linear-gradient(180deg,#ffffff,#c9d0db 55%,#8f98a6);box-shadow:0 0 0 1px rgba(255,255,255,.6),0 8px 24px rgba(196,181,253,.35);animation:xUpP 2.2s ease-in-out infinite}
+@keyframes xUpP{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
+html.xp .xup:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.85),transparent);animation:xShine 3.2s ease-in-out infinite}
 html.xp .xfaq{padding:2px 16px}html.xp .xfaq details{border-bottom:1px solid var(--line)}html.xp .xfaq details:last-child{border-bottom:0}
 html.xp .xfaq summary{list-style:none;cursor:pointer;padding:14px 26px 14px 0;font-weight:700;font-size:15px;position:relative}html.xp .xfaq summary::-webkit-details-marker{display:none}
 html.xp .xfaq summary:after{content:"+";position:absolute;right:2px;top:10px;font-size:22px;color:#a78bfa;transition:.2s}html.xp .xfaq details[open] summary:after{transform:rotate(45deg)}
@@ -1369,7 +1375,7 @@ const XL = {
    ["Mahsulot almashtirish qanday ishlaydi?", "Plus va Silver mijozlari xarid qilingan mahsulotni almashtirishi mumkin — shartlarni menejeringizdan so'rang."],
    ["Nasiyaga sotish kimga mumkin?", "Nasiyaga sotish — Silver mijozlari uchun."],
    ["«XUPING 1000» kursi nima?", "Silver mijozlari uchun maxsus kurs — batafsil menejeringiz aytib beradi."]],
-  mgrq: "Savol bormi? Menejeringizga yozing"},
+  mgrq: "Savol bormi? Menejeringizga yozing", up: "Statusni oshirish"},
  ru: {your: "Ваш статус", what: "Что дают статусы?", faq: "Частые вопросы", lv: ["Bronza", "Plus", "Silver"], sum: "сум",
   q: [["Что такое статус?", "Статус — уровень клиента XUPING: Bronza, Plus или Silver. Чем выше уровень, тем больше возможностей."],
    ["Как повысить статус?", "Когда сумма ваших покупок достигнет 1 млн сум — откроется переход на Plus, 15 млн сум — на Silver."],
@@ -1378,7 +1384,7 @@ const XL = {
    ["Как работает обмен продукции?", "Клиенты Plus и Silver могут обменять купленное изделие — условия уточните у менеджера."],
    ["Кому доступна рассрочка?", "Продажа в рассрочку — для клиентов Silver."],
    ["Что такое курс «XUPING 1000»?", "Специальный курс для клиентов Silver — подробнее расскажет менеджер."]],
-  mgrq: "Остались вопросы? Напишите менеджеру"}};
+  mgrq: "Остались вопросы? Напишите менеджеру", up: "Повысить статус"}};
 XL.en = XL.ru;
 function xTier(t) {
   const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, silver: 2}[k];
@@ -1386,10 +1392,10 @@ function xTier(t) {
   const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(lang === "ru" ? String(v).replace("mln", "млн") : v)}</i>`;
   return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>
      ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
-   ${silverUp(t)}
    <div class="sec">${x.what}</div>
    <div class="card xcmp"><div class="xcr xchd"><span></span>${x.lv.map((l, i) => `<b class="${i === ki ? "on" : ""} l${i}">${l}</b>`).join("")}</div>
      ${XT3.map(r => `<div class="xcr"><span><em>${r[0]}</em>${r[li]}</span>${r[3].map((v, i) => `<div class="${i === ki ? "on" : ""}">${cell(v)}</div>`).join("")}</div>`).join("")}</div>
+   ${D.up_url ? `<button class="xup" id="xup">🚀 ${x.up}</button>` : ""}
    <div class="sec">${x.faq}</div>
    <div class="card xfaq">${x.q.map(([q, a]) => `<details><summary>${q}</summary><div>${a}</div></details>`).join("")}</div>
    ${D.manager ? `<div class="cap" style="margin:16px 4px 8px">${x.mgrq}</div><div class="card mgr"><div class="av">${esc((D.manager.name || "?").trim().slice(0, 1).toUpperCase())}</div>
@@ -1432,6 +1438,7 @@ function bindTab(t) {
   A.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { if (b.dataset.l === lang) return; haptic(); lang = b.dataset.l; render(); post("/api/erptest/lang", {lang}); });
   if (document.getElementById("xp-ch")) document.getElementById("xp-ch").onclick = openChannel;
   if (document.getElementById("su")) document.getElementById("su").onclick = () => { haptic(); if (D.upgrade) open(D.upgrade); };
+  if (document.getElementById("xup")) document.getElementById("xup").onclick = () => { haptic(); open(D.up_url); };
 }
 function silverUp(t) {
   if (!("upgrade" in D)) return "";
