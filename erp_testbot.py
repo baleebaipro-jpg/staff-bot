@@ -1002,6 +1002,22 @@ html.xp .xhero.t-plus{border-color:rgba(226,180,138,.6);box-shadow:0 0 34px rgba
 html.xp .xhero.t-bronza{border-color:rgba(240,178,122,.5)}
 html.xp .xhe{font-size:62px;line-height:1.1}html.xp .xhn{font-size:28px;font-weight:800;margin-top:4px}html.xp .xhs{color:var(--sub);font-size:14px;margin:2px 0 10px}
 html.xp .xhero .xcb{display:inline-block}
+/* вкладка статуса: карта статуса в стиле Apple Card — металл по статусу, крупный шрифт, без эмодзи */
+html.xp .xcard{position:relative;overflow:hidden;aspect-ratio:1.586;margin:6px 0 18px;padding:20px 22px;border-radius:22px;display:flex;flex-direction:column;justify-content:space-between;
+ color:#1d1d1f;background:linear-gradient(135deg,#fafbfc,#d9dde3 45%,#aeb5bf);box-shadow:inset 0 1px 0 rgba(255,255,255,.75),inset 0 0 0 .5px rgba(255,255,255,.5),0 18px 40px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.35)}
+html.xp .xcard:before{content:"";position:absolute;inset:0;background:radial-gradient(120% 80% at 10% 0%,rgba(255,255,255,.55),transparent 55%);pointer-events:none}
+html.xp .xcard .xsh{position:absolute;top:0;bottom:0;left:0;width:45%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);animation:xShine 5s ease-in-out infinite;pointer-events:none}
+html.xp .xcard.t-bronza{color:#2a1408;background:linear-gradient(135deg,#f3c9a4,#c9895a 45%,#8a4d26)}
+html.xp .xcard.t-plus{color:#3a2210;background:linear-gradient(135deg,#fbefe1,#e6c6a2 45%,#b98a5f)}
+html.xp .xcard.t-silver{color:#1d1f24;background:linear-gradient(135deg,#ffffff,#dfe3e8 45%,#a9b1bc)}
+html.xp .xcard.t-gold{color:#3a2a05;background:linear-gradient(135deg,#fff4cf,#e9c66b 45%,#b58a1e)}
+html.xp .xc-top,html.xp .xc-bot{position:relative;z-index:1}
+html.xp .xc-top{display:flex;justify-content:space-between;align-items:center}
+html.xp .xc-brand{font-size:13px;font-weight:600;letter-spacing:.32em;opacity:.75}
+html.xp .xc-cb{font-size:12.5px;font-weight:600;padding:5px 11px;border-radius:999px;background:rgba(255,255,255,.35);
+ -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.6)}
+html.xp .xc-cap{font-size:13px;font-weight:500;opacity:.62;letter-spacing:-.01em}
+html.xp .xc-name{font-size:40px;font-weight:700;letter-spacing:-.035em;line-height:1.05;margin-top:2px}
 html.xp .xtier{margin-bottom:10px}html.xp .xtier.cur{border:1.5px solid rgba(196,181,253,.7);box-shadow:0 0 26px rgba(139,92,246,.22),var(--shadow)}
 html.xp .xth{display:flex;justify-content:space-between;align-items:center;font-size:17px;margin-bottom:6px}
 html.xp .xtag{font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99px;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff}
@@ -1404,8 +1420,10 @@ function xTier(t) {
   const tr = D.tier || {key: "bronza", emoji: "🥉", title: "Bronza"}, k = tr.key, x = XL[lang] || XL.uz, ki = {bronza: 0, plus: 1, silver: 2}[k];
   const li = lang === "uz" ? 1 : 2;
   const cell = v => v === 1 ? '<i class="yes">✓</i>' : v === 0 ? '<i class="no">✕</i>' : `<i class="tx">${esc(lang === "ru" ? String(v).replace("mln", "млн") : v)}</i>`;
-  return `<div class="xhero t-${k}"><div class="xhe">${tr.emoji}</div><div class="xhn">${esc(tr.title)}</div><div class="xhs">${x.your}</div>
-     ${D.cashback ? `<span class="xcb">💰 ${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
+  return `<div class="xcard t-${k}"><i class="xsh"></i>
+     <div class="xc-top"><span class="xc-brand">XUPING</span>
+       ${D.cashback ? `<span class="xc-cb">${{uz: "Keshbek", ru: "Кэшбэк", en: "Cashback"}[lang] || "Keshbek"} ${String(D.cashback).replace(".", ",")}%</span>` : ""}</div>
+     <div class="xc-bot"><div class="xc-cap">${x.your}</div><div class="xc-name">${esc(tr.title)}</div></div></div>
    <div class="sec">${x.what}</div>
    <div class="card xcmp"><div class="xcr xchd"><span></span>${x.lv.map((l, i) => `<b class="${i === ki ? "on" : ""} l${i}">${l}</b>`).join("")}</div>
      ${XT3.map(r => `<div class="xcr"><span><em>${r[0]}</em>${r[li]}</span>${r[3].map((v, i) => `<div class="${i === ki ? "on" : ""}">${cell(v)}</div>`).join("")}</div>`).join("")}</div>
