@@ -55,6 +55,8 @@ def init() -> None:
             c.execute("ALTER TABLE shop_sales ADD COLUMN exch_plus INTEGER DEFAULT 0")
         if "tier_at" not in cols:  # уровень клиента в момент покупки (отчёт: кэшбэк по уровням)
             c.execute("ALTER TABLE shop_sales ADD COLUMN tier_at TEXT")
+        if "freeze_m" not in cols:  # срок разморозки бонуса договора, месяцев (NULL — 7; можно 13)
+            c.execute("ALTER TABLE shop_sales ADD COLUMN freeze_m INTEGER")
         if "nav_mode" not in cols:  # «🚀 Наворот режим» у договора: NULL — как в настройках, 1 / 0 — включён / выключен вручную
             c.execute("ALTER TABLE shop_sales ADD COLUMN nav_mode INTEGER")
 
@@ -65,6 +67,37 @@ def nav_on(v) -> bool:
         return bool(v)
     import shop
     return bool(shop.settings().get("nav_mode"))
+
+
+FREEZE_MONTHS = (7, 13)  # срок разморозки замороженного бонуса договора: 7 (по умолчанию) или 13 месяцев
+
+
+def freeze_days(months) -> int:
+    """Дней до разморозки: 7 мес = 210 дней (как было), 13 мес = 390."""
+    return int(months or 7) * 30
+
+
+def set_freeze(uid: int, sale_id: int, months):
+    """Карточка клиента → «Рассрочки» → договор → «Срок разморозки» 7 / 13 мес (только руководитель).
+    Дата разморозки замороженного бонуса — от даты продажи."""
+    from datetime import datetime, timedelta
+    init()
+    if not _owner(uid):
+        return False, "Срок разморозки меняет только руководитель."
+    try:
+        months = int(months)
+    except (TypeError, ValueError):
+        return False, "Выберите срок."
+    if months not in FREEZE_MONTHS:
+        return False, "Срок — 7 или 13 месяцев."
+    with core.db() as c:
+        s = c.execute("SELECT id, created_at FROM shop_sales WHERE id=?", (int(sale_id),)).fetchone()
+        if not s:
+            return False, "Продажа не найдена."
+        c.execute("UPDATE shop_sales SET freeze_m=? WHERE id=?", (None if months == 7 else months, s["id"]))
+        until = (datetime.strptime(s["created_at"][:19], core.FMT) + timedelta(days=freeze_days(months))).strftime(core.FMT)
+        c.execute("UPDATE shop_bonus SET unfreeze_at=? WHERE sale_id=? AND status='frozen'", (until, s["id"]))
+    return True, f"❄︎ Срок разморозки — {months} мес. (до {until[8:10]}.{until[5:7]}.{until[:4]})"
 
 
 def set_nav(uid: int, sale_id: int, on: bool):
@@ -329,7 +362,8 @@ def set_frozen(uid: int, sale_id: int, amount):
             c.execute("UPDATE shop_sales SET bonus_amount=MAX(0, COALESCE(bonus_amount, 0)-?), bonus_frozen=0 WHERE id=?", (old, s["id"]))
             erp_clients._blog(c, s["client_id"], "frozen", f"Убран замороженный бонус {erp_clients._sum(old)}" + tail, -old, uid)
             return True, "Бонус убран"
-        until = (datetime.strptime(s["created_at"], core.FMT) + timedelta(days=shop.FREEZE_DAYS)).strftime(core.FMT)
+        fm = s["freeze_m"] if "freeze_m" in s.keys() else None
+        until = (datetime.strptime(s["created_at"], core.FMT) + timedelta(days=freeze_days(fm))).strftime(core.FMT)
         if b:
             st = "given" if b["status"] == "given" else "frozen"
             c.execute("UPDATE shop_bonus SET amount=?, status=?, unfreeze_at=CASE WHEN ?='frozen' AND status<>'frozen' THEN ? ELSE unfreeze_at END, "

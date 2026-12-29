@@ -1317,8 +1317,10 @@ def edit_sale(uid: int, sid: int, d: dict):
                 c.execute(f"UPDATE {t} SET client_id=? WHERE sale_id=?", (client, s["id"]))
         if when != s["created_at"]:
             c.execute("UPDATE shop_loyalty SET created_at=? WHERE sale_id=? AND kind IN ('earn', 'spend', 'bonus')", (when, s["id"]))
+            import exchanges
+            fm = s["freeze_m"] if "freeze_m" in s.keys() else None  # срок разморозки договора (7 / 13 мес)
             c.execute("UPDATE shop_bonus SET unfreeze_at=? WHERE sale_id=? AND status='frozen'",
-                      ((datetime.strptime(when, core.FMT) + timedelta(days=FREEZE_DAYS)).strftime(core.FMT), s["id"]))
+                      ((datetime.strptime(when, core.FMT) + timedelta(days=exchanges.freeze_days(fm))).strftime(core.FMT), s["id"]))
         c.execute("INSERT INTO shop_sale_edits(sale_id, by_uid, before, after, created_at) VALUES(?, ?, ?, ?, ?)",
                   (s["id"], uid, json.dumps(before, ensure_ascii=False, default=str), json.dumps(after, ensure_ascii=False, default=str),
                    core.now().strftime(core.FMT)))
