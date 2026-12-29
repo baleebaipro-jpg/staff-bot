@@ -1582,6 +1582,10 @@ def api_shop_clients(uid, data):
         ok, msg = (exchanges.set_frozen(uid, int(data.get("sale_id") or 0), data.get("amount")) if a == "inst_frozen"
                    else exchanges.set_contract(uid, int(data.get("sale_id") or 0), data.get("contract")))
         return jsonify(ok=ok, msg=msg)
+    if a == "inst_freeze":  # «❄︎ Срок разморозки» договора: 7 / 13 месяцев (только руководитель)
+        import exchanges
+        ok, msg = exchanges.set_freeze(uid, int(data.get("sale_id") or 0), data.get("months"))
+        return jsonify(ok=ok, msg=msg)
     if a == "inst_nav":  # «🚀 Наворот режим» у договора — вручную (главнее общего выключателя в настройках)
         import exchanges
         ok, msg = exchanges.set_nav(uid, int(data.get("sale_id") or 0), bool(data.get("on")))
@@ -3726,6 +3730,7 @@ if (/[?&]app=erp\b/.test(location.search)) { document.title = "R-Kassa";
     background: #fff; transition: .2s; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
   .sw input:checked + span { background: linear-gradient(135deg, #34d399, #10b981); }
   .sw input:checked + span::before { transform: translateX(20px); }
+  .ifm-seg { margin: 0 0 0 auto !important; flex: none; padding: 3px !important; } .ifm-seg button { padding: 6px 12px !important; font-size: 13px; }
   .cc-silv { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(192,192,210,.10); font-weight: 600; }
   .cc-silv > span { flex: 1; min-width: 0; }
   .cc-silv small { display: block; font-size: 11.5px; font-weight: 400; margin-top: 2px; }
@@ -11707,6 +11712,7 @@ async function shopClient() {
         <button data-ibg="${x.id}" class="${x.bgot ? "ok" : ""}" ${owner ? "" : "disabled"}>${x.bgot ? "✅ Бонус получен" : "☐ Бонус получен"}</button></div>
       ${owner ? `<div class="ic-tg"><button data-ifz="${x.id}" ${x.bst === "released" ? "disabled" : ""}>❄︎ ${x.bonus && x.bst !== "cancelled" ? "Бонус: изменить" : "Добавить бонус"}</button>
         <button data-icn="${x.id}">📄 ${x.contract ? "Номер договора" : "Указать договор"}</button></div>` : ""}
+      ${owner ? `<div class="cc-silv" style="margin-top:10px"><span>❄︎ Срок разморозки<small class="hint">${x.bonus ? (x.until ? "бонус станет баллами " + esc(x.until) : "") : "бонуса нет"}</small></span><span class="seg ifm-seg">${[7, 13].map(m => `<button data-ifm="${x.id}" data-m="${m}" class="${(x.fm || 7) === m ? "on" : ""}">${m} мес</button>`).join("")}</span></div>` : ""}
       ${owner ? `<div class="cc-silv" style="margin-top:10px"><span>🚀 Наворот режим<small class="hint">${x.nvm === null || x.nvm === undefined ? "как в настройках" : "вручную"}</small></span><label class="sw"><input type="checkbox" data-inv="${x.id}" ${x.nv ? "checked" : ""}><span></span></label></div>` : ""}
       ${x.nv || x.ag ? `<div class="ic-tg"><button data-iag="${x.id}" class="${x.ag ? "ok" : ""}" ${x.ag ? "" : "disabled"} style="grid-column:1/-1">${x.ag ? "📝 Доп. соглашение подписано · " + esc(x.ag) : "📝 Доп. соглашение — клиент ещё не подписал"}</button></div>` : ""}</div>`).join("")}</div>`
       : `<div class="card empty">Рассрочек пока нет</div>`}`;
@@ -11761,7 +11767,7 @@ async function shopClient() {
     const x = (c.inst || []).find(i => i.id === +b.dataset.ifz); if (!x) return;
     const has = x.bonus && x.bst !== "cancelled", pct = c.bonus_pct_default || 29, def = Math.round(x.amount * pct / 100);
     invSheet(`<h3>❄︎ Замороженный бонус · ${x.contract ? "договор №" + esc(x.contract) : "продажа №" + x.id}</h3>
-      <div class="hint" style="font-size:13px;margin-bottom:8px">Сумма договора ${sm(x.amount)} UZS. Бонус заморожен на 210 дней от даты продажи (${esc(x.date)}), потом сам станет баллами.${x.bst === "given" ? " Отмечено «Бонус получен» — в баллы не перейдёт." : ""}</div>
+      <div class="hint" style="font-size:13px;margin-bottom:8px">Сумма договора ${sm(x.amount)} UZS. Бонус заморожен на ${x.fm || 7} мес. от даты продажи (${esc(x.date)}), потом сам станет баллами.${x.bst === "given" ? " Отмечено «Бонус получен» — в баллы не перейдёт." : ""}</div>
       <div class="f-lbl">Сумма бонуса</div><input id="fz-a" inputmode="numeric" value="${has ? sm(x.bonus) : ""}" placeholder="пусто — ${pct}% = ${sm(def)}">
       ${has ? `<button class="btn btn-soft cc-red" style="width:100%;margin:6px 0 4px" id="fz-del">Убрать бонус</button>` : ""}${sheetBtns("Сохранить")}`);
     const send = amount => cpost({action: "inst_frozen", sale_id: x.id, amount}).then(r => { toast(r.msg); if (r.ok) { invSheetClose(); shopClient(); } }).catch(e => toast(e.message));
@@ -11769,6 +11775,8 @@ async function shopClient() {
     $("is-ok").onclick = () => { const v = $("fz-a").value.trim(), a = v === "" ? def : snum(v); if (!a) return toast("Введите сумму или нажмите «Убрать бонус»"); send(a); };
     if ($("fz-del")) $("fz-del").onclick = () => tg.showConfirm("Убрать замороженный бонус у этого договора?", ok => ok && send(0));
   });
+  document.querySelectorAll("[data-ifm]").forEach(b => b.onclick = () => { if (b.classList.contains("on")) return;
+    cpost({action: "inst_freeze", sale_id: +b.dataset.ifm, months: +b.dataset.m}).then(r => { toast(r.msg); if (r.ok) shopClient(); }).catch(e => toast(e.message)); });
   document.querySelectorAll("[data-inv]").forEach(b => b.onchange = () => cpost({action: "inst_nav", sale_id: +b.dataset.inv, on: b.checked})
     .then(r => { toast(r.msg); if (r.ok) shopClient(); else b.checked = !b.checked; }).catch(e => { toast(e.message); b.checked = !b.checked; }));
   document.querySelectorAll("[data-iag]").forEach(b => b.onclick = async () => {

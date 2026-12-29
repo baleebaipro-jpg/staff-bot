@@ -1111,3 +1111,9 @@ R-Kassa → карточка клиента (XUPING) → «Данные» → «
 (`tierSheet` → `/api/shop/clients` action `tier` → `erp_clients.set_tier`, только владелец). Меняет статус в ERP и в XUPING Bonus
 (`core.set_client_tier` — сообщение клиенту). Plus — сразу 30% и обмены; снят Plus — обмены Plus отменяются (`plus_sync`).
 Вход / выход из канала (`subs.py`) потом снова меняет статус.
+
+## Срок разморозки у договора: 7 или 13 месяцев
+
+R-Kassa → карточка клиента → «Рассрочки» → договор → «❄︎ Срок разморозки» 7 мес (по умолчанию) / 13 мес (только руководитель).
+`shop_sales.freeze_m` (NULL — 7), `exchanges.set_freeze` / `freeze_days` (7 мес = 210 дней, 13 = 390) → `shop_bonus.unfreeze_at`
+от даты продажи (только status='frozen'). Учитывается и в «❄︎ Бонус» договора (`set_frozen`), при смене даты продажи и в Rozilik.

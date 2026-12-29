@@ -65,7 +65,8 @@ def _ctx(c, cid: int, sale_id: int) -> dict | None:
             "date": _d(s["created_at"]), "exch": int(ext or 0), "exch_till": _d(till) if till else "",
             "exch_days": [int(i) for i in exchanges.days()], "valid_days": exchanges.VALID_DAYS,
             "bonus": (b["amount"] if b else 0) or 0, "bonus_until": _d(b["unfreeze_at"]) if b and b["unfreeze_at"] else "",
-            "freeze_days": shop.FREEZE_DAYS, "freeze_months": round(shop.FREEZE_DAYS / 30)}
+            "freeze_days": exchanges.freeze_days(s["freeze_m"] if "freeze_m" in s.keys() else None),
+            "freeze_months": int((s["freeze_m"] if "freeze_m" in s.keys() else None) or 7)}
 
 
 def text(x: dict, lang: str = "uz") -> dict:
