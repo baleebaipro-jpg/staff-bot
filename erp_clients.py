@@ -1121,6 +1121,12 @@ def set_points(uid: int, cid: int, mode: str, value, reason: str = ""):
         note = f"было {_sum(bal)} → стало {_sum(bal + delta)}" + (f" · {reason}" if reason else "")
         c.execute("INSERT INTO shop_loyalty(client_id, amount, kind, note, by_uid, created_at, company_id) VALUES(?, ?, 'adjust', ?, ?, ?, ?)",
                   (int(cid), delta, note, uid, core.now().strftime(core.FMT), shop.company()))
+        if delta > 0 and shop.company() == 1:  # баллы увеличены вручную — поздравление клиенту в XUPING Bonus
+            try:
+                import erp_testbot
+                erp_testbot.notify_bonus_up(c, int(cid), "points_up", add=_sum(delta), bal=_sum(bal + delta))
+            except Exception:  # noqa: BLE001
+                logging.exception("баллы увеличены: сообщение клиенту")
     return True, f"✅ Баланс: {_sum(bal + delta)}"
 
 

@@ -113,6 +113,26 @@ def frozen(cid: int, co: int) -> list:
     return shop.frozen_bonuses(cid, co)
 
 
+def notify_bonus_up(db, cid: int, key: str, **kw) -> int:
+    """XUPING Bonus: поздравление клиенту, когда бонус увеличили вручную (key: bonus_up — замороженный бонус договора,
+    points_up — баллы). Только клиенты XUPING, зарегистрированные в боте; кнопка кабинета."""
+    import i18n
+    uid = xp_bot_uid(int(cid))
+    if not uid:
+        return 0
+    cl = db.execute("SELECT lang, step FROM clients WHERE user_id=?", (uid,)).fetchone()
+    if not cl or cl["step"] != "done":
+        return 0
+    lang = cl["lang"] or "uz"
+    if key == "bonus_up" and isinstance(kw.get("c"), dict):  # «по договору №…» на языке клиента
+        x = kw["c"]
+        kw["c"] = ({"uz": "Shartnoma №{n}", "ru": "договору №{n}", "en": "contract #{n}"} if x.get("contract")
+                   else {"uz": "Xarid №{n}", "ru": "покупке №{n}", "en": "purchase #{n}"}).get(lang, "Shartnoma №{n}").format(
+            n=x.get("contract") or x.get("id"))
+    db.execute("INSERT INTO outbox(chat_id, text, markup, via) VALUES(?, ?, 'client_cab', 'client')", (uid, i18n.t(lang, key, **kw)))
+    return 1
+
+
 def notify_cashback_up(c, cid: int, old, new) -> int:
     """XUPING Bonus: личный % кэшбэка клиента (компания XUPING) стал выше — сообщение клиенту в бот с кнопкой кабинета.
     old / new — личный % до и после (None — общий из настроек). Только при повышении. Возвращает, скольким отправлено."""
