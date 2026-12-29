@@ -375,6 +375,16 @@ def set_frozen(uid: int, sale_id: int, amount):
         c.execute("UPDATE shop_sales SET bonus_amount=MAX(0, COALESCE(bonus_amount, 0)-?)+?, bonus_frozen=1 WHERE id=?", (old, v, s["id"]))
         erp_clients._blog(c, s["client_id"], "frozen", (f"Замороженный бонус: {erp_clients._sum(old)} → {erp_clients._sum(v)}" if old
                                                          else f"Добавлен замороженный бонус {erp_clients._sum(v)}") + tail, v - old, uid)
+        nb = c.execute("SELECT status, unfreeze_at FROM shop_bonus WHERE sale_id=? AND status IN ('frozen', 'given') ORDER BY id DESC",
+                       (s["id"],)).fetchone()
+        if v > old and nb and nb["status"] == "frozen" and (s["company_id"] or 1) == 1:  # бонус увеличен — поздравление клиенту
+            try:
+                import erp_testbot
+                u = nb["unfreeze_at"] or until
+                erp_testbot.notify_bonus_up(c, s["client_id"], "bonus_up", c={"contract": s["contract"] or "", "id": s["id"]},
+                                            old=erp_clients._sum(old), new=erp_clients._sum(v), d=f"{u[8:10]}.{u[5:7]}.{u[:4]}")
+            except Exception:  # noqa: BLE001
+                logging.exception("бонус увеличен: сообщение клиенту")
     return True, f"❄︎ Бонус {erp_clients._sum(v)} — станет баллами {until[8:10]}.{until[5:7]}.{until[:4]}"
 
 

@@ -267,6 +267,16 @@ T = {
         "en": "📰 No news yet — stay tuned!",
     },
     "news_title": {"uz": "📰 Yangiliklar", "ru": "📰 Новости", "en": "📰 News"},
+    "bonus_up": {
+        "uz": "🎉 Tabriklaymiz! {c} bo'yicha bonusingiz oshdi: {old} → {new} so'm ❄️\nU {d} kuni ballarga aylanadi 💰",
+        "ru": "🎉 Поздравляем! Ваш бонус по {c} увеличен: {old} → {new} сум ❄️\nОн станет баллами {d} 💰",
+        "en": "🎉 Congratulations! Your bonus for {c} went up: {old} → {new} UZS ❄️\nIt becomes points on {d} 💰",
+    },
+    "points_up": {
+        "uz": "🎉 Tabriklaymiz! Hisobingizga +{add} ball qo'shildi 💰\nBalans: {bal} ball — keyingi xaridda ishlating!",
+        "ru": "🎉 Поздравляем! Вам начислено +{add} баллов 💰\nБаланс: {bal} баллов — потратьте на следующую покупку!",
+        "en": "🎉 Congratulations! +{add} points added to your account 💰\nBalance: {bal} points — use them on your next purchase!",
+    },
     "cashback_up": {
         "uz": "🎉 Keshbekingiz oshdi: {old}% → {new}%!\nEndi har bir xaridingizdan {new}% ballar bilan qaytadi 💰",
         "ru": "🎉 Ваш кэшбэк вырос: {old}% → {new}%!\nТеперь с каждой покупки вам возвращается {new}% баллами 💰",
