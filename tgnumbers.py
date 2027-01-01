@@ -248,7 +248,7 @@ def dialogs(nid: int, limit=None) -> list:
                         continue
                     name = " ".join(x for x in (getattr(e, "first_name", "") or "", getattr(e, "last_name", "") or "") if x).strip()
                     out.append({"peer": e.id, "title": name or getattr(e, "phone", "") or str(e.id),
-                                "username": getattr(e, "username", "") or "",
+                                "username": getattr(e, "username", "") or "", "phone": getattr(e, "phone", "") or "",
                                 "kind": "bot" if getattr(e, "bot", False) else "user"})  # боты — только для вкладки «🤖 Боты» в кабинете
                 else:
                     out.append({"peer": -e.id, "title": getattr(e, "title", "") or str(e.id), "username": "",

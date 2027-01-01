@@ -65,6 +65,7 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS msgr_dialogs(number_id INTEGER, peer INTEGER, title TEXT, username TEXT, kind TEXT,
                 last TEXT, PRIMARY KEY(number_id, peer));
             CREATE TABLE IF NOT EXISTS msgr_erp_links(tg_id INTEGER PRIMARY KEY, phone TEXT, by_device TEXT, at TEXT);
+            CREATE TABLE IF NOT EXISTS msgr_peer_phones(tg_id INTEGER PRIMARY KEY, phone TEXT, at TEXT);
             CREATE TABLE IF NOT EXISTS msgr_assign(peer INTEGER PRIMARY KEY, staff_uid INTEGER, at TEXT, how TEXT);
             CREATE TABLE IF NOT EXISTS msgr_groups(peer INTEGER PRIMARY KEY, title TEXT, kind TEXT, seen TEXT);
             CREATE TABLE IF NOT EXISTS msgr_staff(staff_uid INTEGER PRIMARY KEY, perms TEXT, see_others INTEGER DEFAULT 0);
@@ -82,9 +83,9 @@ def init() -> None:
         """)
         for table, col in (("msgr_devices", "staff_uid"), ("msgr_codes", "staff_uid"),
                            ("msgr_staff", "funnels"), ("msgr_chat_funnel", "stage"), ("msgr_staff", "contacts_mode"),
-                           ("msgr_groups", "number_id")):
+                           ("msgr_groups", "number_id"), ("msgr_dialogs", "phone")):
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
-                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col in ('funnels', 'contacts_mode') else 'INTEGER'}")
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'TEXT' if col in ('funnels', 'contacts_mode', 'phone') else 'INTEGER'}")
 
 
 def staff() -> list:
@@ -905,6 +906,83 @@ def erp_link(tg_id: int, phone: str, dev: dict) -> None:
             c.execute("DELETE FROM msgr_erp_links WHERE tg_id=?", (int(tg_id),))
 
 
+# ---------- статус клиента из RADI ERP (плашка рядом с именем в приложении) ----------
+
+_tiers_cache = {"at": 0.0, "map": {}}
+TIERS_TTL = 120  # сек.: приложение спрашивает раз в минуту, база считается не чаще
+
+
+def _peer_phones(c) -> dict:
+    """Telegram id клиента → номер: бот XUPING Bonus → чаты рабочих номеров → номера из приложения → ручная привязка 💎."""
+    out = {}
+    for r in c.execute("SELECT user_id, phone FROM clients WHERE phone IS NOT NULL AND phone<>''"):
+        out[int(r["user_id"])] = r["phone"]
+    for r in c.execute("SELECT peer, phone FROM msgr_dialogs WHERE peer>0 AND phone IS NOT NULL AND phone<>''"):
+        out[int(r["peer"])] = r["phone"]
+    for r in c.execute("SELECT tg_id, phone FROM msgr_peer_phones"):
+        out[int(r["tg_id"])] = r["phone"]
+    for r in c.execute("SELECT tg_id, phone FROM msgr_erp_links"):
+        if r["phone"]:
+            out[int(r["tg_id"])] = r["phone"]
+    return out
+
+
+def client_tiers(force: bool = False) -> dict:
+    """{"<tg id>": "bronza" | "plus" | "silver" | "gold"} — только клиенты, которые есть в RADI ERP (XUPING)."""
+    if not force and time.time() - _tiers_cache["at"] < TIERS_TTL:
+        return _tiers_cache["map"]
+    import erp_clients
+    out = {}
+    try:
+        with core.db() as c:
+            phones = _peer_phones(c)
+            bot, store = erp_clients._tier_maps(c)
+            try:
+                xp = {r[0] for r in c.execute("SELECT client_id FROM shop_client_co WHERE company_id=1")}
+            except Exception:  # noqa: BLE001 — старая база без компаний
+                xp = None
+            by_tail = {}
+            for r in c.execute("SELECT * FROM shop_clients"):
+                if xp is not None and xp and r["id"] not in xp:
+                    continue
+                tier = erp_clients._tier_of(r, bot, store) or "bronza"
+                for ph in (r["phone"], r["phone2"] if "phone2" in r.keys() else None):
+                    t = _tail(ph)
+                    if t:
+                        by_tail[t] = tier
+        for tg, ph in phones.items():
+            t = _tail(ph)
+            if t in by_tail:
+                out[str(tg)] = by_tail[t]
+    except Exception as e:  # noqa: BLE001 — статус не главное: без него приложение работает как раньше
+        print("msgr.client_tiers", repr(e), flush=True)
+        return _tiers_cache["map"]
+    _tiers_cache.update(at=time.time(), map=out)
+    return out
+
+
+def note_phones(items) -> int:
+    """Приложение присылает номера клиентов, которые видит (Telegram показывает номер, если клиент им делится)."""
+    rows = []
+    for x in (items or [])[:2000]:
+        try:
+            tg, ph = int(x.get("tg_id") or 0), str(x.get("phone") or "")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if tg > 0 and len(_tail(ph)) == 9:
+            rows.append((tg, ph[:30], _now()))
+    if rows:
+        with core.db() as c:
+            before = {r[0]: r[1] for r in c.execute(
+                "SELECT tg_id, phone FROM msgr_peer_phones WHERE tg_id IN (%s)" % ",".join("?" * len(rows)), [r[0] for r in rows])}
+            new = [r for r in rows if _tail(before.get(r[0])) != _tail(r[1])]
+            if new:
+                c.executemany("INSERT OR REPLACE INTO msgr_peer_phones(tg_id, phone, at) VALUES(?, ?, ?)", new)
+                _tiers_cache["at"] = 0.0  # новые номера — пересчитать при следующем запросе
+            return len(new)
+    return 0
+
+
 # ---------- журнал нарушений ----------
 
 def dev_funnel(dev: dict) -> str:
@@ -1208,12 +1286,13 @@ def refresh_dialogs(nid, force: bool = False, wait: bool = False, first_wait: bo
             print("msgr.refresh_dialogs", nid, repr(e), flush=True)
             return False
         _kv_set(f"dialogs_err:{nid}", "")
-        rows = [(nid, d["peer"], d["title"][:120], d["username"][:64], d["kind"], d["last"]) for d in items]
+        rows = [(nid, d["peer"], d["title"][:120], d["username"][:64], d["kind"], d["last"], (d.get("phone") or "")[:30])
+                for d in items]
         with core.db() as c:
             if full_load and items:  # полная загрузка — список целиком (ушедшие из аккаунта чаты убираются)
                 c.execute("DELETE FROM msgr_dialogs WHERE number_id=?", (nid,))
-            c.executemany("INSERT OR REPLACE INTO msgr_dialogs(number_id, peer, title, username, kind, last) "
-                          "VALUES(?, ?, ?, ?, ?, ?)", rows)
+            c.executemany("INSERT OR REPLACE INTO msgr_dialogs(number_id, peer, title, username, kind, last, phone) "
+                          "VALUES(?, ?, ?, ?, ?, ?, ?)", rows)
         return True
 
     def run(steps):

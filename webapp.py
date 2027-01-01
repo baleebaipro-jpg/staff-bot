@@ -33,6 +33,7 @@ import posts
 import relay
 import projects
 import receipts
+import quickreply
 import managers
 import showcase
 import staff_text as st
@@ -261,6 +262,47 @@ def need_device(fn):
     return wrapper
 
 
+def need_device_or_owner(fn):
+    """Телефон менеджера (X-Radi-Token) или главный аккаунт RADI Chat (вход по номеру, пропуск руководителя appToken)."""
+    @wraps(fn)
+    def wrapper():
+        data = request.get_json(silent=True) or {}
+        dev = msgr.device(request.headers.get("X-Radi-Token", ""), request.headers.get("X-Radi-Version", "")) \
+            if request.headers.get("X-Radi-Token") else None
+        if not dev and data.get("appToken") and appauth.session_platform(data["appToken"]) == "radichat":
+            uid = appauth.session_user(data["appToken"])
+            if uid and core.is_admin(uid):
+                dev = {"owner": True, "staff_uid": uid, "name": core.name(uid)}
+        if not dev:
+            return jsonify(ok=False, error="Телефон не подключён или отключён руководителем.", unpaired=True), 401
+        return fn(dev, data)
+    return wrapper
+
+
+@app.post("/api/msgr/tiers")
+@need_device_or_owner
+def api_msgr_tiers(dev, data):
+    """Статусы клиентов из RADI ERP для плашки рядом с именем (список чатов и шапка чата)."""
+    if data.get("phones"):
+        msgr.note_phones(data.get("phones"))
+    return jsonify(ok=True, tiers=msgr.client_tiers(), owner=bool(dev.get("owner")))
+
+
+@app.post("/api/msgr/quick")
+@need_device_or_owner
+def api_msgr_quick(dev, data):
+    """⚡ Быстрые ответы для приложения (один набор на все номера; меняет только руководитель в кабинете)."""
+    return jsonify(ok=True, items=quickreply.items())
+
+
+@app.route("/quick/<token>.<ext>")
+def quick_file(token, ext):
+    path = quickreply.path_of(token, ext)
+    if not path:
+        abort(404)
+    return send_file(path, max_age=3600, download_name=os.path.basename(path))
+
+
 @app.post("/api/msgr/pair")
 def api_msgr_pair():
     d = request.get_json(silent=True) or {}
@@ -349,17 +391,20 @@ def api_msgr_client(dev, data):
 
 
 @app.post("/api/msgr/erp_client")
-@need_device
+@need_device_or_owner
 def api_msgr_erp_client(dev, data):
-    """💎 Карточка клиента из RADI ERP (приложение RADI Chat на iPhone)."""
+    """💎 Карточка клиента из RADI ERP (приложение RADI Chat). Привязывает клиента только главный аккаунт."""
     tg = int(data.get("tg_id") or 0)
     if data.get("link_phone") is not None:
+        if not dev.get("owner"):
+            return jsonify(ok=False, error="Привязать клиента может только главный аккаунт (вход по номеру)."), 403
         msgr.erp_link(tg, str(data.get("link_phone") or ""), dev)
-    return jsonify(ok=True, **msgr.erp_card(tg, str(data.get("phone") or "")))
+        msgr.client_tiers(force=True)
+    return jsonify(ok=True, owner=bool(dev.get("owner")), **msgr.erp_card(tg, str(data.get("phone") or "")))
 
 
 @app.post("/api/msgr/erp_search")
-@need_device
+@need_device_or_owner
 def api_msgr_erp_search(dev, data):
     return jsonify(ok=True, items=msgr.erp_search(str(data.get("q") or "")))
 
@@ -491,6 +536,24 @@ def api_msgr_admin(uid, data):
         msgr.save_staff(int(data.get("staff_uid") or 0), data.get("perms"), data.get("see_others"), bool(data.get("reset")),
                         data.get("contacts_mode"))
         msg = "✅ Доступы сотрудника сохранены"
+    if a == "quick_save":  # ⚡ быстрый ответ: создать / изменить (файл — base64)
+        raw = data.get("file")
+        blob = None
+        if raw is not None:
+            raw = str(raw)
+            try:
+                blob = base64.b64decode(raw.split(",", 1)[1] if "," in raw else raw, validate=True)
+            except Exception:  # noqa: BLE001
+                return jsonify(ok=False, msg="Файл не прочитался — выберите ещё раз.", error="bad file"), 400
+        ok, qm, _ = quickreply.save(int(data.get("id") or 0), str(data.get("name") or ""), str(data.get("text") or ""),
+                                    str(data.get("kind") or ""), blob, str(data.get("fname") or ""), bool(data.get("drop_file")))
+        if not ok:
+            return jsonify(ok=False, msg=qm, error=qm), 400
+        msg = qm
+    if a == "quick_delete":
+        msg = "🗑 Быстрый ответ удалён" if quickreply.delete(int(data.get("id") or 0)) else "Уже удалён"
+    if a == "quick_move":
+        quickreply.move(int(data.get("id") or 0), int(data.get("delta") or 1))
     s = msgr.settings()
     num = int(data.get("num") or 0)  # открытый в кабинете рабочий номер
     # Приложение RADI Chat (вход по номеру): только номер, под которым вошли.
@@ -523,6 +586,7 @@ def api_msgr_admin(uid, data):
                    chats=msgr.chats_admin(str(data.get("q") or ""), number_id=num), numbers=tgnumbers.numbers(),
                    numbers_enabled=tgnumbers.enabled(), num_stats=msgr.num_stats(), num_cfg=num_cfg, my_number=my_number,
                    perm_order=list(msgr.PERMS),
+                   quick=(quickreply.items() if data.get("quick") else None), quick_kinds=list(quickreply.KINDS.items()),
                    num_sessions=(msgr.num_sessions(num) if num and data.get("sessions") else None))
 
 
@@ -12977,7 +13041,7 @@ $("as-save").onclick = () => {
 const MS_KIND = {delete: "удаление", contact: "контакт/ссылка", edit: "редактирование", ttl: "исчезающее", other: "другое"};
 // Приложение RADI Chat (вход по номеру) передаёт аккаунт — показываем только его номер.
 const MS_ME = (() => { const q = new URLSearchParams(location.search); return {tg: q.get("me_tg") || "", phone: q.get("me_phone") || ""}; })();
-const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты", sessions: "🔐 Активные сессии"};
+const MS_SUBS = {stages: "🗂 Воронки и этапы", mgr: "👥 Менеджеры", robot: "🤖 Робот-распределитель", chats: "💬 Чаты", sessions: "🔐 Активные сессии", quick: "⚡ Быстрые ответы"};
 let msAdd = null;          // подключение номера: {id}
 let msPage = {num: 0, sub: ""};  // открытый номер и раздел ("" — меню номера; general — «Общие»)
 let msLocked = false;      // приложение: только свой номер, без списка
@@ -13015,7 +13079,7 @@ function msDraw() {
   if (onNum) {
     $("ms-title").textContent = msPage.sub ? MS_SUBS[msPage.sub] : "📞 " + n.title;
     $("ms-sub").textContent = msPage.sub ? n.title + " · " + n.phone : n.phone + " · " + (n.ready ? "подключён" : "подключение не завершено");
-    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats, sessions: msDrawSessions}[msPage.sub] || msDrawNum)(r, n);
+    ({stages: msDrawStages, mgr: msDrawMgr, robot: msDrawRobot, chats: msDrawChats, sessions: msDrawSessions, quick: msDrawQuick}[msPage.sub] || msDrawNum)(r, n);
     return;
   }
   $("ms-title").textContent = "📱 RADI Chat";
@@ -13056,6 +13120,7 @@ function msDrawNum(r, n) {
     row("robot", "🤖", "Робот-распределитель", (r.assign_modes || {})[c.assign_mode] || "") +
     row("chats", "💬", "Чаты", `${st.chats || 0} чатов`) +
     row("sessions", "🔐", "Активные сессии", "все входы в этот Telegram-аккаунт: где, когда, кто") +
+    row("quick", "⚡", "Быстрые ответы", "текст, фото, видео, кружки, голосовые — одни на все номера; в чате «/» или ⚡") +
     `<div class="card" style="margin-top:6px"><div id="ms-ren-box" style="display:flex;gap:8px;align-items:center">
         <span style="flex:1"><b>✏️ Название номера</b><div class="hint" style="font-size:12px">видно сотруднику в профиле приложения</div></span>
         <button class="btn btn-soft" id="ms-ren" style="padding:8px 12px">Изменить</button></div>
@@ -13339,6 +13404,75 @@ function msDrawChats(r, n) {
 }
 
 /* --- 🔐 Активные сессии рабочего аккаунта --- */
+/* --- ⚡ Быстрые ответы (один набор на все номера) --- */
+let msQEdit = null;  // {id, name, text, kind, fname, url, file, drop}
+const MS_QACC = {photo: "image/*", video: "video/*", video_note: "video/mp4,video/quicktime", voice: "audio/*,.ogg,.oga,.opus,.m4a", file: "*/*"};
+function msQSize(b) { return b > 1048576 ? (b / 1048576).toFixed(1) + " МБ" : Math.max(1, Math.round(b / 1024)) + " КБ"; }
+function msDrawQuick(r, n) {
+  const L = r.quick, K = r.quick_kinds || [];  // [[вид, название], …] — по порядку
+  if (!L) { $("ms-root").innerHTML = `<div class="card hint">Загружаю…</div>`; return; }
+  if (msQEdit) return msDrawQuickEdit(K);
+  const item = (q, i) => `<div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)">
+      <span style="font-size:22px;width:28px;text-align:center;flex:none">${((K.find(x => x[0] === q.kind) || [0, "✍️"])[1]).split(" ")[0]}</span>
+      <span style="flex:1;min-width:0"><b>/${esc(q.name)}</b>
+        <div class="hint" style="font-size:12px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(q.text || (q.fname ? q.fname + " · " + msQSize(q.size) : ""))}</div></span>
+      <span style="display:flex;flex-direction:column;gap:2px;flex:none">
+        <button class="btn btn-soft" data-qm="${q.id}" data-d="-1" style="padding:2px 8px;font-size:11px" ${i ? "" : "disabled"}>▲</button>
+        <button class="btn btn-soft" data-qm="${q.id}" data-d="1" style="padding:2px 8px;font-size:11px" ${i < L.length - 1 ? "" : "disabled"}>▼</button></span>
+      <button class="btn btn-soft" data-qe="${q.id}" style="padding:8px 10px;flex:none">✏️</button></div>`;
+  $("ms-root").innerHTML = `<div class="hint" style="margin:0 2px 8px">Одни на все рабочие номера. Менеджер в чате пишет «/» или нажимает ⚡ — и отправляет готовый ответ. Менять может только руководитель.</div>
+    <div class="card">${L.length ? L.map(item).join("") : `<div class="hint">Пока нет быстрых ответов</div>`}</div>
+    <button class="btn btn-main" id="ms-q-new" style="width:100%">➕ Новый быстрый ответ</button>`;
+  $("ms-q-new").onclick = () => { msQEdit = {id: 0, name: "", text: "", kind: "text"}; msDrawQuickEdit(K); };
+  document.querySelectorAll("[data-qe]").forEach(b => b.onclick = () => { msQEdit = Object.assign({}, L.find(q => q.id === Number(b.dataset.qe))); msDrawQuickEdit(K); });
+  document.querySelectorAll("[data-qm]").forEach(b => b.onclick = () => msgrApi({action: "quick_move", id: Number(b.dataset.qm), delta: Number(b.dataset.d)}));
+}
+function msDrawQuickEdit(K) {
+  const q = msQEdit, hasFile = !q.drop && (q.file || q.url);
+  const kinds = K.map(([k, t]) => `<button class="btn ${q.kind === k ? "btn-main" : "btn-soft"}" data-qk="${k}" style="padding:8px 10px;font-size:13px">${esc(t)}</button>`).join("");
+  $("ms-root").innerHTML = `<div class="card"><b>${q.id ? "✏️ Изменить" : "➕ Новый"} быстрый ответ</b>
+      <div class="hint" style="font-size:12px;margin:8px 0 4px">Имя — в чате менеджер пишет «/» и это имя</div>
+      <div style="display:flex;align-items:center;gap:6px"><span style="font-size:18px;font-weight:700">/</span>
+        <input id="ms-q-name" value="${esc(q.name)}" placeholder="privet" maxlength="32" style="flex:1;margin:0" autocapitalize="off"></div>
+      <div class="hint" style="font-size:12px;margin:12px 0 6px">Что отправить</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${kinds}</div>
+      <div id="ms-q-filebox" class="${q.kind === "text" ? "hidden" : ""}" style="margin-top:10px">
+        ${hasFile ? `<div style="display:flex;gap:8px;align-items:center;padding:8px 10px;background:var(--card2);border-radius:10px">
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📎 ${esc(q.file ? q.file.name : q.fname)} · ${msQSize(q.file ? q.file.size : q.size)}</span>
+            <button class="btn btn-soft" id="ms-q-fdel" style="padding:6px 10px;color:var(--red)">✕</button></div>` : ""}
+        <label class="btn btn-soft" style="display:block;text-align:center;margin-top:8px">${hasFile ? "🔁 Заменить файл" : "📂 Выбрать файл"}
+          <input type="file" id="ms-q-file" accept="${MS_QACC[q.kind] || "*/*"}" hidden></label>
+        <div class="hint" style="font-size:12px;margin-top:4px">до 30 МБ${q.kind === "video_note" ? " · кружок — квадратное видео до 1 минуты" : ""}${q.kind === "voice" ? " · голосовое — аудио .ogg / .m4a" : ""}</div></div>
+      <div class="hint" style="font-size:12px;margin:12px 0 4px">${q.kind === "text" ? "Текст" : q.kind === "video_note" || q.kind === "voice" ? "Текст (уйдёт отдельным сообщением, можно пусто)" : "Подпись (можно пусто)"}</div>
+      <textarea id="ms-q-text" rows="5" maxlength="4096" placeholder="Здравствуйте! …">${esc(q.text || "")}</textarea></div>
+    <button class="btn btn-main" id="ms-q-save" style="width:100%">💾 Сохранить</button>
+    <button class="btn btn-soft" id="ms-q-cancel" style="width:100%;margin-top:8px">Отмена</button>
+    ${q.id ? `<button class="btn btn-soft" id="ms-q-del" style="width:100%;margin-top:8px;color:var(--red)">🗑 Удалить</button>` : ""}`;
+  const keep = () => { q.name = $("ms-q-name").value; q.text = $("ms-q-text").value; };
+  document.querySelectorAll("[data-qk]").forEach(b => b.onclick = () => { keep(); if (q.kind !== b.dataset.qk) { q.file = null; if (q.url) q.drop = true; } q.kind = b.dataset.qk; msDrawQuickEdit(K); });
+  if ($("ms-q-fdel")) $("ms-q-fdel").onclick = () => { keep(); q.file = null; q.drop = true; msDrawQuickEdit(K); };
+  $("ms-q-file").onchange = e => { const f = e.target.files[0]; if (!f) return; keep();
+    if (f.size > 30 * 1048576) { toast("Файл больше 30 МБ"); return; }
+    q.file = f; q.drop = false; msDrawQuickEdit(K); };
+  $("ms-q-cancel").onclick = () => { msQEdit = null; msgrApi({}); };
+  if ($("ms-q-del")) $("ms-q-del").onclick = async () => {
+    if (!await msConfirm(`Удалить быстрый ответ /${q.name}?`)) return;
+    msQEdit = null; msgrApi({action: "quick_delete", id: q.id}); };
+  $("ms-q-save").onclick = async () => {
+    keep();
+    const body = {action: "quick_save", id: q.id || 0, name: q.name, text: q.text, kind: q.kind};
+    if (q.kind === "text") { if (q.url) body.drop_file = true; }
+    else if (q.file) {
+      $("ms-q-save").disabled = true; $("ms-q-save").textContent = "⏳ Загружаю файл…";
+      body.file = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(q.file); });
+      body.fname = q.file.name;
+    } else if (q.drop || !q.url) { toast("Выберите файл (или «✍️ Текст»)"); return; }
+    const r = await msgrApi(body);
+    if (r && r.ok) msQEdit = null, msDraw();
+    else if ($("ms-q-save")) { $("ms-q-save").disabled = false; $("ms-q-save").textContent = "💾 Сохранить"; }
+  };
+}
+
 function msDrawSessions(r, n) {
   const S = r.num_sessions;
   if (!S) { $("ms-root").innerHTML = `<div class="card hint">Загружаю…</div>`; return; }
@@ -13414,7 +13548,7 @@ $("ms-save").onclick = () => {
 };
 
 async function msgrApi(body) {
-  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : "", sessions: msPage.sub === "sessions"}, body);
+  const b = Object.assign({num: msPage.num, q: msPage.sub === "chats" ? (window._msQ || "") : "", sessions: msPage.sub === "sessions", quick: msPage.sub === "quick"}, body);
   if (RC_APP && (MS_ME.tg || MS_ME.phone)) Object.assign(b, {me_tg: MS_ME.tg, me_phone: MS_ME.phone});
   try { const r = await api("/api/msgr/admin", b); msgrRender(r); if (r.msg) toast(r.msg); return r; } catch (e) { toast(e.message); }
 }
