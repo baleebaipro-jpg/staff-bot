@@ -223,6 +223,73 @@ def _session(nid: int):
     return (_dec(r["session_enc"]), _dec(r["password_enc"] or "")) if r else (None, None)
 
 
+# ---------- ⚡ быстрый ответ из приложения: отправляет сервер от имени рабочего аккаунта ----------
+
+def send_quick(nid: int, peer: int, access_hash: int, q: dict, path: str = "") -> dict:
+    """Отправить клиенту быстрый ответ (quickreply): текст и/или файл — фото, видео, кружок, голосовое, документ.
+    access_hash — из приложения (тот же аккаунт), иначе клиент ищется среди чатов аккаунта."""
+    session, _pw = _session(nid)
+    if not session:
+        return {"ok": False, "error": "номер не подключён на сервере"}
+    kind, text = q.get("kind") or "text", (q.get("text") or "").strip()
+
+    async def go():
+        from telethon.tl.types import (DocumentAttributeAudio, DocumentAttributeFilename, DocumentAttributeVideo,
+                                       InputPeerUser)
+        cl = _client(session)
+        await cl.connect()
+        try:
+            if not await cl.is_user_authorized():
+                raise RuntimeError("вход сервера в аккаунт завершён — переподключите номер")
+            ents = [InputPeerUser(int(peer), int(access_hash))] if access_hash else []
+
+            async def find():
+                try:
+                    return await cl.get_input_entity(int(peer))
+                except Exception:  # noqa: BLE001
+                    async for d in cl.iter_dialogs():
+                        if d.is_user and d.entity.id == int(peer):
+                            return d.input_entity
+                raise RuntimeError("клиент не найден в чатах аккаунта")
+
+            async def send(ent):
+                cap = text if kind in ("photo", "video", "file") else ""
+                if path:
+                    dur, w, h = int(q.get("duration") or 0), int(q.get("w") or 0), int(q.get("h") or 0)
+                    attrs = None
+                    if kind == "video_note":
+                        attrs = [DocumentAttributeVideo(duration=dur, w=w or 384, h=h or 384, round_message=True, supports_streaming=True)]
+                    elif kind == "voice":
+                        attrs = [DocumentAttributeAudio(duration=dur, voice=True)]
+                    elif kind == "video" and w and h:
+                        attrs = [DocumentAttributeVideo(duration=dur, w=w, h=h, supports_streaming=True)]
+                    elif kind == "file":
+                        attrs = [DocumentAttributeFilename(q.get("fname") or os.path.basename(path))]
+                    await cl.send_file(ent, path, caption=cap or None, attributes=attrs, force_document=(kind == "file"),
+                                       voice_note=(kind == "voice"), video_note=(kind == "video_note"),
+                                       supports_streaming=(kind == "video"))
+                if text and not cap:
+                    await cl.send_message(ent, text)
+
+            if ents:
+                try:
+                    await send(ents[0])
+                    return
+                except Exception as e:  # noqa: BLE001 — старый / чужой access_hash: ищем клиента сами
+                    if "PEER" not in str(e).upper() and "HASH" not in str(e).upper():
+                        raise
+            await send(await find())
+        finally:
+            await cl.disconnect()
+
+    try:
+        _run(go(), timeout=180)
+        return {"ok": True}
+    except Exception as e:  # noqa: BLE001
+        print("tgnumbers.send_quick", nid, repr(e), flush=True)
+        return {"ok": False, "error": str(e)[:200] or type(e).__name__}
+
+
 # ---------- список чатов рабочего аккаунта (для кабинета RADI Chat) ----------
 
 def dialogs(nid: int, limit=None) -> list:

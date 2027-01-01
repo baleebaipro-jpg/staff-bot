@@ -295,6 +295,25 @@ def api_msgr_quick(dev, data):
     return jsonify(ok=True, items=quickreply.items())
 
 
+@app.post("/api/msgr/quick_send")
+@need_device_or_owner
+def api_msgr_quick_send(dev, data):
+    """⚡ Отправить быстрый ответ клиенту: сервер шлёт от имени рабочего номера (кружки и голосовые — как настоящие)."""
+    peer = int(data.get("peer") or 0)
+    if peer <= 0:
+        return jsonify(ok=False, error="Быстрые ответы — только в личных чатах с клиентами."), 400
+    if dev.get("owner"):
+        nid = msgr.number_of_tg(data.get("me_tg")) or msgr.number_of_phone(data.get("me_phone"))
+    else:
+        nid = dev.get("number_id") or 0
+        cl = msgr.claim(dev, peer)
+        if not cl.get("ok"):
+            e = f"Чат ведёт {cl['by']}" if cl.get("taken") else (cl.get("error") or "Этот чат вам не назначен.")
+            return jsonify(ok=False, error=e), 403
+    r = quickreply.send(int(data.get("id") or 0), nid, peer, int(data.get("access_hash") or 0))
+    return jsonify(r), (200 if r.get("ok") else 400)
+
+
 @app.route("/quick/<token>.<ext>")
 def quick_file(token, ext):
     path = quickreply.path_of(token, ext)
